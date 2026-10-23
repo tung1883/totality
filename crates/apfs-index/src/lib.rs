@@ -1,0 +1,690 @@
+//! In-memory file-name index of one APFS volume, for instant search (Everything-style).
+//!
+//! Items live in flat arrays (parent id, flags, size, mtime, name offsets) with one blob of names and one of
+//! case/normalisation-folded names, so a million files cost roughly 100 MB. Item 0 is the volume root.
+//! A parent always has a lower id than its children, which keeps deletes and saves single passes.
+use apfs_core::checksum::fold_name;
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+pub const ROOT: u32 = 0;
+const NONE: u32 = u32::MAX;
+const DIR: u8 = 1;
+const DEAD: u8 = 2;
+const MAGIC: &[u8; 8] = b"BLKIDX1\0";
+
+/// One entry of a folder, as the volume reports it.
+#[derive(Clone, Debug)]
+pub struct Child {
+    pub ino: u64,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+    /// lower is better: (match quality, folders after files, shorter names first)
+    pub rank: u64,
+}
+
+#[derive(Default, Clone)]
+pub struct Index {
+    pub uuid: String,
+    /// container xid the index was built (or last patched) at
+    pub xid: u64,
+    pub built_at: i64,
+    parent: Vec<u32>,
+    flags: Vec<u8>,
+    size: Vec<u64>,
+    mtime: Vec<i64>,
+    name_off: Vec<u32>,
+    names: String,
+    fold_off: Vec<u32>,
+    folded: String,
+    dead: usize,
+}
+
+fn fold(s: &str) -> String {
+    fold_name(s, true)
+}
+
+impl Index {
+    pub fn new(uuid: impl Into<String>, xid: u64) -> Self {
+        let mut i = Index { uuid: uuid.into(), xid, ..Default::default() };
+        i.push(NONE, "", true, 0, 0);
+        i
+    }
+
+    fn push(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64) -> u32 {
+        let id = self.parent.len() as u32;
+        self.parent.push(parent);
+        self.flags.push(if is_dir { DIR } else { 0 });
+        self.size.push(size);
+        self.mtime.push(mtime);
+        self.name_off.push(self.names.len() as u32);
+        self.names.push_str(name);
+        self.fold_off.push(self.folded.len() as u32);
+        self.folded.push_str(&fold(name));
+        id
+    }
+
+    pub fn add(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64) -> u32 {
+        self.push(parent, name, is_dir, size, mtime)
+    }
+
+    /// Live items, not counting the root.
+    pub fn count(&self) -> usize {
+        self.parent.len() - 1 - self.dead
+    }
+
+    pub fn name(&self, id: u32) -> &str {
+        let i = id as usize;
+        let end = self.name_off.get(i + 1).map_or(self.names.len(), |&o| o as usize);
+        &self.names[self.name_off[i] as usize..end]
+    }
+
+    fn folded_name(&self, i: usize) -> &str {
+        let end = self.fold_off.get(i + 1).map_or(self.folded.len(), |&o| o as usize);
+        &self.folded[self.fold_off[i] as usize..end]
+    }
+
+    fn alive(&self, i: usize) -> bool {
+        self.flags[i] & DEAD == 0
+    }
+
+    pub fn is_dir(&self, id: u32) -> bool {
+        self.flags[id as usize] & DIR != 0
+    }
+
+    pub fn path(&self, id: u32) -> String {
+        let mut parts = Vec::new();
+        let mut cur = id;
+        while cur != ROOT && cur != NONE {
+            parts.push(self.name(cur));
+            cur = self.parent[cur as usize];
+        }
+        parts.reverse();
+        parts.join("/")
+    }
+
+    // -- building --------------------------------------------------------------------------------------
+    /// Walk the folder `root_ino` (children first reported by `children`) into a new index whose root stands
+    /// for that folder. `progress` gets the running item count about every thousand items.
+    pub fn walk<E>(
+        uuid: &str,
+        xid: u64,
+        root_ino: u64,
+        mut children: impl FnMut(u64) -> Result<Vec<Child>, E>,
+        mut progress: impl FnMut(usize),
+    ) -> Result<Index, E> {
+        let mut idx = Index::new(uuid, xid);
+        idx.built_at = now();
+        let mut stack = vec![(root_ino, ROOT)];
+        while let Some((ino, parent)) = stack.pop() {
+            for c in children(ino)? {
+                let id = idx.push(parent, &c.name, c.is_dir, c.size, c.mtime);
+                if c.is_dir {
+                    stack.push((c.ino, id));
+                }
+                if id % 1024 == 0 {
+                    progress(id as usize);
+                }
+            }
+        }
+        progress(idx.count());
+        Ok(idx)
+    }
+
+    /// Attach every item of `frag` (a walked folder) below `parent`.
+    pub fn graft(&mut self, parent: u32, frag: &Index) {
+        let mut map = vec![NONE; frag.parent.len()];
+        map[0] = parent;
+        for i in 1..frag.parent.len() {
+            if !frag.alive(i) {
+                continue;
+            }
+            let p = map[frag.parent[i] as usize];
+            if p == NONE {
+                continue;
+            }
+            map[i] = self.push(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i]);
+        }
+    }
+
+    /// Item at `path` ("" = root), exact names.
+    pub fn find(&self, path: &str) -> Option<u32> {
+        let mut cur = ROOT;
+        for comp in path.split('/').filter(|c| !c.is_empty()) {
+            let mut next = None;
+            for i in (cur as usize + 1)..self.parent.len() {
+                if self.parent[i] == cur && self.alive(i) && self.name(i as u32) == comp {
+                    next = Some(i as u32);
+                    break;
+                }
+            }
+            cur = next?;
+        }
+        Some(cur)
+    }
+
+    /// Mark an item and everything below it removed.
+    pub fn remove(&mut self, id: u32) {
+        if id == ROOT {
+            return;
+        }
+        let first = id as usize;
+        self.flags[first] |= DEAD;
+        self.dead += 1;
+        for i in first + 1..self.parent.len() {
+            if self.alive(i) && self.flags[self.parent[i] as usize] & DEAD != 0 {
+                self.flags[i] |= DEAD;
+                self.dead += 1;
+            }
+        }
+    }
+
+    // -- searching -------------------------------------------------------------------------------------
+    pub fn search(&self, q: &Query, limit: usize) -> Vec<Hit> {
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut buf: Vec<char> = Vec::new();
+        let mut found: Vec<(u64, u32)> = Vec::new();
+        for i in 1..self.parent.len() {
+            if !self.alive(i) {
+                continue;
+            }
+            let dir = self.flags[i] & DIR != 0;
+            if q.only_dirs == Some(true) && !dir || q.only_dirs == Some(false) && dir {
+                continue;
+            }
+            if !q.size.is_empty() && (dir || !q.size.iter().all(|&(c, v)| c.test(self.size[i] as i128, v as i128))) {
+                continue;
+            }
+            if !q.date.iter().all(|r| self.mtime[i] >= r.0 && self.mtime[i] < r.1) {
+                continue;
+            }
+            let f = self.folded_name(i);
+            if !q.ext.is_empty() && !q.ext.iter().any(|e| f.ends_with(e.as_str())) {
+                continue;
+            }
+            let mut quality = 3u64;
+            let mut ok = true;
+            for (n, t) in q.terms.iter().enumerate() {
+                match t {
+                    Term::Sub(s) => match f.find(s.as_str()) {
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                        Some(pos) => {
+                            if n == 0 {
+                                quality = if f.len() == s.len() {
+                                    0
+                                } else if pos == 0 {
+                                    1
+                                } else if !f[..pos].chars().next_back().is_some_and(char::is_alphanumeric) {
+                                    2
+                                } else {
+                                    3
+                                };
+                            }
+                        }
+                    },
+                    Term::Glob(g) => {
+                        buf.clear();
+                        buf.extend(f.chars());
+                        if !glob(g, &buf) {
+                            ok = false;
+                            break;
+                        }
+                        if n == 0 {
+                            quality = 3;
+                        }
+                    }
+                }
+            }
+            if ok {
+                let rank = quality << 40 | (dir as u64) << 32 | f.len().min(u32::MAX as usize) as u64;
+                found.push((rank, i as u32));
+            }
+        }
+        let keep = limit.min(found.len());
+        if keep == 0 {
+            return Vec::new();
+        }
+        if keep < found.len() {
+            found.select_nth_unstable(keep - 1);
+            found.truncate(keep);
+        }
+        found.sort_unstable();
+        found
+            .into_iter()
+            .map(|(rank, id)| Hit {
+                path: self.path(id),
+                name: self.name(id).to_string(),
+                is_dir: self.is_dir(id),
+                size: self.size[id as usize],
+                mtime: self.mtime[id as usize],
+                rank,
+            })
+            .collect()
+    }
+
+    // -- saving ----------------------------------------------------------------------------------------
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let keep: Vec<usize> = (0..self.parent.len()).filter(|&i| i == 0 || self.alive(i)).collect();
+        let mut remap = vec![NONE; self.parent.len()];
+        for (new, &old) in keep.iter().enumerate() {
+            remap[old] = new as u32;
+        }
+        let tmp = path.with_extension("tmp");
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        {
+            let mut w = io::BufWriter::new(std::fs::File::create(&tmp)?);
+            w.write_all(MAGIC)?;
+            w.write_all(&self.xid.to_le_bytes())?;
+            w.write_all(&self.built_at.to_le_bytes())?;
+            w.write_all(&(self.uuid.len() as u32).to_le_bytes())?;
+            w.write_all(self.uuid.as_bytes())?;
+            w.write_all(&(keep.len() as u32).to_le_bytes())?;
+            for &old in &keep {
+                let p = if old == 0 { NONE } else { remap[self.parent[old] as usize] };
+                w.write_all(&p.to_le_bytes())?;
+                w.write_all(&[self.flags[old] & DIR])?;
+                w.write_all(&self.size[old].to_le_bytes())?;
+                w.write_all(&self.mtime[old].to_le_bytes())?;
+                let n = self.name(old as u32).as_bytes();
+                w.write_all(&(n.len() as u32).to_le_bytes())?;
+                w.write_all(n)?;
+            }
+            w.flush()?;
+        }
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn load(path: &Path) -> io::Result<Index> {
+        let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad index file");
+        let mut r = io::BufReader::new(std::fs::File::open(path)?);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != MAGIC {
+            return Err(bad());
+        }
+        let xid = rd_u64(&mut r)?;
+        let built_at = rd_u64(&mut r)? as i64;
+        let ulen = rd_u32(&mut r)? as usize;
+        let mut ub = vec![0u8; ulen];
+        r.read_exact(&mut ub)?;
+        let n = rd_u32(&mut r)? as usize;
+        let mut idx = Index { uuid: String::from_utf8(ub).map_err(|_| bad())?, xid, built_at, ..Default::default() };
+        for i in 0..n {
+            let parent = rd_u32(&mut r)?;
+            let mut fl = [0u8; 1];
+            r.read_exact(&mut fl)?;
+            let size = rd_u64(&mut r)?;
+            let mtime = rd_u64(&mut r)? as i64;
+            let len = rd_u32(&mut r)? as usize;
+            let mut nb = vec![0u8; len];
+            r.read_exact(&mut nb)?;
+            let name = String::from_utf8(nb).map_err(|_| bad())?;
+            if (i == 0) != (parent == NONE) || (i > 0 && parent as usize >= i) {
+                return Err(bad());
+            }
+            idx.push(parent, &name, fl[0] & DIR != 0, size, mtime);
+        }
+        if n == 0 {
+            return Err(bad());
+        }
+        Ok(idx)
+    }
+}
+
+fn rd_u32(r: &mut impl Read) -> io::Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn rd_u64(r: &mut impl Read) -> io::Result<u64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+// -- query ------------------------------------------------------------------------------------------------
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cmp {
+    Lt,
+    Le,
+    Eq,
+    Ge,
+    Gt,
+}
+
+impl Cmp {
+    fn test(self, a: i128, b: i128) -> bool {
+        match self {
+            Cmp::Lt => a < b,
+            Cmp::Le => a <= b,
+            Cmp::Eq => a == b,
+            Cmp::Ge => a >= b,
+            Cmp::Gt => a > b,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Term {
+    Sub(String),
+    Glob(Vec<char>),
+}
+
+/// A parsed search: words (all must match), `*`/`?` wildcards, "quoted phrases", and filters
+/// `ext:jpg,png` `size:>10mb` `date:>2026-01-01` `folder:` `file:`.
+#[derive(Clone, Debug, Default)]
+pub struct Query {
+    terms: Vec<Term>,
+    /// folded suffixes like ".jpg"
+    ext: Vec<String>,
+    size: Vec<(Cmp, u64)>,
+    /// accepted [from, to) seconds
+    date: Vec<(i64, i64)>,
+    only_dirs: Option<bool>,
+}
+
+impl Query {
+    pub fn parse(s: &str) -> Query {
+        let mut q = Query::default();
+        let (mut toks, mut cur, mut quoted, mut had_quote) = (Vec::<(String, bool)>::new(), String::new(), false, false);
+        for c in s.chars() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    had_quote = true;
+                }
+                c if c.is_whitespace() && !quoted => {
+                    if !cur.is_empty() {
+                        toks.push((std::mem::take(&mut cur), had_quote));
+                    }
+                    had_quote = false;
+                }
+                c => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            toks.push((cur, had_quote));
+        }
+        for (t, quoted) in toks {
+            let low = t.to_lowercase();
+            if !quoted {
+                if low == "folder:" {
+                    q.only_dirs = Some(true);
+                    continue;
+                }
+                if low == "file:" {
+                    q.only_dirs = Some(false);
+                    continue;
+                }
+                if let Some(v) = low.strip_prefix("ext:") {
+                    for e in v.split(',').map(|e| e.trim().trim_start_matches('.')).filter(|e| !e.is_empty()) {
+                        q.ext.push(format!(".{}", fold(e)));
+                    }
+                    continue;
+                }
+                if let Some(v) = low.strip_prefix("size:") {
+                    if let Some(f) = parse_size(v) {
+                        q.size.push(f);
+                    }
+                    continue;
+                }
+                if let Some(v) = low.strip_prefix("date:") {
+                    if let Some(r) = parse_date(v) {
+                        q.date.push(r);
+                    }
+                    continue;
+                }
+            }
+            let f = fold(&t);
+            if !quoted && f.contains(['*', '?']) {
+                q.terms.push(Term::Glob(f.chars().collect()));
+            } else {
+                q.terms.push(Term::Sub(f));
+            }
+        }
+        q
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty() && self.ext.is_empty() && self.size.is_empty() && self.date.is_empty() && self.only_dirs.is_none()
+    }
+}
+
+fn parse_op(v: &str) -> (Cmp, &str) {
+    for (p, c) in [(">=", Cmp::Ge), ("<=", Cmp::Le), (">", Cmp::Gt), ("<", Cmp::Lt), ("=", Cmp::Eq)] {
+        if let Some(r) = v.strip_prefix(p) {
+            return (c, r);
+        }
+    }
+    (Cmp::Eq, v)
+}
+
+fn parse_size(v: &str) -> Option<(Cmp, u64)> {
+    let (c, r) = parse_op(v);
+    let r = r.trim();
+    let end = r.find(|ch: char| !(ch.is_ascii_digit() || ch == '.')).unwrap_or(r.len());
+    let n: f64 = r[..end].parse().ok()?;
+    let mul: f64 = match r[end..].trim() {
+        "" | "b" => 1.0,
+        "k" | "kb" => 1024.0,
+        "m" | "mb" => 1024.0 * 1024.0,
+        "g" | "gb" => 1024.0 * 1024.0 * 1024.0,
+        "t" | "tb" => 1024.0f64.powi(4),
+        _ => return None,
+    };
+    Some((c, (n * mul) as u64))
+}
+
+/// Days since 1970-01-01 of a civil date (proleptic Gregorian).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_date(v: &str) -> Option<(i64, i64)> {
+    let (c, r) = parse_op(v);
+    let mut it = r.trim().split('-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next().map_or(Some(1), |s| s.parse().ok())?;
+    let d: i64 = it.next().map_or(Some(1), |s| s.parse().ok())?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let start = days_from_civil(y, m, d) * 86400;
+    let end = start + 86400;
+    Some(match c {
+        Cmp::Gt => (end, i64::MAX),
+        Cmp::Ge => (start, i64::MAX),
+        Cmp::Lt => (i64::MIN, start),
+        Cmp::Le => (i64::MIN, end),
+        Cmp::Eq => (start, end),
+    })
+}
+
+/// `*` any run, `?` one char; whole-string match.
+fn glob(p: &[char], s: &[char]) -> bool {
+    let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) && p[pi] != '*' {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = si;
+        } else if let Some(st) = star {
+            pi = st + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Index {
+        let mut i = Index::new("u", 7);
+        let docs = i.add(ROOT, "Documents", true, 0, 0);
+        let pics = i.add(ROOT, "Pictures", true, 0, 0);
+        i.add(docs, "Report 2026.pdf", false, 2_000_000, days_from_civil(2026, 3, 1) * 86400);
+        i.add(docs, "report-old.txt", false, 100, days_from_civil(2020, 1, 1) * 86400);
+        i.add(docs, "notes.txt", false, 50, days_from_civil(2026, 5, 5) * 86400);
+        i.add(pics, "IMG_001.JPG", false, 3_000_000, days_from_civil(2026, 6, 1) * 86400);
+        i.add(pics, "Café.png", false, 10, 0);
+        i.add(pics, "report", true, 0, 0);
+        i
+    }
+
+    fn paths(i: &Index, q: &str) -> Vec<String> {
+        i.search(&Query::parse(q), 50).into_iter().map(|h| h.path).collect()
+    }
+
+    #[test]
+    fn substring_case_and_ranking() {
+        let i = sample();
+        let r = paths(&i, "REPORT");
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0], "Pictures/report"); // exact name first (folder still beats nothing: quality 0)
+        assert!(r[1..].contains(&"Documents/Report 2026.pdf".to_string()));
+        assert_eq!(paths(&i, "report pdf"), vec!["Documents/Report 2026.pdf"]);
+        assert_eq!(paths(&i, "\"report 2026\""), vec!["Documents/Report 2026.pdf"]);
+    }
+
+    #[test]
+    fn normalisation_insensitive() {
+        let mut i = Index::new("u", 1);
+        i.add(ROOT, "Cafe\u{301}.txt", false, 1, 0); // decomposed
+        assert_eq!(paths(&i, "café").len(), 1); // composed query
+        assert_eq!(paths(&i, "CAFÉ").len(), 1);
+    }
+
+    #[test]
+    fn filters() {
+        let i = sample();
+        assert_eq!(paths(&i, "ext:jpg"), vec!["Pictures/IMG_001.JPG"]);
+        assert_eq!(paths(&i, "ext:.png,txt").len(), 3);
+        assert_eq!(paths(&i, "report size:>1mb"), vec!["Documents/Report 2026.pdf"]);
+        assert_eq!(paths(&i, "size:<1kb file:").len(), 3);
+        let mut dirs = paths(&i, "folder:");
+        dirs.sort();
+        assert_eq!(dirs, vec!["Documents", "Pictures", "Pictures/report"]);
+        assert_eq!(paths(&i, "report date:>2025-01-01"), vec!["Documents/Report 2026.pdf"]);
+        assert_eq!(paths(&i, "report file: date:<2021-01-01"), vec!["Documents/report-old.txt"]);
+        assert_eq!(paths(&i, "date:2026-05-05"), vec!["Documents/notes.txt"]);
+    }
+
+    #[test]
+    fn wildcards() {
+        let i = sample();
+        assert_eq!(paths(&i, "img_*.jpg"), vec!["Pictures/IMG_001.JPG"]);
+        assert_eq!(paths(&i, "no?es.txt"), vec!["Documents/notes.txt"]);
+        assert!(paths(&i, "*.xyz").is_empty());
+    }
+
+    #[test]
+    fn empty_query_and_limit() {
+        let i = sample();
+        assert!(paths(&i, "   ").is_empty());
+        assert_eq!(i.search(&Query::parse("t"), 2).len(), 2);
+    }
+
+    #[test]
+    fn remove_find_graft() {
+        let mut i = sample();
+        let docs = i.find("Documents").unwrap();
+        i.remove(docs);
+        assert!(paths(&i, "report").iter().all(|p| p.starts_with("Pictures")));
+        assert!(i.find("Documents").is_none());
+        assert_eq!(i.count(), 4);
+
+        let mut frag = Index::new("u", 0);
+        let sub = frag.add(ROOT, "sub", true, 0, 0);
+        frag.add(sub, "deep.txt", false, 5, 0);
+        let pics = i.find("Pictures").unwrap();
+        i.graft(pics, &frag);
+        assert_eq!(paths(&i, "deep"), vec!["Pictures/sub/deep.txt"]);
+        assert_eq!(i.find("Pictures/sub/deep.txt").map(|id| i.path(id)).as_deref(), Some("Pictures/sub/deep.txt"));
+    }
+
+    #[test]
+    fn save_load_roundtrip_drops_removed() {
+        let mut i = sample();
+        let docs = i.find("Documents").unwrap();
+        i.remove(docs);
+        let p = std::env::temp_dir().join(format!("blk-idx-test-{}.bin", std::process::id()));
+        i.save(&p).unwrap();
+        let j = Index::load(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!((j.uuid.as_str(), j.xid), ("u", 7));
+        assert_eq!(j.count(), i.count());
+        assert_eq!(paths(&j, "report"), paths(&i, "report"));
+        assert_eq!(paths(&j, "café"), paths(&i, "café"));
+    }
+
+    #[test]
+    fn corrupt_file_is_rejected() {
+        let p = std::env::temp_dir().join(format!("blk-idx-bad-{}.bin", std::process::id()));
+        std::fs::write(&p, b"BLKIDX1\0garbage").unwrap();
+        assert!(Index::load(&p).is_err());
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn walk_builds_tree() {
+        // folder 1 -> {a (dir 2), b.txt}; folder 2 -> {c.txt}
+        let kids = |ino: u64| -> Result<Vec<Child>, ()> {
+            Ok(match ino {
+                1 => vec![
+                    Child { ino: 2, name: "a".into(), is_dir: true, size: 0, mtime: 0 },
+                    Child { ino: 3, name: "b.txt".into(), is_dir: false, size: 1, mtime: 0 },
+                ],
+                2 => vec![Child { ino: 4, name: "c.txt".into(), is_dir: false, size: 2, mtime: 0 }],
+                _ => vec![],
+            })
+        };
+        let i = Index::walk("u", 1, 1, kids, |_| {}).unwrap();
+        assert_eq!(i.count(), 3);
+        assert_eq!(paths(&i, "c.txt"), vec!["a/c.txt"]);
+    }
+
+    #[test]
+    fn civil_days() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11017);
+    }
+}

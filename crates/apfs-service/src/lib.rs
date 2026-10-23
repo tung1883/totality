@@ -1,0 +1,1343 @@
+//! Framework-independent application service: locations, connections, browsing, transfers, delete,
+//! sync and settings. The Tauri commands (and any other front end) are thin wrappers over this.
+//!
+//! Contract (JSON in/out): see `PLAN-rust-port.md` section 10. Errors cross the boundary as
+//! `{kind, message}`; progress as `job:update` events; USB changes as `locations:changed`.
+use apfs_core::common::{self, clean_rel, join, Entry};
+use apfs_core::device::{BlockDevice, FileDevice};
+use apfs_core::session::{expand_local, CancelToken, NoProgress, Phase, Progress, ProgressInfo, Session};
+use apfs_core::Error;
+use apfs_index::{Child, Index, Query};
+use apfs_sync::{Pair, Remote, RunOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
+
+pub type EmitFn = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+// -- boundary types -----------------------------------------------------------------------------------
+#[derive(Debug, Serialize, Clone)]
+pub struct ServiceError {
+    pub kind: String,
+    pub message: String,
+}
+
+impl From<Error> for ServiceError {
+    fn from(e: Error) -> Self {
+        ServiceError { kind: e.kind().into(), message: e.to_string() }
+    }
+}
+
+impl From<std::io::Error> for ServiceError {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e).into()
+    }
+}
+
+impl ServiceError {
+    fn new(kind: &str, message: impl Into<String>) -> Self {
+        ServiceError { kind: kind.into(), message: message.into() }
+    }
+}
+
+pub type SResult<T> = std::result::Result<T, ServiceError>;
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Location {
+    pub id: String,
+    pub label: String,
+    /// "pc" or "apfs"
+    pub kind: String,
+    pub free: Option<u64>,
+    pub total: Option<u64>,
+    pub connected: bool,
+    pub writable: bool,
+    pub needs_admin: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ListedEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct PathRef {
+    pub location: String,
+    /// `/`-separated, empty = root of the location
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct TransferReq {
+    pub src: PathRef,
+    pub names: Vec<String>,
+    pub dst: PathRef,
+    /// "replace" | "skip" | "keep"
+    pub policy: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone, Default)]
+pub struct JobUpdate {
+    pub id: u64,
+    /// preparing | copying | committing | verifying | done | failed | cancelled
+    pub phase: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub files_done: u32,
+    pub files_total: u32,
+    pub current: String,
+    pub rate: f64,
+    pub eta_s: Option<f64>,
+    pub message: String,
+    pub error_kind: String,
+    pub title: String,
+    /// location id (empty: `*_path` is a raw PC path, e.g. a sync folder) and folder path
+    pub from_loc: String,
+    pub from_path: String,
+    pub to_loc: String,
+    pub to_path: String,
+    pub to_apfs: bool,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct SyncPair {
+    pub local: String,
+    pub location: String,
+    pub remote: String,
+}
+
+// -- search index -------------------------------------------------------------------------------------
+#[derive(Debug, Serialize, Clone, Default)]
+pub struct IndexStatus {
+    pub location: String,
+    /// off | building | ready | stale | error
+    pub state: String,
+    pub count: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct SearchHit {
+    pub location: String,
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+struct Slot {
+    idx: RwLock<Option<Index>>,
+    status: Mutex<IndexStatus>,
+    cancel: CancelToken,
+}
+
+// -- volumes ------------------------------------------------------------------------------------------
+/// An open APFS volume, whatever device is under it.
+pub trait Vol: Send {
+    fn writable(&self) -> bool;
+    fn listdir(&mut self, rel: &str) -> apfs_core::Result<Vec<Entry>>;
+    fn tree(&mut self, rel: &str) -> apfs_core::Result<BTreeMap<String, Entry>>;
+    fn free_total(&mut self) -> (u64, u64);
+    fn remote(&mut self) -> &mut dyn Remote;
+    fn children(&mut self, ino: u64) -> apfs_core::Result<Vec<(u64, Entry)>>;
+    fn stat(&mut self, rel: &str) -> apfs_core::Result<Option<(u64, Entry)>>;
+    /// (volume uuid, container xid)
+    fn identity(&mut self) -> (String, u64);
+    fn read_bytes(&mut self, rel: &str, max: u64) -> apfs_core::Result<Vec<u8>>;
+}
+
+impl<D: BlockDevice + Send + 'static> Vol for Session<D> {
+    fn writable(&self) -> bool {
+        self.writable
+    }
+    fn listdir(&mut self, rel: &str) -> apfs_core::Result<Vec<Entry>> {
+        Session::listdir(self, rel)
+    }
+    fn tree(&mut self, rel: &str) -> apfs_core::Result<BTreeMap<String, Entry>> {
+        Session::tree(self, rel)
+    }
+    fn free_total(&mut self) -> (u64, u64) {
+        let free = self.free_bytes();
+        let fs = self.fs();
+        (free, fs.space.block_count * fs.bs as u64)
+    }
+    fn remote(&mut self) -> &mut dyn Remote {
+        self
+    }
+    fn children(&mut self, ino: u64) -> apfs_core::Result<Vec<(u64, Entry)>> {
+        Session::children(self, ino)
+    }
+    fn stat(&mut self, rel: &str) -> apfs_core::Result<Option<(u64, Entry)>> {
+        Session::stat(self, rel)
+    }
+    fn identity(&mut self) -> (String, u64) {
+        Session::identity(self)
+    }
+    fn read_bytes(&mut self, rel: &str, max: u64) -> apfs_core::Result<Vec<u8>> {
+        Session::read_bytes(self, rel, max)
+    }
+}
+
+type SharedVol = Arc<Mutex<Box<dyn Vol>>>;
+
+enum Loc {
+    Pc(String),
+    Disk(u32, u32),
+    Image(String),
+}
+
+fn parse_loc(id: &str) -> SResult<Loc> {
+    if let Some(l) = id.strip_prefix("pc:") {
+        return Ok(Loc::Pc(l.to_string()));
+    }
+    if let Some(rest) = id.strip_prefix("disk:") {
+        let mut it = rest.split(':');
+        if let (Some(Ok(d)), Some(Ok(p))) = (it.next().map(str::parse), it.next().map(str::parse)) {
+            return Ok(Loc::Disk(d, p));
+        }
+    }
+    if let Some(p) = id.strip_prefix("img:") {
+        return Ok(Loc::Image(p.to_string()));
+    }
+    Err(ServiceError::new("Apfs", format!("unknown location {id}")))
+}
+
+fn is_apfs(id: &str) -> bool {
+    !id.starts_with("pc:")
+}
+
+// -- service ------------------------------------------------------------------------------------------
+struct Inner {
+    dir: PathBuf,
+    vols: Mutex<HashMap<String, SharedVol>>,
+    images: Mutex<Vec<String>>,
+    jobs: Mutex<HashMap<u64, CancelToken>>,
+    indexes: Mutex<HashMap<String, Arc<Slot>>>,
+    next_job: AtomicU64,
+    emit: EmitFn,
+}
+
+#[derive(Clone)]
+pub struct Service {
+    inner: Arc<Inner>,
+}
+
+impl Service {
+    /// `dir` holds settings, sync state, undo journals for disks and the disk-trash folder.
+    pub fn new(dir: impl Into<PathBuf>, emit: EmitFn) -> Service {
+        let dir = dir.into();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("block-open")); // temp copies of opened Mac files
+        let images: Vec<String> = std::fs::read_to_string(dir.join("images.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        Service {
+            inner: Arc::new(Inner {
+                dir,
+                vols: Mutex::new(HashMap::new()),
+                images: Mutex::new(images.into_iter().filter(|p| Path::new(p).exists()).collect()),
+                jobs: Mutex::new(HashMap::new()),
+                indexes: Mutex::new(HashMap::new()),
+                next_job: AtomicU64::new(1),
+                emit,
+            }),
+        }
+    }
+
+    fn emit(&self, ev: &str, v: Value) {
+        (self.inner.emit)(ev, v);
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.inner.dir
+    }
+
+    fn trash_dir(&self) -> PathBuf {
+        self.inner.dir.join("disk-trash")
+    }
+
+    // -- locations -----------------------------------------------------------------------------------
+    pub fn list_locations(&self) -> Vec<Location> {
+        let mut out = Vec::new();
+        #[cfg(windows)]
+        {
+            for d in apfs_win::list_pc_drives() {
+                out.push(Location {
+                    id: format!("pc:{}", d.letter),
+                    label: if d.label.is_empty() { format!("Local disk ({})", d.letter) } else { format!("{} ({})", d.label, d.letter) },
+                    kind: "pc".into(),
+                    free: Some(d.free),
+                    total: Some(d.total),
+                    connected: true,
+                    writable: true,
+                    needs_admin: false,
+                });
+            }
+            let admin = apfs_win::is_admin();
+            for d in apfs_win::list_disks() {
+                for p in d.partitions.iter().filter(|p| p.gpt_apfs) {
+                    let id = format!("disk:{}:{}", d.number, p.number);
+                    out.push(self.apfs_location(id, format!("{} ({} GB, APFS)", if d.name.is_empty() { "Disk" } else { &d.name }, (p.length as f64 / 1e9).round()), !admin));
+                }
+            }
+        }
+        for img in self.inner.images.lock().unwrap().iter() {
+            let name = Path::new(img).file_name().map_or(img.clone(), |n| n.to_string_lossy().into_owned());
+            out.push(self.apfs_location(format!("img:{img}"), format!("{name} (image)"), false));
+        }
+        out
+    }
+
+    fn apfs_location(&self, id: String, label: String, needs_admin: bool) -> Location {
+        let vol = self.inner.vols.lock().unwrap().get(&id).cloned();
+        let (mut free, mut total, mut writable) = (None, None, false);
+        let connected = vol.is_some();
+        if let Some(v) = vol {
+            if let Ok(mut v) = v.try_lock() {
+                let (f, t) = v.free_total();
+                free = Some(f);
+                total = Some(t);
+                writable = v.writable();
+            } else {
+                writable = true; // busy with a transfer: certainly connected
+            }
+        }
+        Location { id, label, kind: "apfs".into(), free, total, connected, writable, needs_admin }
+    }
+
+    /// Register a disk image file as a location (remembered between runs, like a plugged-in disk).
+    pub fn open_image(&self, path: &str) -> SResult<String> {
+        let mut imgs = self.inner.images.lock().unwrap();
+        if !imgs.iter().any(|p| p == path) {
+            imgs.push(path.to_string());
+            self.save_images(&imgs);
+        }
+        Ok(format!("img:{path}"))
+    }
+
+    /// Take an image out of the list of disks (the file itself is not touched).
+    pub fn forget_image(&self, path: &str) -> SResult<()> {
+        self.disconnect(&format!("img:{path}"))?;
+        let mut imgs = self.inner.images.lock().unwrap();
+        imgs.retain(|p| p != path);
+        self.save_images(&imgs);
+        Ok(())
+    }
+
+    fn save_images(&self, imgs: &[String]) {
+        if let Ok(j) = serde_json::to_vec(imgs) {
+            let _ = std::fs::write(self.inner.dir.join("images.json"), j);
+        }
+    }
+
+    /// Open (or re-open with different write permission) an APFS location. Returns a human message
+    /// (e.g. "rolled back an interrupted write").
+    pub fn connect(&self, id: &str, writable: bool) -> SResult<String> {
+        self.disconnect(id)?;
+        let trash = self.trash_dir();
+        let (vol, restored): (Box<dyn Vol>, usize) = match parse_loc(id)? {
+            Loc::Pc(_) => return Err(ServiceError::new("Apfs", "PC drives need no connection")),
+            Loc::Image(p) => {
+                let dev = FileDevice::open(&p, writable)?;
+                let (s, n) = Session::open(dev, format!("{p}.undo"), writable, trash)?;
+                (Box::new(s), n)
+            }
+            #[cfg(windows)]
+            Loc::Disk(d, p) => {
+                let dev = apfs_win::RawDevice::open(d, p, writable)?;
+                let _ = std::fs::create_dir_all(apfs_win::app_dir());
+                let (s, n) = Session::open(dev, apfs_win::disk_journal(d), writable, trash)?;
+                (Box::new(s), n)
+            }
+            #[cfg(not(windows))]
+            Loc::Disk(..) => return Err(ServiceError::new("Apfs", "disk access is Windows-only")),
+        };
+        self.inner.vols.lock().unwrap().insert(id.to_string(), Arc::new(Mutex::new(vol)));
+        self.start_index(id, false);
+        Ok(if restored > 0 { format!("Rolled back an interrupted write ({restored} blocks restored).") } else { String::new() })
+    }
+
+    pub fn disconnect(&self, id: &str) -> SResult<()> {
+        if let Some(slot) = self.inner.indexes.lock().unwrap().remove(id) {
+            slot.cancel.cancel();
+            self.emit("index:update", json!(IndexStatus { location: id.into(), state: "off".into(), ..Default::default() }));
+        }
+        let v = self.inner.vols.lock().unwrap().remove(id);
+        drop(v); // drops the device and releases the volume lock once no job holds it
+        Ok(())
+    }
+
+    fn vol(&self, id: &str) -> SResult<SharedVol> {
+        self.inner
+            .vols
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| ServiceError::new("NotConnected", "This disk is not connected yet."))
+    }
+
+    // -- browsing ------------------------------------------------------------------------------------
+    fn pc_path(drive: &str, rel: &str) -> SResult<PathBuf> {
+        let rel = clean_rel(rel)?;
+        let mut p = PathBuf::from(format!("{drive}\\"));
+        for c in rel.split('/').filter(|c| !c.is_empty()) {
+            p.push(c);
+        }
+        Ok(p)
+    }
+
+    /// One level of a folder, folders first.
+    pub fn list_dir(&self, location: &str, path: &str) -> SResult<Vec<ListedEntry>> {
+        let mut out: Vec<ListedEntry> = match parse_loc(location)? {
+            Loc::Pc(drive) => {
+                let dir = Self::pc_path(&drive, path)?;
+                let mut v = Vec::new();
+                for e in std::fs::read_dir(&dir)? {
+                    let Ok(e) = e else { continue };
+                    let Ok(md) = e.metadata() else { continue }; // system files we may not stat
+                    let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                    v.push(ListedEntry { name: e.file_name().to_string_lossy().into_owned(), is_dir: md.is_dir(), size: if md.is_dir() { 0 } else { md.len() }, mtime });
+                }
+                v
+            }
+            _ => {
+                let vol = self.vol(location)?;
+                let mut vol = vol.lock().unwrap();
+                vol.listdir(path)?.into_iter().map(|e| ListedEntry { is_dir: e.is_dir(), name: e.name, size: e.size, mtime: e.mtime }).collect()
+            }
+        };
+        out.sort_by_key(|e| (!e.is_dir, e.name.to_lowercase()));
+        Ok(out)
+    }
+
+    /// A whole file for thumbnails / previews; refuses files larger than `max` bytes.
+    pub fn read_bytes(&self, location: &str, path: &str, max: u64) -> SResult<Vec<u8>> {
+        match parse_loc(location)? {
+            Loc::Pc(drive) => {
+                let p = Self::pc_path(&drive, path)?;
+                if std::fs::metadata(&p)?.len() > max {
+                    return Err(ServiceError::new("Unsupported", "file is too large for a preview"));
+                }
+                Ok(std::fs::read(p)?)
+            }
+            _ => {
+                let vol = self.vol(location)?;
+                let mut vol = vol.lock().unwrap();
+                Ok(vol.read_bytes(&clean_rel(path)?, max)?)
+            }
+        }
+    }
+
+    /// Explorer's own thumbnail (HEIC, PDF, video, Office...) as `[w u32 LE][h u32 LE][RGBA]`. PC files are
+    /// asked in place; a file on a Mac disk is copied to a temp file first, because the shell needs a real path.
+    pub fn shell_thumb(&self, location: &str, path: &str, max: u64) -> SResult<Vec<u8>> {
+        #[cfg(windows)]
+        {
+            let img = match parse_loc(location)? {
+                Loc::Pc(d) => apfs_win::shell::shell_thumbnail(&Self::pc_path(&d, path)?, 256),
+                _ => {
+                    let bytes = self.read_bytes(location, path, max)?;
+                    let dir = std::env::temp_dir().join(format!("block-thumb-{}", std::process::id()));
+                    std::fs::create_dir_all(&dir)?;
+                    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                    let tmp = dir.join(format!("{}.{ext}", self.inner.next_job.fetch_add(1, Ordering::SeqCst)));
+                    std::fs::write(&tmp, bytes)?;
+                    let r = apfs_win::shell::shell_thumbnail(&tmp, 256);
+                    let _ = std::fs::remove_file(&tmp);
+                    r
+                }
+            };
+            img.map(pack_rgba).ok_or_else(|| ServiceError::new("Unsupported", "this file has no thumbnail"))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, max);
+            Err(ServiceError::new("Unsupported", "shell thumbnails are Windows-only"))
+        }
+    }
+
+    /// Explorer's file-type icon for an extension, same packing as [`Service::shell_thumb`].
+    pub fn file_icon(&self, ext: &str) -> SResult<Vec<u8>> {
+        #[cfg(windows)]
+        {
+            apfs_win::shell::shell_icon(ext, 96).map(pack_rgba).ok_or_else(|| ServiceError::new("Unsupported", "no icon"))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ext;
+            Err(ServiceError::new("Unsupported", "file icons are Windows-only"))
+        }
+    }
+
+    /// Open a file with its default app (or the "Open with" chooser). A file on a Mac disk is first copied to
+    /// a read-only temp file; changes made there are not written back.
+    pub fn open_item(&self, location: &str, path: &str, name: &str, with: bool) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            let verb = if with { "openas" } else { "open" };
+            let target = match parse_loc(location)? {
+                Loc::Pc(d) => Self::pc_path(&d, &join(&clean_rel(path)?, name))?,
+                _ => {
+                    let dir = std::env::temp_dir().join("block-open").join(self.inner.next_job.fetch_add(1, Ordering::SeqCst).to_string());
+                    std::fs::create_dir_all(&dir)?;
+                    self.pull_to_pc(location, &clean_rel(path)?, &[(name.to_string(), name.to_string())], &dir, &NoProgress, &CancelToken::new())?;
+                    let f = dir.join(name);
+                    if let Ok(md) = std::fs::metadata(&f) {
+                        let mut perm = md.permissions();
+                        perm.set_readonly(true);
+                        let _ = std::fs::set_permissions(&f, perm);
+                    }
+                    f
+                }
+            };
+            apfs_win::shell::execute(verb, &target.to_string_lossy(), None).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name, with);
+            Err(ServiceError::new("Unsupported", "opening files is Windows-only"))
+        }
+    }
+
+    /// Show a PC item in an Explorer window.
+    pub fn reveal_item(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            let Loc::Pc(d) = parse_loc(location)? else { return Err(ServiceError::new("Unsupported", "Only PC files can be shown in Explorer.")) };
+            let p = Self::pc_path(&d, &join(&clean_rel(path)?, name))?;
+            apfs_win::shell::reveal(&p.to_string_lossy()).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Rename in place. Mac disks are not supported yet (the APFS writer has no rename).
+    pub fn rename_item(&self, location: &str, path: &str, old: &str, new: &str) -> SResult<()> {
+        if new.is_empty() || new.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || new == "." || new == ".." || new.ends_with(['.', ' ']) {
+            return Err(ServiceError::new("Apfs", "That is not a valid name."));
+        }
+        match parse_loc(location)? {
+            Loc::Pc(d) => {
+                let dir = Self::pc_path(&d, path)?;
+                if dir.join(new).exists() && !old.eq_ignore_ascii_case(new) {
+                    return Err(ServiceError::new("Io", "An item with that name already exists."));
+                }
+                Ok(std::fs::rename(dir.join(old), dir.join(new))?)
+            }
+            _ => Err(ServiceError::new("Unsupported", "Renaming on Mac disks is not supported yet.")),
+        }
+    }
+
+    /// File count and total bytes of the given items (folders counted recursively).
+    pub fn item_stats(&self, location: &str, path: &str, names: &[String]) -> SResult<Value> {
+        let (mut files, mut folders, mut bytes) = (0u64, 0u64, 0u64);
+        match parse_loc(location)? {
+            Loc::Pc(d) => {
+                fn walk(p: &Path, files: &mut u64, folders: &mut u64, bytes: &mut u64) {
+                    let Ok(md) = std::fs::symlink_metadata(p) else { return };
+                    if md.is_dir() {
+                        *folders += 1;
+                        if let Ok(rd) = std::fs::read_dir(p) {
+                            for e in rd.flatten() {
+                                walk(&e.path(), files, folders, bytes);
+                            }
+                        }
+                    } else {
+                        *files += 1;
+                        *bytes += md.len();
+                    }
+                }
+                let dir = Self::pc_path(&d, path)?;
+                for n in names {
+                    walk(&dir.join(n), &mut files, &mut folders, &mut bytes);
+                }
+            }
+            _ => {
+                let vol = self.vol(location)?;
+                let mut vol = vol.lock().unwrap();
+                let base = clean_rel(path)?;
+                let listing = vol.listdir(&base)?;
+                for n in names {
+                    let key = common::key(n);
+                    let Some(e) = listing.iter().find(|e| common::key(&e.name) == key) else { continue };
+                    if e.is_dir() {
+                        folders += 1;
+                        for s in vol.tree(&join(&base, n))?.values() {
+                            if s.is_dir() {
+                                folders += 1;
+                            } else {
+                                files += 1;
+                                bytes += s.size;
+                            }
+                        }
+                    } else {
+                        files += 1;
+                        bytes += e.size;
+                    }
+                }
+            }
+        }
+        Ok(json!({"files": files, "folders": folders, "bytes": bytes}))
+    }
+
+    /// Explorer's context-menu entries for PC items (Send to, Open with, 7-Zip, Git...), to be drawn in the app's
+    /// own menu. `names` empty = the folder background. Entries the app already offers are left out.
+    pub fn shell_menu_items(&self, location: &str, path: &str, names: &[String]) -> SResult<Value> {
+        #[cfg(windows)]
+        {
+            let Loc::Pc(d) = parse_loc(location)? else { return Err(ServiceError::new("Unsupported", "Explorer's menu is only available for PC files.")) };
+            let dir = Self::pc_path(&d, path)?;
+            let (session, items) = apfs_win::shell::shell_menu_items(&dir, names).map_err(|m| ServiceError::new("Io", m))?;
+            Ok(json!({"session": session, "items": menu_json(&items, true)}))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, names);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// The entries of one sub-menu of the last menu (items that came back with `expand` set).
+    pub fn shell_menu_expand(&self, session: u64, idx: u32) -> SResult<Value> {
+        #[cfg(windows)]
+        {
+            let items = apfs_win::shell::shell_menu_expand(session, idx).map_err(|m| ServiceError::new("Io", m))?;
+            Ok(Value::Array(menu_json(&items, false)))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (session, idx);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Run one entry of the last menu from [`Service::shell_menu_items`].
+    pub fn shell_menu_invoke(&self, session: u64, id: u32) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            apfs_win::shell::invoke_shell_item(session, id).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (session, id);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Programs that have the given PC items open (a folder counts a sample of the files inside it, and programs working in it).
+    pub fn file_users(&self, location: &str, path: &str, names: &[String]) -> SResult<Value> {
+        #[cfg(windows)]
+        {
+            let Loc::Pc(d) = parse_loc(location)? else { return Ok(json!([])) };
+            let dir = Self::pc_path(&d, path)?;
+            let mut files: Vec<PathBuf> = Vec::new();
+            let mut stack: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
+            // the in-use check costs a few ms per file, so a folder is sampled (first 150 files, 4000 entries seen) rather than swept
+            let (mut seen, started) = (0usize, Instant::now());
+            while let Some(p) = stack.pop() {
+                seen += 1;
+                if files.len() >= 150 || seen > 4000 || started.elapsed().as_millis() > 1500 {
+                    break;
+                }
+                match std::fs::symlink_metadata(&p) {
+                    Ok(md) if md.is_dir() => {
+                        if let Ok(rd) = std::fs::read_dir(&p) {
+                            stack.extend(rd.flatten().map(|e| e.path()));
+                        }
+                    }
+                    Ok(_) => files.push(p),
+                    Err(_) => {}
+                }
+            }
+            // open files (Restart Manager; a refusal for some protected file is not fatal) + programs working inside a selected folder
+            let mut procs = apfs_win::locks::processes_using(&files).unwrap_or_default();
+            let folders: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).filter(|p| p.is_dir()).collect();
+            for p in apfs_win::locks::processes_in_folders(&folders) {
+                if !procs.iter().any(|q| q.pid == p.pid) {
+                    procs.push(p);
+                }
+            }
+            Ok(Value::Array(procs.iter().map(|p| json!({"pid": p.pid, "name": p.name, "service": p.service})).collect()))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, names);
+            Ok(json!([]))
+        }
+    }
+
+    /// End a process that has a file open.
+    pub fn kill_process(&self, pid: u32) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            apfs_win::locks::kill_process(pid).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pid;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    pub fn new_folder(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            return Err(ServiceError::new("Apfs", "That is not a valid folder name."));
+        }
+        match parse_loc(location)? {
+            Loc::Pc(drive) => Ok(std::fs::create_dir(Self::pc_path(&drive, path)?.join(name))?),
+            _ => {
+                let vol = self.vol(location)?;
+                let mut vol = vol.lock().unwrap();
+                let full = join(&clean_rel(path)?, name);
+                vol.remote().mkdir(&full)?;
+                drop(vol);
+                self.index_refresh(location, vec![full]);
+                Ok(())
+            }
+        }
+    }
+
+    /// Delete. PC: permanent. APFS: a copy of every file is kept in the disk-trash folder first.
+    pub fn delete(&self, location: &str, path: &str, names: &[String]) -> SResult<()> {
+        match parse_loc(location)? {
+            Loc::Pc(drive) => {
+                let dir = Self::pc_path(&drive, path)?;
+                for n in names {
+                    let p = dir.join(n);
+                    if std::fs::symlink_metadata(&p)?.is_dir() {
+                        std::fs::remove_dir_all(&p)?;
+                    } else {
+                        std::fs::remove_file(&p)?;
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                let vol = self.vol(location)?;
+                let mut vol = vol.lock().unwrap();
+                if !vol.writable() {
+                    return Err(Error::ReadOnly.into());
+                }
+                let base = clean_rel(path)?;
+                // expand folders to the files inside, so the PC keeps a copy of everything
+                let mut keep: Vec<String> = Vec::new();
+                for n in names {
+                    keep.push(n.clone());
+                    if is_dir_in(vol.as_mut(), &base, n)? {
+                        let sub = vol.tree(&join(&base, n))?;
+                        keep.extend(sub.values().map(|e| join(n, &e.name)));
+                    }
+                }
+                let stamp = apfs_sync::stamp_now();
+                let keep_dir = self.trash_dir().join(&stamp);
+                vol.remote().pull(&keep, &keep_dir, &base, &BTreeMap::new(), &NoProgress, &CancelToken::new())?;
+                vol.remote().delete(names, &base)?;
+                drop(vol);
+                self.index_refresh(location, names.iter().map(|n| join(&base, n)).collect());
+                Ok(())
+            }
+        }
+    }
+
+    /// Names in the destination that a transfer of `names` would overwrite.
+    pub fn check_conflicts(&self, dst: &PathRef, names: &[String]) -> SResult<Vec<String>> {
+        let existing: HashSet<String> = match self.list_dir(&dst.location, &dst.path) {
+            Ok(v) => v.into_iter().map(|e| common::key(&e.name).to_lowercase()).collect(),
+            Err(e) if is_apfs(&dst.location) && e.message.starts_with("no such") => HashSet::new(),
+            Err(e) if !is_apfs(&dst.location) && e.kind == "Io" => HashSet::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(names.iter().filter(|n| existing.contains(&common::key(n).to_lowercase())).cloned().collect())
+    }
+
+    // -- transfers -----------------------------------------------------------------------------------
+    pub fn cancel(&self, job: u64) {
+        if let Some(t) = self.inner.jobs.lock().unwrap().get(&job) {
+            t.cancel();
+        }
+    }
+
+    /// Start a copy on a worker thread; progress arrives as `job:update` events.
+    pub fn start_transfer(&self, req: TransferReq) -> SResult<u64> {
+        if req.names.is_empty() {
+            return Err(ServiceError::new("Apfs", "Select something first."));
+        }
+        let id = self.inner.next_job.fetch_add(1, Ordering::SeqCst);
+        let cancel = CancelToken::new();
+        self.inner.jobs.lock().unwrap().insert(id, cancel.clone());
+        let title = if req.names.len() == 1 { req.names[0].clone() } else { format!("{} items", req.names.len()) };
+        let base = JobUpdate {
+            id,
+            title,
+            from_loc: req.src.location.clone(),
+            from_path: req.src.path.clone(),
+            to_loc: req.dst.location.clone(),
+            to_path: req.dst.path.clone(),
+            to_apfs: is_apfs(&req.dst.location),
+            phase: "preparing".into(),
+            ..Default::default()
+        };
+        self.emit("job:update", json!(base));
+        let svc = self.clone();
+        std::thread::spawn(move || {
+            let mut last = base.clone();
+            let res = svc.run_transfer(&req, &base, &cancel, &mut last);
+            let mut fin = last.clone();
+            match res {
+                Ok(()) => {
+                    fin.phase = "done".into();
+                    fin.bytes_done = fin.bytes_total;
+                    fin.files_done = fin.files_total;
+                }
+                Err(e) if e.kind == "Cancelled" => {
+                    fin.phase = "cancelled".into();
+                    fin.message = if is_apfs(&req.dst.location) { "Cancelled before the commit: the disk was not modified.".into() } else { "Cancelled.".into() };
+                }
+                Err(e) => {
+                    fin.phase = "failed".into();
+                    fin.error_kind = e.kind;
+                    fin.message = e.message;
+                }
+            }
+            svc.inner.jobs.lock().unwrap().remove(&id);
+            svc.emit("job:update", json!(fin));
+            svc.emit("locations:changed", json!({"reason": "transfer"}));
+        });
+        Ok(id)
+    }
+
+    fn progress_sink<'a>(&'a self, base: &'a JobUpdate, last: &'a Mutex<JobUpdate>) -> impl Fn(&ProgressInfo) + 'a {
+        let t0 = Mutex::new((Instant::now(), Phase::Preparing, Instant::now() - std::time::Duration::from_secs(1)));
+        move |p: &ProgressInfo| {
+            let mut g = t0.lock().unwrap();
+            let phase_changed = g.1 != p.phase;
+            if phase_changed {
+                g.0 = Instant::now();
+                g.1 = p.phase;
+            }
+            if !phase_changed && g.2.elapsed().as_millis() < 100 {
+                return; // ~10 Hz
+            }
+            g.2 = Instant::now();
+            let el = g.0.elapsed().as_secs_f64().max(0.001);
+            let rate = if p.phase == Phase::Copying || p.phase == Phase::Verifying { p.bytes_done as f64 / el } else { 0.0 };
+            let eta = (rate > 1.0 && p.bytes_total >= p.bytes_done).then(|| (p.bytes_total - p.bytes_done) as f64 / rate);
+            let u = JobUpdate {
+                phase: p.phase.name().into(),
+                bytes_done: p.bytes_done,
+                bytes_total: p.bytes_total,
+                files_done: p.files_done,
+                files_total: p.files_total,
+                current: p.current.to_string(),
+                rate,
+                eta_s: eta,
+                ..base.clone()
+            };
+            *last.lock().unwrap() = u.clone();
+            self.emit("job:update", json!(u));
+        }
+    }
+
+    fn run_transfer(&self, req: &TransferReq, base: &JobUpdate, cancel: &CancelToken, last_out: &mut JobUpdate) -> SResult<()> {
+        let last = Mutex::new(base.clone());
+        let sink = self.progress_sink(base, &last);
+        let r = self.run_transfer_inner(req, cancel, &sink);
+        *last_out = last.lock().unwrap().clone();
+        r
+    }
+
+    fn run_transfer_inner(&self, req: &TransferReq, cancel: &CancelToken, progress: &dyn Progress) -> SResult<()> {
+        let policy = req.policy.as_deref().unwrap_or("replace");
+        let dst_existing: HashSet<String> = match self.list_dir(&req.dst.location, &req.dst.path) {
+            Ok(v) => v.into_iter().map(|e| common::key(&e.name).to_lowercase()).collect(),
+            // a destination folder that does not exist yet is created by the transfer
+            Err(e) if is_apfs(&req.dst.location) && e.message.starts_with("no such") => HashSet::new(),
+            Err(e) if !is_apfs(&req.dst.location) && e.kind == "Io" => HashSet::new(),
+            Err(e) => return Err(e),
+        };
+        // top-level plan: (source name, destination name)
+        let mut top: Vec<(String, String)> = Vec::new();
+        let mut taken = dst_existing.clone();
+        for n in &req.names {
+            let clash = dst_existing.contains(&common::key(n).to_lowercase());
+            match (clash, policy) {
+                (true, "skip") => {}
+                (true, "keep") => {
+                    let u = unique_name(&taken, n);
+                    taken.insert(common::key(&u).to_lowercase());
+                    top.push((n.clone(), u));
+                }
+                _ => top.push((n.clone(), n.clone())),
+            }
+        }
+        if top.is_empty() {
+            return Ok(());
+        }
+        let (src, dst) = (parse_loc(&req.src.location)?, parse_loc(&req.dst.location)?);
+        let (sp, dp) = (clean_rel(&req.src.path)?, clean_rel(&req.dst.path)?);
+        match (src, dst) {
+            (Loc::Pc(sd), Loc::Pc(dd)) => {
+                let (sroot, droot) = (Self::pc_path(&sd, &sp)?, Self::pc_path(&dd, &dp)?);
+                copy_local(&sroot, &droot, &top, progress, cancel)
+            }
+            (Loc::Pc(sd), _) => {
+                let sroot = Self::pc_path(&sd, &sp)?;
+                self.push_from_pc(&sroot, &top, &req.dst.location, &dp, progress, cancel)
+            }
+            (_, Loc::Pc(dd)) => {
+                let droot = Self::pc_path(&dd, &dp)?;
+                self.pull_to_pc(&req.src.location, &sp, &top, &droot, progress, cancel)
+            }
+            (_, _) => {
+                // disk to disk: stage on the PC
+                let stage = self.inner.dir.join(format!("stage-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&stage);
+                let r = (|| {
+                    self.pull_to_pc(&req.src.location, &sp, &top, &stage, progress, cancel)?;
+                    let names: Vec<(String, String)> = top.iter().map(|(_, d)| (d.clone(), d.clone())).collect();
+                    self.push_from_pc(&stage, &names, &req.dst.location, &dp, progress, cancel)
+                })();
+                let _ = std::fs::remove_dir_all(&stage);
+                r
+            }
+        }
+    }
+
+    fn push_from_pc(&self, root: &Path, top: &[(String, String)], dst_loc: &str, dst_rel: &str, progress: &dyn Progress, cancel: &CancelToken) -> SResult<()> {
+        let vol = self.vol(dst_loc)?;
+        let mut vol = vol.lock().unwrap();
+        if !vol.writable() {
+            return Err(Error::ReadOnly.into());
+        }
+        // expand folders; rename the top-level component where the destination name differs
+        let mut pairs = Vec::new();
+        for (s, d) in top {
+            for (local, arc) in expand_local(root, std::slice::from_ref(s))? {
+                let arc = if arc == *s { d.clone() } else { format!("{d}{}", &arc[s.len()..]) };
+                pairs.push((local, arc));
+            }
+        }
+        vol.remote().push(root, &pairs, dst_rel, progress, cancel)?;
+        drop(vol);
+        self.index_refresh(dst_loc, top.iter().map(|(_, d)| join(dst_rel, d)).collect());
+        Ok(())
+    }
+
+    fn pull_to_pc(&self, src_loc: &str, src_rel: &str, top: &[(String, String)], droot: &Path, progress: &dyn Progress, cancel: &CancelToken) -> SResult<()> {
+        let vol = self.vol(src_loc)?;
+        let mut vol = vol.lock().unwrap();
+        let mut names = Vec::new();
+        let mut rename = BTreeMap::new();
+        for (s, d) in top {
+            names.push(s.clone());
+            if s != d {
+                rename.insert(s.clone(), d.clone());
+            }
+            let sub = if is_dir_in(vol.as_mut(), src_rel, s)? { vol.tree(&join(src_rel, s))? } else { BTreeMap::new() };
+            for e in sub.values() {
+                let full = join(s, &e.name);
+                if s != d {
+                    rename.insert(full.clone(), join(d, &e.name));
+                }
+                names.push(full);
+            }
+        }
+        // folders first so parents exist; pull creates directories as it meets them
+        Ok(vol.remote().pull(&names, droot, src_rel, &rename, progress, cancel)?)
+    }
+
+    // -- sync ----------------------------------------------------------------------------------------
+    fn pair_of(&self, p: &SyncPair) -> SResult<Pair> {
+        let key = format!("{}|{}|{}", p.local, p.location, p.remote);
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in key.bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        Ok(Pair::new(&p.local, &p.remote, self.inner.dir.join("sync").join(format!("{h:016x}.json")))?)
+    }
+
+    /// What a sync would do, as grouped lists of relative paths.
+    pub fn sync_preview(&self, p: &SyncPair, force: bool) -> SResult<Value> {
+        let pair = self.pair_of(p)?;
+        let vol = self.vol(&p.location)?;
+        let mut vol = vol.lock().unwrap();
+        let (plan, _, _) = apfs_sync::plan(vol.remote(), &pair, force)?;
+        Ok(json!({"plan": plan, "counts": plan.counts(), "empty": plan.is_empty()}))
+    }
+
+    pub fn sync_run(&self, p: &SyncPair, force: bool) -> SResult<u64> {
+        let pair = self.pair_of(p)?;
+        let vol = self.vol(&p.location)?;
+        let id = self.inner.next_job.fetch_add(1, Ordering::SeqCst);
+        let cancel = CancelToken::new();
+        self.inner.jobs.lock().unwrap().insert(id, cancel.clone());
+        let base = JobUpdate { id, title: "Sync".into(), from_loc: String::new(), from_path: p.local.clone(), to_loc: p.location.clone(), to_path: p.remote.clone(), to_apfs: true, phase: "preparing".into(), ..Default::default() };
+        self.emit("job:update", json!(base));
+        let svc = self.clone();
+        let (p_location, p_remote) = (p.location.clone(), p.remote.clone());
+        std::thread::spawn(move || {
+            let last = Mutex::new(base.clone());
+            let res: SResult<()> = (|| {
+                let mut vol = vol.lock().unwrap();
+                if !vol.writable() {
+                    return Err(Error::ReadOnly.into());
+                }
+                let (plan, l, r) = apfs_sync::plan(vol.remote(), &pair, force)?;
+                let sink = svc.progress_sink(&base, &last);
+                let mut log = |_: &str| {};
+                apfs_sync::run(vol.remote(), &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
+                drop(vol);
+                svc.index_refresh(&p_location, vec![p_remote.clone()]);
+                Ok(())
+            })();
+            let mut fin = last.lock().unwrap().clone();
+            match res {
+                Ok(()) => fin.phase = "done".into(),
+                Err(e) if e.kind == "Cancelled" => fin.phase = "cancelled".into(),
+                Err(e) => {
+                    fin.phase = "failed".into();
+                    fin.error_kind = e.kind;
+                    fin.message = e.message;
+                }
+            }
+            svc.inner.jobs.lock().unwrap().remove(&id);
+            svc.emit("job:update", json!(fin));
+            svc.emit("locations:changed", json!({"reason": "sync"}));
+        });
+        Ok(id)
+    }
+
+    // -- search index --------------------------------------------------------------------------------
+    fn index_enabled(&self) -> bool {
+        self.get_settings().get("index_enabled").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    fn index_file(&self, uuid: &str) -> PathBuf {
+        self.inner.dir.join("index").join(format!("{uuid}.bin"))
+    }
+
+    fn set_index_status(&self, slot: &Slot, state: &str, count: usize, message: &str, location: &str) {
+        let st = IndexStatus { location: location.into(), state: state.into(), count, message: message.into() };
+        *slot.status.lock().unwrap() = st.clone();
+        self.emit("index:update", json!(st));
+    }
+
+    /// Load the saved index of this volume (or walk it) on a worker thread. `force` ignores the saved copy.
+    pub fn start_index(&self, loc: &str, force: bool) {
+        if !is_apfs(loc) || !self.index_enabled() {
+            return;
+        }
+        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(IndexStatus::default()), cancel: CancelToken::new() });
+        if let Some(old) = self.inner.indexes.lock().unwrap().insert(loc.to_string(), slot.clone()) {
+            old.cancel.cancel();
+        }
+        let (svc, loc) = (self.clone(), loc.to_string());
+        std::thread::spawn(move || svc.run_index(&loc, &slot, force));
+    }
+
+    fn run_index(&self, loc: &str, slot: &Arc<Slot>, force: bool) {
+        let Ok(vol) = self.vol(loc) else { return };
+        let (uuid, xid) = vol.lock().unwrap().identity();
+        let file = self.index_file(&uuid);
+        let mut stale = false;
+        if !force {
+            if let Ok(c) = Index::load(&file) {
+                if c.uuid == uuid {
+                    let fresh = c.xid == xid;
+                    let n = c.count();
+                    *slot.idx.write().unwrap() = Some(c);
+                    if fresh {
+                        self.set_index_status(slot, "ready", n, "", loc);
+                        return;
+                    }
+                    stale = true;
+                    self.set_index_status(slot, "stale", n, "The disk changed since the last scan; updating.", loc);
+                }
+            }
+        }
+        if !stale {
+            self.set_index_status(slot, "building", 0, "", loc);
+        }
+        let mut last = Instant::now();
+        let built = Index::walk(
+            &uuid,
+            xid,
+            apfs_core::ROOT_INO,
+            |ino| {
+                slot.cancel.check()?;
+                let kids = vol.lock().unwrap().children(ino)?;
+                Ok::<_, Error>(kids.into_iter().map(|(i, e)| Child { ino: i, is_dir: e.is_dir(), size: e.size, mtime: e.mtime, name: e.name }).collect())
+            },
+            |n| {
+                if last.elapsed().as_millis() > 250 {
+                    last = Instant::now();
+                    let st = IndexStatus { location: loc.into(), state: if stale { "stale" } else { "building" }.into(), count: n, message: String::new() };
+                    self.emit("index:update", json!(st));
+                }
+            },
+        );
+        match built {
+            Ok(i) => {
+                let n = i.count();
+                let _ = i.save(&file);
+                *slot.idx.write().unwrap() = Some(i);
+                self.set_index_status(slot, "ready", n, "", loc);
+            }
+            Err(Error::Cancelled) => {}
+            Err(e) => {
+                let n = slot.idx.read().unwrap().as_ref().map_or(0, Index::count);
+                self.set_index_status(slot, "error", n, &e.to_string(), loc);
+            }
+        }
+    }
+
+    /// After a write below `paths` on an APFS disk: re-read just those subtrees into the index.
+    fn index_refresh(&self, loc: &str, paths: Vec<String>) {
+        let Some(slot) = self.inner.indexes.lock().unwrap().get(loc).cloned() else { return };
+        let (svc, loc) = (self.clone(), loc.to_string());
+        std::thread::spawn(move || {
+            let Ok(vol) = svc.vol(&loc) else { return };
+            let uuid = match slot.idx.read().unwrap().as_ref() {
+                Some(i) => i.uuid.clone(),
+                None => return, // still building: the scan will see the new state
+            };
+            for p in paths {
+                let Ok(p) = clean_rel(&p) else { continue };
+                if p.is_empty() {
+                    continue;
+                }
+                let stat = vol.lock().unwrap().stat(&p);
+                let Ok(stat) = stat else { continue };
+                let frag = match &stat {
+                    Some((ino, e)) if e.is_dir() => Index::walk(
+                        &uuid,
+                        0,
+                        *ino,
+                        |i| {
+                            slot.cancel.check()?;
+                            let kids = vol.lock().unwrap().children(i)?;
+                            Ok::<_, Error>(kids.into_iter().map(|(i, e)| Child { ino: i, is_dir: e.is_dir(), size: e.size, mtime: e.mtime, name: e.name }).collect())
+                        },
+                        |_| {},
+                    )
+                    .ok(),
+                    _ => None,
+                };
+                // folders the write created on the way (e.g. a new destination folder) are not indexed yet
+                let mut missing: Vec<(String, u64, i64)> = Vec::new();
+                let mut prefix = String::new();
+                for comp in common::dirname(&p).split('/').filter(|c| !c.is_empty()) {
+                    prefix = join(&prefix, comp);
+                    let known = slot.idx.read().unwrap().as_ref().is_some_and(|i| i.find(&prefix).is_some());
+                    if !known {
+                        let mtime = vol.lock().unwrap().stat(&prefix).ok().flatten().map_or(0, |(_, e)| e.mtime);
+                        missing.push((prefix.clone(), 0, mtime));
+                    }
+                }
+                let mut g = slot.idx.write().unwrap();
+                let Some(idx) = g.as_mut() else { return };
+                for (m, _, mtime) in &missing {
+                    if idx.find(m).is_none() {
+                        if let Some(par) = idx.find(common::dirname(m)) {
+                            idx.add(par, common::basename(m), true, 0, *mtime);
+                        }
+                    }
+                }
+                let Some(parent) = idx.find(common::dirname(&p)) else { continue };
+                if let Some(old) = idx.find(&p) {
+                    idx.remove(old);
+                }
+                if let Some((_, e)) = &stat {
+                    let id = idx.add(parent, common::basename(&p), e.is_dir(), e.size, e.mtime);
+                    if let Some(f) = &frag {
+                        idx.graft(id, f);
+                    }
+                }
+            }
+            let (_, xid) = vol.lock().unwrap().identity();
+            let mut g = slot.idx.write().unwrap();
+            if let Some(idx) = g.as_mut() {
+                idx.xid = xid;
+                let _ = idx.save(&svc.index_file(&uuid));
+                let n = idx.count();
+                drop(g);
+                svc.set_index_status(&slot, "ready", n, "", &loc);
+            }
+        });
+    }
+
+    pub fn index_status(&self) -> Vec<IndexStatus> {
+        let mut v: Vec<IndexStatus> = self.inner.indexes.lock().unwrap().values().map(|s| s.status.lock().unwrap().clone()).collect();
+        v.sort_by(|a, b| a.location.cmp(&b.location));
+        v
+    }
+
+    /// Search the index of one connected disk (`location`) or of all of them. Best matches first.
+    pub fn search(&self, location: Option<&str>, query: &str, limit: usize) -> Vec<SearchHit> {
+        let q = Query::parse(query);
+        let slots: Vec<(String, Arc<Slot>)> = self.inner.indexes.lock().unwrap().iter().filter(|(k, _)| location.map_or(true, |l| l == k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut all: Vec<(u64, SearchHit)> = Vec::new();
+        for (loc, slot) in slots {
+            if let Some(idx) = slot.idx.read().unwrap().as_ref() {
+                for h in idx.search(&q, limit) {
+                    all.push((h.rank, SearchHit { location: loc.clone(), path: h.path, name: h.name, is_dir: h.is_dir, size: h.size, mtime: h.mtime }));
+                }
+            }
+        }
+        all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path)));
+        all.truncate(limit);
+        all.into_iter().map(|(_, h)| h).collect()
+    }
+
+    // -- settings ------------------------------------------------------------------------------------
+    pub fn get_settings(&self) -> Value {
+        std::fs::read_to_string(self.inner.dir.join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
+    }
+
+    pub fn set_settings(&self, v: Value) -> SResult<()> {
+        let tmp = self.inner.dir.join("settings.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| ServiceError::new("Apfs", e.to_string()))?)?;
+        std::fs::rename(tmp, self.inner.dir.join("settings.json"))?;
+        Ok(())
+    }
+
+    /// Whether WinFsp is installed (Mount as drive is enabled only then).
+    pub fn winfsp_installed(&self) -> bool {
+        #[cfg(windows)]
+        {
+            apfs_win::winfsp_install_dir().is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+fn pack_rgba(i: apfs_win::shell::Rgba) -> Vec<u8> {
+    let mut v = Vec::with_capacity(8 + i.data.len());
+    v.extend_from_slice(&i.w.to_le_bytes());
+    v.extend_from_slice(&i.h.to_le_bytes());
+    v.extend_from_slice(&i.data);
+    v
+}
+
+#[cfg(windows)]
+fn b64(d: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(d.len().div_ceil(3) * 4);
+    for c in d.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        o.push(T[(n >> 18) as usize & 63] as char);
+        o.push(T[(n >> 12) as usize & 63] as char);
+        o.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        o.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    o
+}
+
+/// Menu entries as JSON. At the top level the verbs the app already has itself are dropped, and separators are
+/// tidied so there are none at the ends or doubled.
+#[cfg(windows)]
+fn menu_json(items: &[apfs_win::shell::MenuItem], top: bool) -> Vec<Value> {
+    const OWN: [&str; 6] = ["open", "copy", "delete", "rename", "properties", "paste"];
+    let mut out: Vec<Value> = Vec::new();
+    for i in items {
+        if top && (OWN.contains(&i.verb.as_str()) || i.label.eq_ignore_ascii_case("open with")) {
+            continue;
+        }
+        if i.separator {
+            if out.last().is_some_and(|l| l["sep"] != true) {
+                out.push(json!({"sep": true}));
+            }
+            continue;
+        }
+        let icon = i.icon.as_ref().filter(|ic| ic.w <= 64 && ic.h <= 64).map(|ic| json!({"w": ic.w, "h": ic.h, "rgba": b64(&ic.data)}));
+        out.push(json!({"id": i.id, "label": i.label, "disabled": i.disabled, "verb": i.verb, "icon": icon, "sub": menu_json(&i.sub, false), "expand": i.expand}));
+    }
+    while out.last().is_some_and(|l| l["sep"] == true) {
+        out.pop();
+    }
+    out
+}
+
+fn is_dir_in(vol: &mut dyn Vol, base: &str, name: &str) -> apfs_core::Result<bool> {
+    let key = common::key(name);
+    Ok(vol.listdir(base)?.iter().any(|e| common::key(&e.name) == key && e.is_dir()))
+}
+
+/// "name (2).ext" style unique name against lower-cased NFC names in `taken`.
+pub fn unique_name(taken: &HashSet<String>, n: &str) -> String {
+    let dot = n.rfind('.').filter(|&i| i > 0);
+    let (stem, ext) = dot.map_or((n, ""), |i| n.split_at(i));
+    (2..).map(|i| format!("{stem} ({i}){ext}")).find(|c| !taken.contains(&common::key(c).to_lowercase())).unwrap()
+}
+
+/// Recursive PC-to-PC copy with byte progress and cancel between chunks.
+fn copy_local(sroot: &Path, droot: &Path, top: &[(String, String)], progress: &dyn Progress, cancel: &CancelToken) -> SResult<()> {
+    fn walk(p: &Path, rel: &str, out: &mut Vec<(PathBuf, String, bool, u64)>) -> std::io::Result<()> {
+        let md = std::fs::metadata(p)?;
+        out.push((p.to_path_buf(), rel.to_string(), md.is_dir(), md.len()));
+        if md.is_dir() {
+            let mut kids: Vec<_> = std::fs::read_dir(p)?.collect::<std::io::Result<_>>()?;
+            kids.sort_by_key(|e| e.file_name());
+            for k in kids {
+                walk(&k.path(), &format!("{rel}/{}", k.file_name().to_string_lossy()), out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut items = Vec::new();
+    for (s, d) in top {
+        let mut v = Vec::new();
+        walk(&sroot.join(s), d, &mut v)?;
+        items.extend(v);
+    }
+    let bytes_total: u64 = items.iter().filter(|i| !i.2).map(|i| i.3).sum();
+    let files_total = items.iter().filter(|i| !i.2).count() as u32;
+    let (mut done, mut files_done) = (0u64, 0u32);
+    progress.update(&ProgressInfo { phase: Phase::Preparing, bytes_done: 0, bytes_total, files_done: 0, files_total, current: "" });
+    std::fs::create_dir_all(droot)?;
+    let mut buf = vec![0u8; 1 << 20];
+    for (src, rel, is_dir, _) in &items {
+        cancel.check()?;
+        let target = droot.join(rel.replace('/', "\\"));
+        if *is_dir {
+            std::fs::create_dir_all(&target)?;
+            continue;
+        }
+        let mut r = std::fs::File::open(src)?;
+        let mut w = std::fs::File::create(&target)?;
+        loop {
+            use std::io::{Read, Write};
+            let n = r.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            w.write_all(&buf[..n])?;
+            done += n as u64;
+            if cancel.is_cancelled() {
+                drop(w);
+                let _ = std::fs::remove_file(&target);
+                return Err(Error::Cancelled.into());
+            }
+            progress.update(&ProgressInfo { phase: Phase::Copying, bytes_done: done, bytes_total, files_done, files_total, current: rel });
+        }
+        if let Ok(m) = std::fs::metadata(src).and_then(|m| m.modified()) {
+            let _ = w.set_modified(m);
+        }
+        files_done += 1;
+    }
+    Ok(())
+}

@@ -1,0 +1,12 @@
+[package]
+name = "apfs-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+unicode-normalization = "0.1"
+caseless = "0.2"
+sha2 = "0.10"
+
+[dev-dependencies]
+sha2 = "0.10"

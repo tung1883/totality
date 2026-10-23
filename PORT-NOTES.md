@@ -1,0 +1,82 @@
+# Port notes
+
+Running log of decisions, surprises and open items for the Rust port (see `../apfs-reader/PLAN-rust-port.md`).
+
+## Status by milestone (2026-10-23)
+
+| # | State | Evidence |
+|---|---|---|
+| M0 | done | GNU toolchain (already installed; no global install). Workspace + `env.ps1` |
+| M1 | done | `apfs-cli inspect` output byte-identical to Python on 21/21 APFS images in `D:\VM` (2 non-APFS files rejected by both) |
+| M2 | partly | Node codec round-trips every node of every tree on every image. **apfsck on a rewritten image not run** (needs the VM) |
+| M3 | done vs Python | `tools/diff_py.py`: put of 1500 files (splits, multi-level) byte-identical to Python in default, unhashed (`-z`) and dir-stats images; 190 MB file identical |
+| M4 | done | Power loss simulated at every commit write index restores the original blocks; truncated journals refused without touching the device |
+| M5 | done vs Python | rm of file / folder / everything byte-identical to Python in all 3 modes (incl. dir-stats) |
+| M6 | done | Session: push/pull/verify/overwrite, read-only guard, cancel before commit leaves all allocated blocks identical |
+| M7 | done | Planner tests ported 1:1 (10) + end-to-end sync incl. conflicts, trash, folder removal |
+| M8 | partly | Enumeration, partition table, GPT-APFS detection, volume paths work without admin and without any shell. **`RawDevice` read/write and `VolumeLock` have never run**: they need an elevated process, and no spare USB stick/VHD was used |
+| M9 | done | Tauri 2 app; headless UI test in the real WebView2 via CDP (DnD, paste, conflict dialog, read-only guard, keyed job cards, appearance) |
+| M10 | done | Sync dialog (preview/run), trash on delete, settings file (appearance persisted outside the webview) |
+| M11 | **not done** | Only WinFsp detection. "Mount as drive" stays disabled and says so |
+| M12 | partly | Portable zip (exe + `WebView2Loader.dll`). No installer, no signing |
+| Search index | done | `apfs-index` crate + service + UI. Index built by one catalog walk on connect, saved in `%APPDATA%/apfs-reader/index\<volume-uuid>.bin`, reused when the container xid matches, patched after Block's own writes. Unit tests, service test (patch after push/mkdir/delete, rebuild agrees, reconnect reuses file), UI test in WebView2, `apfs-cli search` |
+| M13 | owner | See `../apfs-reader/PLAN-rust-port.md` section 9 |
+
+## Decisions
+
+* GNU toolchain with portable MinGW (`C:\mingw64`), because the MSVC Build Tools are not installed.
+* Tauri 2 chosen by the owner. No Node build step: the UI is static HTML/JS served from `app/ui`.
+* Tauri windows are created with `dragDropEnabled: false`: on Windows the webview's native file-drop handler
+  replaces HTML5 drag-and-drop. Drag between locations inside the window (the core of the design) wins; dropping
+  files from Explorer onto the window is therefore not supported.
+* App commands are `#[tauri::command(async)]` so slow disk calls never block the UI thread. One APFS volume is one
+  mutex: listing a folder on a disk waits while a transfer to that disk runs.
+* Disk-to-disk copies are staged on the PC (`%APPDATA%\apfs-reader\stage-<pid>`), then pushed.
+* Sync timestamps for conflict names/trash are UTC (Python used local time). They are only labels.
+* `Fs::read_file` refuses macOS-compressed files (bsd flag 0x20) with `Unsupported`; Python only refused in `pull`.
+* Errors cross the boundary as `{kind, message}`: Unsupported, NeedsAdmin, DiskBusy, VerifyFailed, NoSpace,
+  ReadOnly, Cancelled, NotConnected, Io, Apfs.
+
+## Surprises
+
+* Chunk-info entries are stamped with the **container** xid (checkpoint xid), not the volume xid. The plan's
+  section 5.4 only mentions volume xids; found by byte-diffing against Python.
+* GNU `ld` 2.40 from the installed MinGW aborts (`ldlang.c:527 compare_section`) when linking the Tauri exe.
+  Workaround in `build-app.ps1`: link with the lld shipped in the rustup toolchain.
+* The GNU build of the Tauri exe links `WebView2Loader.dll` dynamically: ship it beside the exe.
+* Git-bash rewrites a lone `/` argument to `C:/Program Files/Git/`; run the CLI with `MSYS_NO_PATHCONV=1` or from
+  PowerShell when passing volume paths.
+* A test image copy plus the `.undo` journal live next to the image; the tests delete them.
+
+## Search index notes
+
+* Matching is case- and Unicode-normalisation-insensitive (NFD + case fold, same fold as APFS names), not accent-insensitive.
+* A Mac writing to the disk while Block is connected is not noticed until the next connect (xid check then triggers a rescan).
+* Never run against the real disk during development; tests use image copies.
+
+## Python behaviour kept on purpose (no bug found)
+
+No Python bug was found during the port; nothing has been changed in `legacy-python/` apart from moving it.
+
+## Not verified / open
+
+* apfsck and the Linux kernel driver were **not** run against anything the Rust code wrote (VM not started). The
+  evidence is byte-identity with the Python writer (which passed apfsck) plus structural self-checks and fuzzing.
+  Run `legacy-python/dev_oracle.py fsck` on images produced by the CLI before trusting it on a real disk.
+* Fuzz (section 8.2.8) is a seeded in-process fuzz with structure check + content read-back after each batch; it is
+  not apfsck-validated and not `cargo-fuzz`.
+* USB plug/unplug refresh (`locations:changed` from `WM_DEVICECHANGE` + `RegisterDeviceNotification`) is implemented
+  but was not exercised with a real device.
+* "Restart as Administrator" (`ShellExecuteW runas`) is implemented, not exercised.
+* Parallel hash verification (`rayon`) was not added; verification is serial (the USB stick is the bottleneck).
+* Image sizes 64 MB..30 GB, 512-byte-sector host devices, journal truncation at *every* byte (sampled instead):
+  not covered.
+* Gaps from plan section 12 still open: decmpfs, xattrs, multiple volumes, Windows reserved names/long paths when
+  pulling, hard links/clones, rename.
+
+## Questions for the owner
+
+1. Run section 9 step 1 yourself: elevated shell, `apfs-cli inspect --disk 2` (read-only). It is the first real test
+   of `RawDevice`.
+2. Do you want a bundled WinFsp MSI + real mounting (M11), or is browse/copy enough?
+3. Signed installer or the portable zip?

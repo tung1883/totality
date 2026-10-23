@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["crates/apfs-index", "crates/apfs-sync", "crates/apfs-service", "crates/apfs-win", "crates/apfs-core", "crates/apfs-cli", "app/src-tauri"]
+
+[profile.release]
+debug = 0
+strip = true
+opt-level = 3
+codegen-units = 4

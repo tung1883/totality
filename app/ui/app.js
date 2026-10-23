@@ -1,0 +1,894 @@
+/* Block front end. All filesystem work happens in Rust; this file only talks to it through
+   Tauri commands (invoke) and events (job:update, locations:changed). */
+const GB = 1024 ** 3, MB = 1024 ** 2, KB = 1024;
+const T = window.__TAURI__;
+const call = (cmd, args) => T.core.invoke(cmd, args || {});
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* vector icons (24px grid, currentColor) */
+const P = {
+  folder: '<path class="fold" d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z" fill="url(#gF)" stroke="rgba(255,255,255,.35)" stroke-width="1"/>',
+  file: '<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5"/>',
+  drive: '<rect x="3" y="8" width="18" height="9" rx="3"/><circle cx="17" cy="12.5" r="1" fill="currentColor"/><path d="M6 12.5h6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', copy: '<rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  paste: '<rect x="5" y="5" width="14" height="16" rx="3"/><path d="M9 5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1M9 12h6M9 16h4"/>',
+  to: '<path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14"/>', trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+  sync: '<path d="M20 7H8a4 4 0 0 0-4 4M20 7l-3-3m3 3l-3 3M4 17h12a4 4 0 0 0 4-4M4 17l3-3m-3 3l3 3"/>',
+  mount: '<rect x="3" y="5" width="18" height="12" rx="3"/><path d="M8 21h8M12 17v4"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.8 0-.6-.3-1-.6-1.4-.3-.4-.4-.8-.4-1.3 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.5 17 3 12 3z"/><circle cx="7.5" cy="11.5" r="1" fill="currentColor"/><circle cx="10" cy="7.5" r="1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1" fill="currentColor"/>',
+  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', up: '<path d="M5 15l7-7 7 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>'
+};
+const ic = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24">${P[n]}</svg>`;
+const folderIc = () => ic('folder', 'sm fold g'), fileIc = () => ic('file', 'sm fileic');
+const diskIc = k => `<svg class="ico sm diskc ${k === 'apfs' ? 'apfs' : ''}" viewBox="0 0 24 24">${P.drive}</svg>`;
+$$('[data-i]').forEach(e => e.insertAdjacentHTML('afterbegin', ic(e.dataset.i, 'sm')));
+
+const fmt = n => n >= GB ? (n / GB).toFixed(n >= 10 * GB ? 1 : 2) + ' GB' : n >= MB ? (n / MB).toFixed(n >= 10 * MB ? 0 : 1) + ' MB' : n >= KB ? Math.round(n / KB) + ' KB' : n + ' B';
+const fmtDate = s => s ? new Date(s * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const kindOf = e => e.is_dir ? 'File folder' : (e.name.includes('.') && !e.name.startsWith('.') ? e.name.split('.').pop().toUpperCase() + ' file' : 'File');
+const pstr = p => p.join('/');
+
+/* ---------- state ---------- */
+const S = {
+  locs: [], view: { loc: null, path: [] }, entries: [], sel: new Set(), last: null, hist: [], hi: -1, clip: null,
+  rw: 'ro', jobs: new Map(), kids: new Map(), expanded: new Set(), filter: '', info: { admin: false, winfsp: false, mount_supported: false },
+  settings: {}, drag: null, loadErr: null,
+  sMode: 'disk', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true
+};
+const loc = id => S.locs.find(l => l.id === id);
+const locLabel = (id, path) => (loc(id)?.label || id) + (path.length ? ' › ' + path.join(' › ') : '');
+const isApfs = id => loc(id)?.kind === 'apfs';
+
+function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('show'), 3200); }
+const errText = e => (e && e.message) ? e.message : String(e);
+const fail = e => { console.error(e); toast(errText(e)); };
+
+/* ---------- locations / connections ---------- */
+async function refreshLocations() {
+  S.locs = await call('list_locations');
+  if (!S.view.loc || !loc(S.view.loc)) {
+    // start in the user's home folder (falls back to the first drive's root)
+    const h = (S.info.home || '').split(String.fromCharCode(92)).join('/'), m = h.match(/^([A-Za-z]:)[/](.*)$/);
+    const first = (m && S.locs.find(l => l.id === 'pc:' + m[1].toUpperCase())) || S.locs.find(l => l.kind === 'pc');
+    if (first) {
+      const path = m && first.id === 'pc:' + m[1].toUpperCase() ? m[2].split('/').filter(Boolean) : [];
+      S.view = { loc: first.id, path }; S.hist = [{ loc: first.id, path }]; S.hi = 0;
+      for (let i = 0; i <= path.length; i++) S.expanded.add([first.id, ...path.slice(0, i)].join('/'));
+      await loadDir();
+    }
+  }
+  renderTree(); renderStatus();
+}
+
+async function ensureConnected(id) {
+  const l = loc(id);
+  if (!l || l.kind === 'pc' || l.connected) return true;
+  try {
+    const msg = await call('connect', { location: id, writable: S.rw === 'rw' });
+    if (msg) toast(msg);
+    S.locs = await call('list_locations');
+    return true;
+  } catch (e) {
+    if (e.kind === 'NeedsAdmin') {
+      confirmDlg('Administrator rights needed', 'Reading a Mac disk directly needs administrator rights. Restart the app as Administrator? (Windows will ask for permission.)', 'Restart as Administrator', () => call('relaunch_admin').catch(fail));
+    } else fail(e);
+    return false;
+  }
+}
+
+/* ---------- navigation ---------- */
+async function loadDir() {
+  S.loadErr = null;
+  try { S.entries = await call('list_dir', { location: S.view.loc, path: pstr(S.view.path) }); }
+  catch (e) { S.entries = []; S.loadErr = e; if (e.kind !== 'NotConnected') toast(errText(e)); }
+}
+
+async function go(id, path, push = true) {
+  if (!(await ensureConnected(id))) return;
+  S.view = { loc: id, path: [...path] }; S.sel.clear(); S.last = null; S.filter = ''; S.q = ''; S.results = null; S.rs.clear(); $('#search').value = '';
+  if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
+  for (let i = 0; i <= path.length; i++) S.expanded.add([id, ...path.slice(0, i)].join('/'));
+  await loadDir(); renderAll();
+}
+$('#back').onclick = () => { if (S.hi > 0) { S.hi--; go(S.hist[S.hi].loc, S.hist[S.hi].path, false); } };
+$('#fwd').onclick = () => { if (S.hi < S.hist.length - 1) { S.hi++; go(S.hist[S.hi].loc, S.hist[S.hi].path, false); } };
+$('#up').onclick = () => { if (S.view.path.length) go(S.view.loc, S.view.path.slice(0, -1)); };
+/* ---------- search: this folder (filter), this disk / all disks (instant, from the disk's index) ---------- */
+const SCOPES = { folder: 'This folder', disk: 'This disk', all: 'All disks' };
+const effScope = () => (S.sMode === 'disk' && !isApfs(S.view.loc)) ? 'folder' : S.sMode;
+function syncScope() {
+  const sc = effScope();
+  $('#scope').textContent = SCOPES[sc];
+  $('#search').placeholder = sc === 'folder' ? 'Search this folder' : sc === 'disk' ? 'Search this disk' : 'Search all Mac disks';
+}
+$('#scope').onclick = () => {
+  const order = ['folder', 'disk', 'all'], cur = effScope();
+  S.sMode = order[(order.indexOf(cur) + 1) % 3]; syncScope(); onSearchInput();
+};
+function onSearchInput() {
+  const v = $('#search').value;
+  if (effScope() === 'folder') { S.filter = v.toLowerCase(); S.q = ''; S.results = null; renderList(); }
+  else { S.filter = ''; S.q = v; clearTimeout(runSearch.h); runSearch.h = setTimeout(runSearch, 30); }
+}
+$('#search').oninput = onSearchInput;
+async function runSearch() {
+  const q = S.q;
+  if (!q.trim()) { S.results = null; S.rs.clear(); renderList(); return; }
+  try {
+    const r = await call('search', { location: effScope() === 'disk' ? S.view.loc : null, query: q });
+    if (q !== S.q) return;
+    S.results = r; S.rs = new Set(r.length ? [0] : []);
+  } catch (e) { return fail(e); }
+  renderResults();
+}
+$('#search').onkeydown = e => {
+  if (e.key === 'Escape') { e.target.value = ''; onSearchInput(); e.target.blur(); }
+  else if (S.results && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    const cur = S.rs.size ? Math.max(...S.rs) : -1, n = Math.min(S.results.length - 1, Math.max(0, cur + (e.key === 'ArrowDown' ? 1 : -1)));
+    S.rs = new Set([n]); renderResults(); $('#list .sel')?.scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter' && S.results && S.results.length) reveal(S.results[S.rs.size ? Math.min(...S.rs) : 0]);
+};
+document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'f')) { e.preventDefault(); $('#search').focus(); $('#search').select(); } });
+const hitDir = h => h.path.split('/').slice(0, -1);
+/* open the folder that holds a result, with it selected (a folder result opens itself) */
+async function reveal(h) {
+  const parts = h.path.split('/');
+  if (h.is_dir) { await go(h.location, parts); return; }
+  await go(h.location, parts.slice(0, -1));
+  S.sel = new Set([h.name]); S.last = h.name; renderList();
+  $('#list .sel')?.scrollIntoView({ block: 'nearest' });
+}
+function renderIndexChip() {
+  const st = S.idx.get(S.view.loc), el = $('#stIndex');
+  if (!st) { el.textContent = ''; el.classList.remove('busy'); return; }
+  const n = (st.count || 0).toLocaleString();
+  el.textContent = st.state === 'building' ? `Indexing… ${n} files` : st.state === 'stale' ? `Updating the search index… ${n} files` : st.state === 'ready' ? `Search ready · ${n} files` : st.state === 'error' ? 'Search index failed: ' + st.message : '';
+  el.classList.toggle('busy', st.state === 'building' || st.state === 'stale');
+}
+function renderResults() {
+  const hs = S.results, all = effScope() === 'all';
+  const where = h => { const p = hitDir(h), root = all ? (loc(h.location)?.label || h.location) : ''; return [root, ...p].filter(Boolean).join(' › ') || (loc(h.location)?.label || ''); };
+  const rows = hs.map((h, i) => `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}">
+    <td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${esc(h.name)}</span></td><td class="w" title="${esc(where(h))}">${esc(where(h))}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir ? '' : fmt(h.size)}</td></tr>`).join('');
+  const st = S.idx.get(S.view.loc);
+  let empty = '';
+  if (!hs.length) empty = `<div class="empty">${!st && all === false ? 'This disk has no search index yet.' : st && st.state === 'building' ? `Still indexing this disk (${(st.count || 0).toLocaleString()} files so far). Results appear as soon as it finishes.` : 'No matches.'}</div>`;
+  $('#list').innerHTML = `<table><thead><tr><th>Name</th><th>Folder</th><th>Date modified</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>` + empty;
+  watchThumbs();
+  $('#stItems').textContent = `${hs.length}${hs.length >= 200 ? '+' : ''} result${hs.length === 1 ? '' : 's'}` + (S.rs.size > 1 ? ` · ${S.rs.size} selected` : '');
+  $$('#list .row').forEach(r => {
+    const i = +r.dataset.i, h = hs[i];
+    r.onclick = e => {
+      if (e.ctrlKey || e.metaKey) { S.rs.has(i) ? S.rs.delete(i) : S.rs.add(i); } else S.rs = new Set([i]);
+      renderResults();
+    };
+    r.ondblclick = () => reveal(h);
+    r.oncontextmenu = e => {
+      e.preventDefault(); if (!S.rs.has(i)) { S.rs = new Set([i]); renderResults(); }
+      const m = $('#ctx');
+      m.innerHTML = '<div data-a="copy">Copy</div><div data-a="show">Show in folder</div>';
+      m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
+      m.onclick = ev => { const a = ev.target.dataset.a; m.style.display = 'none'; if (a === 'copy') doCopy(); else if (a === 'show') reveal(h); };
+    };
+    r.ondragstart = e => {
+      if (!S.rs.has(i)) S.rs = new Set([i]);
+      const sel = [...S.rs].map(k => hs[k]), d0 = sel[0], same = sel.filter(x => x.location === d0.location && pstr(hitDir(x)) === pstr(hitDir(d0)));
+      S.drag = { loc: d0.location, path: hitDir(d0), names: same.map(x => x.name) };
+      const g = $('#ghost'); g.textContent = same.length > 1 ? same.length + ' items' : d0.name;
+      e.dataTransfer.setDragImage(g, -8, -8); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copy';
+    };
+    r.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
+  });
+}
+
+/* ---------- sidebar tree (folders load lazily) ---------- */
+const kidKey = (id, path) => id + '|' + pstr(path);
+async function loadKids(id, path) {
+  const k = kidKey(id, path);
+  if (S.kids.has(k)) return;
+  S.kids.set(k, []);
+  try { S.kids.set(k, (await call('list_dir', { location: id, path: pstr(path) })).filter(e => e.is_dir).map(e => e.name)); }
+  catch (e) { S.kids.delete(k); return; }
+  renderTree();
+}
+function treeRows(id, path, depth, out) {
+  const kids = S.kids.get(kidKey(id, path)) || [];
+  kids.slice().sort((a, b) => a.localeCompare(b)).forEach(n => {
+    const p = [...path, n], key = [id, ...p].join('/'), open = S.expanded.has(key);
+    out.push({ id, path: p, depth, label: n, key, open, hasKids: true, icon: folderIc() });
+    if (open) { loadKids(id, p); treeRows(id, p, depth + 1, out); }
+  });
+}
+function renderTree() {
+  const rows = [];
+  const section = (title, kind) => {
+    const ls = S.locs.filter(l => l.kind === kind);
+    if (!ls.length && kind === 'pc') return;
+    rows.push({ h: title });
+    if (!ls.length) rows.push({ note: 'No Mac-formatted disk found. Plug one in, or open an image.' });
+    ls.forEach(l => {
+      const open = S.expanded.has(l.id) && (l.kind === 'pc' || l.connected);
+      rows.push({ rm: l.id.startsWith('img:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: l.kind === 'pc' || l.connected, open, icon: diskIc(l.kind), free: l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened'), kind: l.kind, dim: l.kind === 'apfs' && !l.connected });
+      if (open) { loadKids(l.id, []); treeRows(l.id, [], 1, rows); }
+    });
+    if (kind === 'apfs') rows.push({ addImg: true });
+  };
+  section('This PC', 'pc'); section('Mac-formatted disks', 'apfs');
+  $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
+    `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
+     <span class="car">${r.hasKids ? (r.open ? '▾' : '▸') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
+  const ai = $('#addImg'); if (ai) ai.onclick = addImage;
+  $$('#side .tn').forEach(el => {
+    const id = el.dataset.id, path = el.dataset.path ? el.dataset.path.split('/') : [], key = el.dataset.key;
+    el.querySelector('.car').onclick = async e => {
+      e.stopPropagation();
+      if (!(await ensureConnected(id))) return;
+      S.expanded.has(key) ? S.expanded.delete(key) : S.expanded.add(key); renderTree();
+    };
+    el.onclick = () => go(id, path);
+    const rmb = el.querySelector('.rm');
+    if (rmb) rmb.onclick = async e => {
+      e.stopPropagation();
+      try {
+        await call('forget_image', { path: id.slice(4) });
+        S.locs = await call('list_locations');
+        if (S.view.loc === id) { const pc = S.locs.find(l => l.kind === 'pc'); if (pc) await go(pc.id, []); }
+        renderAll();
+      } catch (err) { fail(err); }
+    };
+    dropTarget(el, () => ({ loc: id, path }), 'drop', () => {
+      clearTimeout(dropTarget.h);
+      dropTarget.h = setTimeout(() => { if (!S.expanded.has(key) && S.drag) { S.expanded.add(key); renderTree(); } }, 700);
+    });
+  });
+}
+
+/* ---------- thumbnails and file-type icons ----------
+   Pictures the browser can decode are decoded here from the file bytes. Everything else Explorer can preview
+   (HEIC, PDF, video, Office...) comes from the Windows shell, and any file without a thumbnail gets its
+   Explorer file-type icon. Results are cached in IndexedDB, so a disk file is read once. */
+const IMG_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'ico']);
+const SHELL_EXT = new Set('heic heif hif tif tiff jxl dng cr2 cr3 nef arw orf rw2 raf psd pdf mp4 m4v mov mkv avi wmv webm mpg mpeg 3gp mts m2ts docx xlsx pptx doc xls ppt odt ods odp mp3 m4a flac'.split(' '));
+const THUMB_PX = 192, THUMB_MAX = 32 * MB, SHELL_MAX = 96 * MB;
+const extOf = n => { const i = n.lastIndexOf('.'); return i > 0 ? n.slice(i + 1).toLowerCase() : ''; };
+const canThumb = e => !e.is_dir && e.size > 0 && e.size <= THUMB_MAX && IMG_EXT.has(extOf(e.name));
+/* 'img' = decode in the webview, 'shell' = ask Windows, 'icon' = file-type icon only, null = folder / no extension */
+const thumbKind = e => e.is_dir || !extOf(e.name) ? null : canThumb(e) ? 'img' : (SHELL_EXT.has(extOf(e.name)) && e.size > 0 && e.size <= SHELL_MAX) ? 'shell' : 'icon';
+const thumbUrl = new Map(), thumbBad = new Set(), iconUrl = new Map(), iconWait = new Map();
+const thumbKey = (l, dir, e) => `${l}|${dir}|${e.name}|${e.mtime}|${e.size}`;
+let idbP = null;
+const idb = () => idbP || (idbP = new Promise(res => { try { const r = indexedDB.open('block-thumbs', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } }));
+async function idbGet(k) { const d = await idb(); return d ? new Promise(res => { try { const q = d.transaction('t').objectStore('t').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } }) : null; }
+async function idbPut(k, v) { const d = await idb(); if (d) try { d.transaction('t', 'readwrite').objectStore('t').put(v, k); } catch (e) { } }
+/* [w u32][h u32][RGBA] from the shell -> image blob */
+async function rgbaBlob(buf, type = 'image/webp') {
+  const dv = new DataView(buf), w = dv.getUint32(0, true), h = dv.getUint32(4, true), c = new OffscreenCanvas(w, h);
+  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
+  return c.convertToBlob({ type, quality: 0.85 });
+}
+function loadIcon(ext) {
+  if (iconUrl.has(ext)) return Promise.resolve(iconUrl.get(ext));
+  if (!iconWait.has(ext)) iconWait.set(ext, (async () => {
+    try { const u = URL.createObjectURL(await rgbaBlob(await call('file_icon', { ext }), 'image/png')); iconUrl.set(ext, u); return u; }
+    catch (e) { iconUrl.set(ext, null); return null; }
+  })());
+  return iconWait.get(ext);
+}
+const icoImg = u => `<img class="fi" src="${u}" alt="" draggable="false">`;
+const picImg = u => `<img src="${u}" alt="" draggable="false">`;
+const thumbQ = []; let thumbBusy = 0, thumbObs = null;
+function pumpThumbs() {
+  while (thumbBusy < 2 && thumbQ.length) {
+    const j = thumbQ.shift(); if (j.cancel) continue;
+    thumbBusy++; makeThumb(j).finally(() => { thumbBusy--; pumpThumbs(); });
+  }
+}
+async function makeThumb(j) {
+  try {
+    let blob = await idbGet(j.key);
+    if (blob === 'none') throw { kind: 'Unsupported' };
+    if (!blob) {
+      if (j.kind === 'shell') blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path }));
+      else {
+        const bmp = await createImageBitmap(new Blob([await call('read_bytes', { location: j.loc, path: j.path })]));
+        const k = Math.min(1, THUMB_PX / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+        const c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(bmp, 0, 0, w, h); bmp.close();
+        blob = await c.convertToBlob({ type: 'image/webp', quality: 0.8 });
+      }
+      idbPut(j.key, blob);
+    }
+    const url = URL.createObjectURL(blob); thumbUrl.set(j.key, url);
+    if (j.el.isConnected) j.el.innerHTML = picImg(url);
+  } catch (e) {
+    thumbBad.add(j.key);
+    if (!e || !e.kind || e.kind === 'Unsupported') idbPut(j.key, 'none'); // no thumbnail / undecodable: do not retry next time
+    const x = extOf(j.path), u = x && await loadIcon(x);
+    if (u && j.el.isConnected && !j.el.querySelector('img:not(.fi)')) j.el.innerHTML = icoImg(u);
+  }
+}
+/* an icon slot: folder icon, the Explorer file-type icon, or (images, PDF, video...) the picture once it is ready */
+function thumbSpan(cls, e, l, dir) {
+  if (e.is_dir) return `<span class="${cls}">${folderIc()}</span>`;
+  const x = extOf(e.name), kind = thumbKind(e), iu = x ? iconUrl.get(x) : null;
+  const inner = iu ? icoImg(iu) : fileIc(), ie = x && iu === undefined ? ` data-ie="${esc(x)}"` : '';
+  if (!kind) return `<span class="${cls}">${inner}</span>`;
+  if (kind === 'icon' || !S.previews) return `<span class="${cls}"${ie}>${inner}</span>`;
+  const k = thumbKey(l, pstr(dir), e), u = thumbUrl.get(k);
+  if (u) return `<span class="${cls}">${picImg(u)}</span>`;
+  if (thumbBad.has(k)) return `<span class="${cls}"${ie}>${inner}</span>`;
+  return `<span class="${cls} tp"${ie} data-tk="${esc(k)}" data-tl="${esc(l)}" data-tp="${esc(pstr([...dir, e.name]))}" data-tx="${kind}">${inner}</span>`;
+}
+function watchThumbs() {
+  if (thumbObs) thumbObs.disconnect();
+  thumbQ.forEach(j => j.cancel = true); thumbQ.length = 0;
+  $$('#list [data-ie]').forEach(el => loadIcon(el.dataset.ie).then(u => { if (u && el.isConnected && !el.querySelector('img:not(.fi)')) el.innerHTML = icoImg(u); }));
+  const els = $$('#list .tp'); if (!els.length) return;
+  thumbObs = new IntersectionObserver(es => es.forEach(en => {
+    const el = en.target;
+    if (en.isIntersecting) { if (!el.__j) { el.__j = { key: el.dataset.tk, loc: el.dataset.tl, path: el.dataset.tp, kind: el.dataset.tx, el }; thumbQ.push(el.__j); pumpThumbs(); } }
+    else if (el.__j) { el.__j.cancel = true; el.__j = null; }
+  }), { root: $('#list'), rootMargin: '120px' });
+  els.forEach(el => thumbObs.observe(el));
+}
+function saveView() {
+  S.settings = { ...S.settings, view: { grid: S.grid, previews: S.previews } };
+  call('set_settings', { settings: S.settings }).catch(() => { });
+}
+function syncView() {
+  $$('#viewToggle button').forEach(b => b.classList.toggle('on', (b.dataset.v === 'grid') === S.grid));
+  $('#btnPrev').textContent = 'Previews: ' + (S.previews ? 'on' : 'off');
+}
+$$('#viewToggle button').forEach(b => b.onclick = () => { S.grid = b.dataset.v === 'grid'; saveView(); syncView(); renderList(); });
+$('#btnPrev').onclick = () => { S.previews = !S.previews; saveView(); syncView(); renderList(); };
+
+/* ---------- main list ---------- */
+function renderAddr() {
+  const parts = [{ label: 'This PC', path: null }, { label: loc(S.view.loc)?.label || '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
+  $('#addr').innerHTML = parts.map((p, i) => (i ? '<span class="sepc">›</span>' : '') + `<span class="crumb" data-i="${i}">${esc(p.label)}</span>`).join('');
+  $$('#addr .crumb').forEach(c => {
+    const i = +c.dataset.i;
+    if (i === 0) { c.onclick = () => go(S.view.loc, []); return; }
+    const path = parts[i].path; c.onclick = () => go(S.view.loc, path);
+    dropTarget(c, () => ({ loc: S.view.loc, path }), 'drop');
+  });
+}
+function visible() { return S.entries.filter(e => !S.filter || e.name.toLowerCase().includes(S.filter)); }
+function renderStatus() {
+  const vis = visible(), selSize = vis.filter(e => S.sel.has(e.name)).reduce((a, e) => a + e.size, 0);
+  if (!S.results) $('#stItems').textContent = `${vis.length} item${vis.length === 1 ? '' : 's'}` + (S.sel.size ? ` · ${S.sel.size} selected${selSize ? ' (' + fmt(selSize) + ')' : ''}` : '');
+  const l = loc(S.view.loc);
+  $('#stFree').textContent = l && l.free != null ? `${fmt(l.free)} free of ${fmt(l.total)}` : '';
+  $('#btnPaste').classList.toggle('off', !S.clip);
+}
+function renderList() {
+  if (S.results) return renderResults();
+  const names = visible();
+  const rows = names.map(e => `<tr class="row ${S.sel.has(e.name) ? 'sel' : ''}" draggable="true" data-n="${esc(e.name)}" data-t="${e.is_dir ? 'd' : 'f'}">
+    <td class="n"><span class="nm">${thumbSpan('th', e, S.view.loc, S.view.path)}${esc(e.name)}</span></td><td class="m">${fmtDate(e.mtime)}</td><td class="k">${esc(kindOf(e))}</td><td class="s">${e.is_dir ? '' : fmt(e.size)}</td></tr>`).join('');
+  const tiles = names.map(e => `<div class="row tile ${S.sel.has(e.name) ? 'sel' : ''}" draggable="true" data-n="${esc(e.name)}" data-t="${e.is_dir ? 'd' : 'f'}" title="${esc(e.name)}">${thumbSpan('pic', e, S.view.loc, S.view.path)}<span class="cap">${esc(e.name)}</span></div>`).join('');
+  let empty = '';
+  if (S.loadErr && S.loadErr.kind === 'NotConnected') empty = `<div class="msg">This disk is not opened yet.<br><button class="btn primary" id="btnConnectHere">Open it</button></div>`;
+  else if (S.loadErr) empty = `<div class="msg">${esc(errText(S.loadErr))}</div>`;
+  else if (!names.length) empty = `<div class="empty">${S.filter ? 'No matches.' : 'This folder is empty. Drag files here, or press Paste.'}</div>`;
+  $('#list').innerHTML = (S.grid ? `<div class="grid">${tiles}</div>` : `<table><thead><tr><th>Name</th><th>Date modified</th><th>Type</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>`) + empty;
+  watchThumbs();
+  const cb = $('#btnConnectHere'); if (cb) cb.onclick = () => go(S.view.loc, S.view.path);
+  renderStatus();
+  $$('#list .row').forEach(r => {
+    const n = r.dataset.n;
+    r.onclick = e => {
+      if (e.ctrlKey || e.metaKey) { S.sel.has(n) ? S.sel.delete(n) : S.sel.add(n); }
+      else if (e.shiftKey && S.last) { const all = $$('#list .row').map(x => x.dataset.n), a = all.indexOf(S.last), b = all.indexOf(n); S.sel = new Set(all.slice(Math.min(a, b), Math.max(a, b) + 1)); }
+      else S.sel = new Set([n]);
+      S.last = n; renderList(); prefetchShell();
+    };
+    r.ondblclick = () => { S.sel = new Set([n]); openSel(); };
+    r.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); if (!S.sel.has(n)) { S.sel = new Set([n]); renderList(); } ctxMenu(e.clientX, e.clientY); };
+    r.ondragstart = e => {
+      if (!S.sel.has(n)) S.sel = new Set([n]);
+      S.drag = { loc: S.view.loc, path: [...S.view.path], names: [...S.sel] };
+      const g = $('#ghost'); g.textContent = S.drag.names.length > 1 ? S.drag.names.length + ' items' : n;
+      e.dataTransfer.setDragImage(g, -8, -8); e.dataTransfer.setData('text/plain', n); e.dataTransfer.effectAllowed = 'copy';
+    };
+    r.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
+    if (r.dataset.t === 'd') dropTarget(r, () => ({ loc: S.view.loc, path: [...S.view.path, n] }), 'drop');
+  });
+  dropTarget($('#main'), () => ({ loc: S.view.loc, path: S.view.path }), 'dropping', null, true);
+}
+function renderAll() { renderTree(); renderAddr(); syncScope(); syncView(); renderIndexChip(); renderList(); }
+
+/* drag & drop: every target reports where a drop would copy to, shown in a tip like Explorer */
+function dropTarget(el, where, cls, onHover, isMain) {
+  el.ondragover = e => {
+    if (!S.drag) return; e.preventDefault(); if (!isMain) e.stopPropagation(); el.classList.add(cls);
+    const t = where(), same = S.drag.loc === t.loc && pstr(S.drag.path) === pstr(t.path);
+    const tip = $('#tip'); tip.style.display = 'block'; tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+    tip.textContent = same ? 'Already in this folder' : 'Copy to ' + locLabel(t.loc, t.path); if (onHover) onHover();
+  };
+  el.ondragleave = e => { if (!el.contains(e.relatedTarget)) { el.classList.remove(cls); $('#tip').style.display = 'none'; } };
+  el.ondrop = e => {
+    e.preventDefault(); if (!isMain) e.stopPropagation(); el.classList.remove(cls); $('#tip').style.display = 'none'; clearTimeout(dropTarget.h);
+    if (!S.drag) return; const t = where(), src = S.drag; S.drag = null;
+    if (src.loc === t.loc && pstr(src.path) === pstr(t.path)) { toast('Already in this folder'); return; }
+    startTransfer(src.loc, src.path, src.names, t.loc, t.path);
+  };
+}
+
+/* ---------- context menu / clipboard ---------- */
+const selEntries = () => S.entries.filter(e => S.sel.has(e.name));
+const isPc = id => id && id.startsWith('pc:');
+const roDisk = () => isApfs(S.view.loc) && S.rw === 'ro';
+/* the real path shown by "Copy path": a Windows path on the PC, the path inside the volume on a Mac disk */
+function fullPath(name) {
+  const parts = [...S.view.path, name].filter(Boolean);
+  return isPc(S.view.loc) ? S.view.loc.slice(3) + '\\' + parts.join('\\') : '/' + parts.join('/');
+}
+/* Explorer-style menu: items depend on what is selected (nothing = the folder background). For PC files the
+   shell's own entries (Send to, 7-Zip, Git, Share...) are read from Windows and drawn at the bottom. The menu opens
+   complete: the shell entries are fetched when the selection changes, so the right-click usually finds them ready. */
+const inUseHtml = users => users.length ? '<div class="lbl">In use by</div>' + users.map(u => `<div class="inuse" data-k="${u.pid}" data-kn="${esc(u.name)}" title="End this program so the file is released"><span>${esc(u.name)} <span class="kb">PID ${u.pid}</span></span><span class="endtask">End task</span></div>`).join('') + '<hr>' : '';
+function usersFetch() {
+  const key = shellKey(), now = Date.now();
+  if (!usersFetch.p || usersFetch.key !== key || now - usersFetch.t > 4000) { // locks change: never trust an old answer for long
+    usersFetch.key = key; usersFetch.t = now;
+    usersFetch.p = call('file_users', { location: S.view.loc, path: pstr(S.view.path), names: selEntries().map(e => e.name) }).catch(() => []);
+  }
+  return usersFetch.p;
+}
+const shellKey = () => [S.view.loc, pstr(S.view.path), ...selEntries().map(e => e.name)].join('|');
+function shellFetch() {
+  const key = shellKey();
+  if (!shellFetch.p || shellFetch.key !== key) {
+    shellFetch.key = key;
+    shellFetch.p = call('shell_menu_items', { location: S.view.loc, path: pstr(S.view.path), names: selEntries().map(e => e.name) }).catch(() => null);
+  }
+  return shellFetch.p;
+}
+function prefetchShell() { if (!isPc(S.view.loc)) return; clearTimeout(prefetchShell.t); prefetchShell.t = setTimeout(() => { shellFetch(); usersFetch(); }, 120); }
+async function ctxMenu(x, y) {
+  const tok = ctxMenu.tok = (ctxMenu.tok || 0) + 1;
+  const pcView = isPc(S.view.loc);
+  /* Explorer's entries and the "in use by" check both start when the selection changes. The menu never waits long
+     for the in-use answer (it can take a while for big folders): if it is not ready, the section is added on top later. */
+  const usersP = pcView ? usersFetch() : Promise.resolve([]);
+  const shell = pcView ? await shellFetch() : null;
+  const users = await Promise.race([usersP, new Promise(r => setTimeout(() => r(null), 60))]);
+  if (ctxMenu.tok !== tok) return; // another menu was requested meanwhile
+  const m = $('#ctx'), sel = selEntries(), n = sel.length, one = n === 1 ? sel[0] : null, pc = isPc(S.view.loc), ro = roDisk();
+  const it = (a, label, o = {}) => ({ a, label, ...o });
+  const row = i => i === 'hr' ? '<hr>' : `<div data-a="${i.a}" class="${i.dis ? 'dis' : ''}"><span>${i.bold ? `<b>${i.label}</b>` : i.label}</span>${i.kb ? `<span class="kb">${i.kb}</span>` : ''}</div>`;
+  let items;
+  if (!n) items = [it('new', 'New folder', { dis: ro }), it('paste', 'Paste', { kb: 'Ctrl+V', dis: !S.clip || ro }), 'hr', it('selall', 'Select all', { kb: 'Ctrl+A' }), it('refresh', 'Refresh', { kb: 'F5' }), 'hr', it('props', 'Properties', { kb: 'Alt+Enter' })];
+  else items = [
+    it('open', 'Open', { bold: true, kb: 'Enter' }),
+    ...(one && !one.is_dir ? [it('openwith', 'Open with…')] : []),
+    'hr',
+    it('copy', 'Copy', { kb: 'Ctrl+C' }), it('copyto', 'Copy to…'), it('copypath', 'Copy path'),
+    'hr',
+    it('rename', pc ? 'Rename' : 'Rename (not on Mac disks yet)', { kb: 'F2', dis: !one || !pc }),
+    it('del', 'Delete…', { kb: 'Del', dis: ro }),
+    'hr',
+    ...(pc ? [it('reveal', 'Show in Explorer', { dis: !one })] : []),
+    it('props', 'Properties', { kb: 'Alt+Enter' }),
+  ];
+  const shellOn = shell && shell.items.length;
+  if (shellOn) S.shellSession = shell.session;
+  m.innerHTML = inUseHtml(users || []) + items.map(row).join('') + (shellOn ? '<hr>' + shell.items.map(shellRow).join('') : '');
+  m.style.display = 'block'; m.style.left = Math.min(x, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(y, innerHeight - m.offsetHeight - 6)) + 'px';
+  m.scrollTop = 0;
+  if (users === null) usersP.then(u => { // the check was slow: add the section now, if this menu is still the one on screen
+    if (ctxMenu.tok !== tok || m.style.display !== 'block' || !u.length) return;
+    m.insertAdjacentHTML('afterbegin', inUseHtml(u)); syncMore(m);
+    m.style.top = Math.max(6, Math.min(parseFloat(m.style.top), innerHeight - m.offsetHeight - 6)) + 'px';
+  });
+  /* a fading chevron at the bottom while there is more to scroll to */
+  m.insertAdjacentHTML('beforeend', '<div class="dn"><i><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></i></div>');
+  m.onscroll = () => syncMore(m); syncMore(m);
+  const acts = { open: openSel, openwith: () => openSel(true), copy: doCopy, paste: doPaste, copyto: openCopyTo, copypath: copyPath, rename: openRename, del: askDelete, new: openNew, selall: selectAll, refresh: () => refreshAll(), reveal: revealSel, props: openProps };
+  m.onclick = e => {
+    if (e.target.closest('.dn')) { e.stopPropagation(); m.scrollBy({ top: 140, behavior: 'smooth' }); return; }
+    const hh = e.target.closest('.hh');
+    if (hh) { // sub-menus open in place; the shell reads their entries only now
+      e.stopPropagation(); const hs = hh.parentElement; hs.classList.toggle('open'); syncMore(m);
+      if (hs.dataset.x && hs.classList.contains('open')) {
+        const idx = +hs.dataset.x; delete hs.dataset.x;
+        call('shell_menu_expand', { session: S.shellSession, idx }).then(items => {
+          const box = hs.querySelector(':scope > .subctx'); if (!box) return;
+          box.innerHTML = items.length ? items.map(shellRow).join('') : '<div class="dis sub-note">(empty)</div>'; syncMore(m);
+        }).catch(err => { const box = hs.querySelector(':scope > .subctx'); if (box) box.innerHTML = `<div class="dis sub-note">${esc(errText(err))}</div>`; });
+      }
+      return;
+    }
+    const k = e.target.closest('div[data-k]');
+    if (k) { m.style.display = 'none'; endTask(+k.dataset.k, k.dataset.kn); return; }
+    const d = e.target.closest('div[data-a],div[data-c]'); if (!d || d.classList.contains('dis')) return;
+    m.style.display = 'none';
+    if (d.dataset.c) runShell(+d.dataset.c); else acts[d.dataset.a]?.();
+  };
+}
+const syncMore = m => { const d = m.querySelector('.dn'); if (d) d.classList.toggle('on', m.scrollHeight - m.scrollTop - m.clientHeight > 4); };
+const shellIcon = ic => {
+  try {
+    const raw = atob(ic.rgba), px = new Uint8ClampedArray(raw.length); for (let i = 0; i < raw.length; i++) px[i] = raw.charCodeAt(i);
+    const c = document.createElement('canvas'); c.width = ic.w; c.height = ic.h; c.getContext('2d').putImageData(new ImageData(px, ic.w, ic.h), 0, 0);
+    return `<img class="ico" src="${c.toDataURL()}" alt="">`;
+  } catch (e) { return ''; }
+};
+const shellRow = i => i.sep ? '<hr>' : i.sub && i.sub.length
+  ? `<div class="hs"><div class="hh"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span><span class="kb">▸</span></div><div class="subctx">${i.sub.map(shellRow).join('')}</div></div>`
+  : i.expand ? `<div class="hs" data-x="${i.expand}"><div class="hh"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span><span class="kb">▸</span></div><div class="subctx"><div class="dis sub-note">Loading…</div></div></div>`
+  : `<div data-c="${i.id}" class="${i.disabled ? 'dis' : ''}"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span></div>`;
+function endTask(pid, name) {
+  confirmDlg(`End “${name}”?`, 'The program closes right away. Anything unsaved in it is lost.', 'End task', async () => {
+    try { await call('kill_process', { pid }); toast(`Ended ${name}`); } catch (e) { fail(e); }
+  });
+}
+async function runShell(id) {
+  try { await call('shell_menu_invoke', { session: S.shellSession, id }); } catch (e) { fail(e); }
+  shellFetch.p = null; // the folder (and so the entries) may have changed
+  setTimeout(() => refreshAll(), 400);
+}
+$('#list').oncontextmenu = e => { if (e.target.closest('.row') || S.results) return; e.preventDefault(); S.sel.clear(); renderList(); ctxMenu(e.clientX, e.clientY); };
+function selectAll() { S.sel = new Set(visible().map(e => e.name)); renderList(); }
+async function openSel(withDlg = false) {
+  const sel = selEntries(); if (!sel.length) return;
+  if (sel.length === 1 && sel[0].is_dir) { go(S.view.loc, [...S.view.path, sel[0].name]); return; }
+  const files = sel.filter(e => !e.is_dir);
+  if (!files.length) return;
+  if (files.length > 8) { toast('Select fewer files to open at once'); return; }
+  for (const f of files) {
+    if (!isPc(S.view.loc)) toast(`Opening ${f.name}… (a read-only copy; changes are not saved to the disk)`);
+    try { await call('open_item', { location: S.view.loc, path: pstr(S.view.path), name: f.name, with: withDlg }); } catch (e) { fail(e); }
+  }
+}
+async function copyPath() {
+  const sel = selEntries(); if (!sel.length) return;
+  const text = sel.map(e => fullPath(e.name)).join('\n');
+  try { await navigator.clipboard.writeText(text); toast(sel.length > 1 ? 'Paths copied' : 'Path copied'); } catch (e) { toast(text); }
+}
+async function revealSel() {
+  const sel = selEntries(); if (sel.length !== 1) return;
+  try { await call('reveal_item', { location: S.view.loc, path: pstr(S.view.path), name: sel[0].name }); } catch (e) { fail(e); }
+}
+/* rename (PC only: the Mac-disk writer has no rename yet) */
+function openRename() {
+  const sel = selEntries(); if (sel.length !== 1) { toast('Select one item to rename'); return; }
+  if (!isPc(S.view.loc)) { toast('Renaming on Mac disks is not supported yet.'); return; }
+  const n = sel[0].name; $('#renName').value = n; $('#renNote').textContent = ''; $('#ovRename').classList.add('show');
+  setTimeout(() => { const i = $('#renName'); i.focus(); const dot = sel[0].is_dir ? -1 : n.lastIndexOf('.'); i.setSelectionRange(0, dot > 0 ? dot : n.length); }, 30);
+}
+const doRename = async () => {
+  const old = [...S.sel][0], nn = $('#renName').value.trim();
+  if (!nn || nn === old) { $('#ovRename').classList.remove('show'); return; }
+  try { await call('rename_item', { location: S.view.loc, path: pstr(S.view.path), old, new: nn }); } catch (e) { $('#renNote').textContent = errText(e); return; }
+  $('#ovRename').classList.remove('show'); await loadDir(); S.sel = new Set([nn]); renderAll(); toast('Renamed');
+};
+$('#renOk').onclick = doRename; $('#renCancel').onclick = () => $('#ovRename').classList.remove('show');
+$('#renName').onkeydown = e => { if (e.key === 'Enter') doRename(); };
+/* properties: type, where, size (folders are summed in the background), dates */
+async function openProps() {
+  const sel = selEntries(), names = sel.map(e => e.name), one = sel.length === 1 ? sel[0] : null;
+  $('#prTitle').textContent = one ? one.name : sel.length ? `${sel.length} items` : (S.view.path.slice(-1)[0] || loc(S.view.loc)?.label || 'Folder');
+  const where = locLabel(S.view.loc, S.view.path);
+  const row = (k, v, id) => `<tr><td>${k}</td><td${id ? ` id="${id}"` : ''}>${v}</td></tr>`;
+  const target = sel.length ? names : null;
+  $('#prBody').innerHTML = row('Type', one ? esc(kindOf(one)) : sel.length ? 'Multiple items' : 'File folder') + row('Location', esc(where)) + row('Size', 'Calculating…', 'prSize') + (one ? row('Modified', esc(one.mtime ? new Date(one.mtime * 1000).toLocaleString() : '—')) : '') + (isApfs(S.view.loc) ? row('Stored on', 'Mac disk (APFS)') : '');
+  $('#ovProps').classList.add('show');
+  try {
+    const st = target ? await call('item_stats', { location: S.view.loc, path: pstr(S.view.path), names }) : await (async () => {
+      const up = S.view.path.slice(0, -1), me = S.view.path.slice(-1)[0];
+      return me ? call('item_stats', { location: S.view.loc, path: pstr(up), names: [me] }) : { files: S.entries.filter(e => !e.is_dir).length, folders: S.entries.filter(e => e.is_dir).length, bytes: S.entries.reduce((a, e) => a + (e.is_dir ? 0 : e.size), 0) };
+    })();
+    const el = $('#prSize'); if (!el) return;
+    const parts = [st.files ? `${st.files.toLocaleString()} file${st.files === 1 ? '' : 's'}` : '', st.folders - (one && one.is_dir ? 1 : 0) > 0 || (!one && st.folders) ? `${(one && one.is_dir ? st.folders - 1 : st.folders).toLocaleString()} folder${st.folders === 1 ? '' : 's'}` : ''].filter(Boolean);
+    el.textContent = `${fmt(st.bytes)} (${st.bytes.toLocaleString()} bytes)` + (parts.length && !(one && !one.is_dir) ? ' · ' + parts.join(', ') : '');
+  } catch (e) { const el = $('#prSize'); if (el) el.textContent = errText(e); }
+}
+$('#prOk').onclick = () => $('#ovProps').classList.remove('show');
+document.addEventListener('click', () => $('#ctx').style.display = 'none');
+function doCopy() {
+  if (S.results) {
+    const sel = [...S.rs].map(k => S.results[k]).filter(Boolean); if (!sel.length) { toast('Select something first'); return; }
+    const same = sel.filter(x => x.location === sel[0].location && pstr(hitDir(x)) === pstr(hitDir(sel[0])));
+    S.clip = { loc: sel[0].location, path: hitDir(sel[0]), names: same.map(x => x.name) };
+    toast(`Copied ${same.length} item${same.length > 1 ? 's' : ''}` + (same.length < sel.length ? ' from the same folder (others skipped)' : '') + ' — open a folder and press Paste'); renderStatus(); return;
+  }
+  if (!S.sel.size) { toast('Select something first'); return; } S.clip = { loc: S.view.loc, path: [...S.view.path], names: [...S.sel] }; toast(`Copied ${S.clip.names.length} item${S.clip.names.length > 1 ? 's' : ''} — open a folder and press Paste`); renderStatus(); }
+function doPaste() {
+  if (!S.clip) { toast('Nothing to paste'); return; }
+  if (S.clip.loc === S.view.loc && pstr(S.clip.path) === pstr(S.view.path)) { toast('Already in this folder'); return; }
+  startTransfer(S.clip.loc, S.clip.path, S.clip.names, S.view.loc, S.view.path);
+}
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'c') doCopy();
+  if ((e.ctrlKey || e.metaKey) && e.key === 'v') doPaste();
+  if (e.key === 'Delete') askDelete();
+  if (e.key === 'F5') refreshAll();
+  if (S.results) return;
+  if (e.key === 'Enter' && e.altKey) { e.preventDefault(); openProps(); }
+  else if (e.key === 'Enter') openSel();
+  else if (e.key === 'F2') openRename();
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); }
+  else if (e.key === 'Backspace') { e.preventDefault(); $('#up').click(); }
+});
+$('#btnCopy').onclick = doCopy; $('#btnPaste').onclick = doPaste;
+
+/* ---------- transfers ---------- */
+async function startTransfer(sl, sp, names, dl, dp) {
+  if (!names.length) { toast('Select something first'); return; }
+  if (isApfs(dl) && S.rw === 'ro') { toast('Mac disks are connected read-only. Switch to Read / write to copy onto them.'); return; }
+  if (!(await ensureConnected(dl)) || !(await ensureConnected(sl))) return;
+  const dst = { location: dl, path: pstr(dp) }, src = { location: sl, path: pstr(sp) };
+  const go_ = policy => call('start_transfer', { req: { src, names, dst, policy } }).catch(fail);
+  let clashes = [];
+  try { clashes = await call('check_conflicts', { dst, names }); } catch (e) { return fail(e); }
+  if (!clashes.length) return go_(null);
+  $('#cnTitle').textContent = clashes.length === 1 ? `“${clashes[0]}” already exists` : `${clashes.length} items already exist`;
+  $('#cnBody').innerHTML = `<p>The destination <b>${esc(locLabel(dl, dp))}</b> already has ${clashes.length === 1 ? 'an item' : 'items'} with the same name.</p>`;
+  const close = () => $('#ovConflict').classList.remove('show');
+  $('#cnReplace').onclick = () => { close(); go_('replace'); }; $('#cnSkip').onclick = () => { close(); go_('skip'); };
+  $('#cnKeep').onclick = () => { close(); go_('keep'); }; $('#cnCancel').onclick = close;
+  $('#ovConflict').classList.add('show');
+}
+
+const TAGS = { preparing: ['prep', 'Preparing'], copying: ['copying', 'Copying'], committing: ['verifying', 'Committing'], verifying: ['verifying', 'Verifying'], done: ['done', 'Done ✓'], failed: ['err', 'Failed'], cancelled: ['cancelled', 'Cancelled'] };
+const finishedPhase = p => ['done', 'failed', 'cancelled'].includes(p);
+const etaText = s => { if (s == null || !isFinite(s) || s <= 0) return ''; const m = Math.round(s / 60); return m >= 1 ? `~${m} min left` : `~${Math.max(1, Math.round(s))} s left`; };
+
+function extraText(j) {
+  if (j.phase === 'committing') return 'Writing the final changes to the disk. Do not unplug it.';
+  if (j.phase === 'verifying') return 'Reading it back from the disk and comparing hashes…';
+  if (j.phase === 'copying' && j.to_apfs) return 'Nothing on the disk changes until the final commit.';
+  if (j.phase === 'done') return j.to_apfs ? 'Verified: every file was read back and matches.' : 'Copied.';
+  if (j.phase === 'cancelled') return j.message || 'Cancelled.';
+  if (j.phase === 'failed') return j.message;
+  return '';
+}
+/* keyed DOM updates: cards are created once and patched in place, so nothing restarts on each tick */
+function drawJob(j) {
+  S.jobs.set(j.id, j);
+  let card = document.getElementById('job' + j.id);
+  if (!card) {
+    card = document.createElement('div'); card.className = 'job'; card.id = 'job' + j.id;
+    card.innerHTML = `<div class="top"><span class="tag"></span><span class="title"></span><span class="route cnt"></span><button class="xbtn"></button></div>
+      <div class="route fromto"></div><div class="bar"><i></i></div>
+      <div class="meta"><span class="pct"></span><span class="amt"></span><span class="rate"></span><span class="eta"></span><span class="cur"></span></div>`;
+    card.querySelector('.title').textContent = j.title;
+    const lab = (l, p) => l ? locLabel(l, p ? p.split('/') : []) : p;
+    card.querySelector('.fromto').textContent = `${lab(j.from_loc, j.from_path)} → ${lab(j.to_loc, j.to_path)}`;
+    $('#tlist').prepend(card);
+  }
+  const active = !finishedPhase(j.phase), [cls, label] = TAGS[j.phase] || ['prep', j.phase];
+  const pct = j.phase === 'preparing' ? 0 : j.bytes_total ? Math.round(100 * Math.min(1, j.bytes_done / j.bytes_total)) : (j.phase === 'done' ? 100 : 0);
+  const tag = card.querySelector('.tag'); tag.className = 'tag ' + cls; tag.textContent = label;
+  card.querySelector('.cnt').textContent = j.bytes_total ? `${j.files_total} file${j.files_total === 1 ? '' : 's'} · ${fmt(j.bytes_total)}` : '';
+  const x = card.querySelector('.xbtn');
+  x.innerHTML = active ? ic('x', 'sm') + 'Cancel' : ic('x', 'sm'); x.title = active ? '' : 'Dismiss';
+  x.onclick = active ? () => call('cancel', { job: j.id }) : () => { card.remove(); S.jobs.delete(j.id); summarize(); };
+  const bar = card.querySelector('.bar'); bar.className = 'bar ' + (j.phase === 'verifying' || j.phase === 'committing' ? 'verify' : j.phase === 'done' ? 'done' : j.phase === 'failed' ? 'err' : '');
+  card.querySelector('.bar i').style.width = (j.phase === 'done' ? 100 : pct) + '%';
+  card.querySelector('.pct').textContent = (j.phase === 'verifying' ? 'Verifying ' : '') + pct + '%';
+  card.querySelector('.amt').textContent = j.bytes_total && j.phase !== 'preparing' ? `${fmt(Math.min(j.bytes_done, j.bytes_total))} of ${fmt(j.bytes_total)}` : '';
+  card.querySelector('.rate').textContent = active && j.rate ? (j.rate / MB).toFixed(1) + ' MB/s' : '';
+  card.querySelector('.eta').textContent = active ? etaText(j.eta_s) : '';
+  const extra = extraText(j);
+  card.querySelector('.cur').textContent = active && j.current ? '● ' + j.current + (extra ? ' — ' + extra : '') : extra;
+  summarize();
+}
+function summarize() {
+  const all = [...S.jobs.values()], act = all.filter(j => !finishedPhase(j.phase));
+  const tot = act.reduce((a, j) => a + j.bytes_total, 0), dn = act.reduce((a, j) => a + Math.min(j.bytes_done, j.bytes_total), 0);
+  $('#tsummary').textContent = act.length ? `${act.length} active · ${tot ? Math.round(100 * dn / tot) : 0}%` : (all.length ? 'all done' : 'No transfers — drag items onto a folder, or Copy then Paste');
+  $('#ttitle').textContent = 'Transfers' + (all.length ? ` (${all.length})` : '');
+  $('#journalPill').textContent = act.some(j => j.to_apfs) ? 'Undo journal: armed' : 'Undo journal: clean';
+  $('#stNote').textContent = act.some(j => j.to_apfs) ? 'Do not unplug the disk' : 'Write verification is on';
+  const l = $('#tlist'); if (!all.length) l.style.display = 'none'; else if ($('#tcaret').textContent === '▾') l.style.display = 'grid';
+}
+$('#thead').onclick = e => { if (e.target.closest('#btnClear')) return; const l = $('#tlist'), hide = l.style.display !== 'none'; l.style.display = hide ? 'none' : 'grid'; $('#tcaret').textContent = hide ? '▸' : '▾'; };
+$('#btnClear').onclick = e => { e.stopPropagation(); [...S.jobs.values()].filter(j => finishedPhase(j.phase)).forEach(j => { document.getElementById('job' + j.id)?.remove(); S.jobs.delete(j.id); }); summarize(); };
+
+async function refreshAll() {
+  S.kids.clear();
+  S.locs = await call('list_locations');
+  await loadDir(); renderAll();
+}
+
+/* ---------- dialogs ---------- */
+let ct = null;
+async function openCopyTo() {
+  if (!S.sel.size) { toast('Select something first'); return; }
+  const first = S.locs.find(l => l.id !== S.view.loc && (l.kind === 'pc' || l.connected)) || loc(S.view.loc);
+  ct = { loc: first.id, path: [], dirs: [] };
+  $('#ctCount').textContent = S.sel.size === 1 ? '“' + [...S.sel][0] + '”' : S.sel.size + ' items';
+  $('#ctDisk').innerHTML = S.locs.map(l => `<option value="${esc(l.id)}" ${l.id === ct.loc ? 'selected' : ''}>${esc(l.label)}${l.kind === 'apfs' && !l.connected ? ' (not opened)' : ''}</option>`).join('');
+  await drawCt(); $('#ovCopyTo').classList.add('show');
+}
+async function drawCt() {
+  if (!(await ensureConnected(ct.loc))) { ct.dirs = []; }
+  else { try { ct.dirs = (await call('list_dir', { location: ct.loc, path: pstr(ct.path) })).filter(e => e.is_dir).map(e => e.name); } catch (e) { ct.dirs = []; } }
+  $('#ctTree').innerHTML = (ct.path.length ? `<div class="it" data-up="1">${ic('up', 'sm')} ..</div>` : '') + (ct.dirs.map(n => `<div class="it" data-n="${esc(n)}">${folderIc()} ${esc(n)}</div>`).join('') || '<div class="it" style="color:var(--muted)">No subfolders</div>');
+  $('#ctNote').textContent = 'Destination: ' + locLabel(ct.loc, ct.path);
+  const apfs = isApfs(ct.loc), w = $('#ctWarn'); w.style.display = apfs ? 'block' : 'none';
+  w.textContent = apfs ? (S.rw === 'ro' ? 'Mac disks are read-only. Switch to Read / write first.' : 'Writes to this disk are verified after the copy. Keep it plugged in until it says Done.') : '';
+  $$('#ctTree .it').forEach(e => e.onclick = () => { if (e.dataset.up) ct.path.pop(); else if (e.dataset.n) ct.path.push(e.dataset.n); drawCt(); });
+}
+$('#ctDisk').onchange = e => { ct.loc = e.target.value; ct.path = []; drawCt(); };
+$('#ctCancel').onclick = () => $('#ovCopyTo').classList.remove('show');
+$('#ctOk').onclick = () => { $('#ovCopyTo').classList.remove('show'); startTransfer(S.view.loc, S.view.path, [...S.sel], ct.loc, [...ct.path]); };
+$('#btnCopyTo').onclick = openCopyTo;
+
+function openNew() {
+  if (isApfs(S.view.loc) && S.rw === 'ro') { toast('Mac disks are read-only'); return; }
+  $('#newWhere').textContent = 'In: ' + locLabel(S.view.loc, S.view.path); $('#newName').value = ''; $('#ovNew').classList.add('show'); setTimeout(() => $('#newName').focus(), 30);
+}
+$('#btnNew').onclick = openNew; $('#newCancel').onclick = () => $('#ovNew').classList.remove('show');
+const doNew = async () => {
+  const n = $('#newName').value.trim(); if (!n) return;
+  try { await call('new_folder', { location: S.view.loc, path: pstr(S.view.path), name: n }); } catch (e) { return fail(e); }
+  $('#ovNew').classList.remove('show'); await loadDir(); renderAll(); toast('Folder created');
+};
+$('#newOk').onclick = doNew; $('#newName').onkeydown = e => { if (e.key === 'Enter') doNew(); };
+
+function confirmDlg(title, body, yes, cb) {
+  $('#cfTitle').textContent = title; $('#cfBody').innerHTML = body; $('#cfYes').textContent = yes; $('#ovConfirm').classList.add('show');
+  $('#cfNo').onclick = () => $('#ovConfirm').classList.remove('show'); $('#cfYes').onclick = () => { $('#ovConfirm').classList.remove('show'); cb(); };
+}
+function askDelete() {
+  if (!S.sel.size) { toast('Select something first'); return; }
+  const apfs = isApfs(S.view.loc), names = [...S.sel];
+  if (apfs && S.rw === 'ro') { toast('Mac disks are read-only'); return; }
+  confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?',
+    apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'This permanently deletes the selected items from the PC.', 'Delete', async () => {
+      try { await call('delete', { location: S.view.loc, path: pstr(S.view.path), names }); } catch (e) { return fail(e); }
+      S.sel.clear(); await refreshAll(); toast('Deleted');
+    });
+}
+$('#btnDelete').onclick = askDelete;
+
+/* read-only / read-write: applies to every opened Mac disk */
+$('#rwToggle').onclick = e => {
+  const v = e.target.dataset.v; if (!v || v === S.rw) return;
+  if (v === 'rw') confirmDlg('Enable writing to Mac disks?', 'The app writes APFS itself. Interrupted writes are rolled back, but a bug could still damage a disk. <b>Do you have a backup?</b>', 'Yes, enable writing', () => setRW('rw'));
+  else setRW('ro');
+};
+async function setRW(v) {
+  if ([...S.jobs.values()].some(j => !finishedPhase(j.phase))) { toast('Wait for the running transfers to finish first'); return; }
+  S.rw = v; $$('#rwToggle button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  for (const l of S.locs.filter(l => l.kind === 'apfs' && l.connected)) {
+    try { const m = await call('connect', { location: l.id, writable: v === 'rw' }); if (m) toast(m); } catch (e) { fail(e); }
+  }
+  await refreshAll();
+}
+
+/* open an image file as a Mac disk */
+async function addImage() {
+  try {
+    const f = await T.dialog.open({ multiple: false, title: 'Open a disk image', filters: [{ name: 'Disk images', extensions: ['img', 'dmg', 'raw', 'bin'] }, { name: 'All files', extensions: ['*'] }] });
+    if (!f) return;
+    const id = await call('open_image', { path: f });
+    S.locs = await call('list_locations'); S.expanded.add(id); await go(id, []);
+  } catch (e) { fail(e); }
+}
+
+/* ---------- sync ---------- */
+const syncPair = () => ({ local: $('#syLocal').value.trim(), location: $('#syLoc').value, remote: $('#syRemote').value.trim() });
+$('#btnSync').onclick = () => {
+  const ls = S.locs.filter(l => l.kind === 'apfs' && l.connected);
+  if (!ls.length) { toast('Open a Mac disk first'); return; }
+  if (S.rw === 'ro') { toast('Syncing writes to the disk: switch to Read / write first'); return; }
+  $('#syLoc').innerHTML = ls.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>${esc(l.label)}</option>`).join('');
+  if (isApfs(S.view.loc)) $('#syRemote').value = pstr(S.view.path);
+  $('#syOut').innerHTML = ''; $('#syForceRow').style.display = 'none'; $('#ovSync').classList.add('show');
+};
+$('#syClose').onclick = () => $('#ovSync').classList.remove('show');
+$('#syBrowse').onclick = async () => { const d = await T.dialog.open({ directory: true, title: 'Folder on this PC' }); if (d) $('#syLocal').value = d; };
+const PLAN_LABELS = { push: 'Copy to the disk', pull: 'Copy to the PC', del_local: 'Delete on the PC (kept in trash)', del_remote: 'Delete on the disk (copy kept on the PC)', conflict_local: 'Conflict: PC copy is older', conflict_remote: 'Conflict: disk copy is older', mkdir_local: 'New folders on the PC', mkdir_remote: 'New folders on the disk', rmdir_local: 'Remove empty folders on the PC', rmdir_remote: 'Remove empty folders on the disk' };
+$('#syPreview').onclick = async () => {
+  const p = syncPair(); if (!p.local) { toast('Choose a folder on this PC'); return; }
+  try {
+    const r = await call('sync_preview', { pair: p, force: $('#syForce').checked });
+    $('#syOut').innerHTML = r.empty ? '<div class="note ok">Everything is already in sync.</div>' :
+      `<div class="plan">${r.counts.map(([k, n]) => `<span>${esc(PLAN_LABELS[k] || k)}</span><span>${n}</span>`).join('')}</div>` + (r.plan.warnings.length ? `<div class="note warn">${r.plan.warnings.map(esc).join('<br>')}</div>` : '');
+  } catch (e) {
+    $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`;
+    if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex';
+  }
+};
+$('#syRun').onclick = async () => {
+  const p = syncPair(); if (!p.local) { toast('Choose a folder on this PC'); return; }
+  try { await call('sync_run', { pair: p, force: $('#syForce').checked }); $('#ovSync').classList.remove('show'); toast('Sync started — see Transfers'); }
+  catch (e) { $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`; if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex'; }
+};
+
+/* ---------- mount (optional WinFsp) ---------- */
+function mountUi() {
+  const ok = S.info.winfsp && S.info.mount_supported;
+  $('#btnMount').classList.toggle('off', !ok);
+  $('#btnMount').title = ok ? 'Show the Mac disk as a drive letter in Explorer' : (S.info.winfsp ? 'WinFsp is installed, but mounting is not built into this version yet.' : 'Needs the WinFsp driver (not installed). Click for details.');
+}
+$('#btnMount').onclick = () => {
+  $('#mountBody').innerHTML = S.info.winfsp
+    ? `<p>WinFsp is installed on this PC.</p><div class="note warn">Mounting a Mac disk as a drive letter is not part of this version yet. Browse and copy work in this window.</div>`
+    : `<p>A real drive letter needs the free <b>WinFsp</b> driver, the same kind of component VeraCrypt installs. It is installed once per PC and can be removed from Windows’ Apps list at any time.</p><div class="note warn">Not installed on this PC. Everything else in this app works without it.</div>`;
+  $('#mountGo').style.display = 'none'; $('#ovMount').classList.add('show');
+};
+$('#mountClose').onclick = () => $('#ovMount').classList.remove('show');
+$$('.overlay').forEach(o => o.addEventListener('mousedown', e => { if (e.target === o) o.classList.remove('show'); }));
+
+/* ---------- appearance (persisted in the app's settings file, not localStorage) ---------- */
+const THEMES = { aurora: { n: 'Aurora', bg: '#08070f', o: ['#4b3aa8', '#8a3a66', '#1d6f6a'], a: ['#e3ad8f', '#8d7be0'] }, midnight: { n: 'Midnight', bg: '#060a14', o: ['#1e3fa8', '#3b2f9a', '#0e6f8f'], a: ['#9dbcff', '#6c63ff'] },
+  graphite: { n: 'Graphite', bg: '#0f1012', o: ['#3a3d45', '#2e3037', '#40434b'], a: ['#b3bccb', '#6d7a92'] }, forest: { n: 'Forest', bg: '#060e0b', o: ['#14683f', '#2a7a5a', '#0f5f66'], a: ['#9be0b2', '#2f9e8a'] },
+  sunset: { n: 'Sunset', bg: '#100709', o: ['#a8432a', '#8a2f5a', '#b06a1a'], a: ['#f3b08a', '#c0508f'] }, light: { n: 'Light', bg: '#e9ecf6', o: ['#b9a4ff', '#ffb0cf', '#8fe3d6'], a: ['#ff9a6b', '#6d4df0'] }, sand: { n: 'Sand', bg: '#f3ece1', o: ['#f0c9a0', '#e8b4a0', '#d9d8a8'], a: ['#eaa57f', '#b5655a'] } };
+const ACCENTS = { default: null, violet: ['#c8b3ff', '#a78bfa', '#7c5cf0'], blue: ['#a9c8ff', '#6ea0ff', '#4f7df2'], teal: ['#9fe6d5', '#4fc9b0', '#2aa395'], green: ['#b5e8a8', '#6fcf80', '#3fa95a'], amber: ['#ffd28a', '#f2a948', '#d98412'], rose: ['#ffb3c7', '#f07aa0', '#d4508a'], steel: ['#c3cad6', '#97a2b5', '#6f7c92'] };
+const DEF = { theme: 'graphite', accent: 'steel', glass: 100, glow: 60, motion: true, system: false };
+let ap = Object.assign({}, DEF), saveT = null;
+function applyAppearance(save = true) {
+  const r = document.documentElement; let theme = ap.theme;
+  if (ap.system) theme = (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'aurora';
+  r.dataset.theme = theme; r.dataset.motion = ap.motion ? 'on' : 'off';
+  r.style.setProperty('--gi', ap.glass / 100); r.style.setProperty('--go', ap.glow / 100);
+  const ac = ACCENTS[ap.accent]; ['--a1', '--a2', '--a3'].forEach((k, i) => ac ? r.style.setProperty(k, ac[i]) : r.style.removeProperty(k));
+  if (ac) r.style.setProperty('--sel', ac[2] + '33'); else r.style.removeProperty('--sel');
+  $('#vGlass').textContent = ap.glass + '%'; $('#vGlow').textContent = ap.glow + '%'; $('#rGlass').value = ap.glass; $('#rGlow').value = ap.glow;
+  $('#swSystem').classList.toggle('on', ap.system); $('#swMotion').classList.toggle('on', ap.motion);
+  $$('#themeGrid .tile').forEach(x => x.classList.toggle('on', !ap.system && x.dataset.k === ap.theme));
+  $$('#accentRow .sw').forEach(x => x.classList.toggle('on', x.dataset.k === ap.accent));
+  if (save) { clearTimeout(saveT); saveT = setTimeout(() => call('set_settings', { settings: { ...S.settings, appearance: ap } }).catch(() => { }), 400); }
+}
+function buildAppearance() {
+  $('#themeGrid').innerHTML = Object.entries(THEMES).map(([k, v]) => `<div class="tile" data-k="${k}"><div class="pv" style="background:radial-gradient(70% 90% at 15% 20%,${v.o[0]}cc,transparent 70%),radial-gradient(60% 80% at 90% 30%,${v.o[1]}cc,transparent 70%),radial-gradient(70% 90% at 50% 110%,${v.o[2]}cc,transparent 70%),${v.bg}"><b></b><i style="background:linear-gradient(90deg,${v.a[0]},${v.a[1]})"></i></div><span>${v.n}</span></div>`).join('');
+  $('#accentRow').innerHTML = Object.entries(ACCENTS).map(([k, v]) => `<div class="sw ${k === 'default' ? 'auto' : ''}" data-k="${k}" title="${k === 'default' ? 'Theme default' : k[0].toUpperCase() + k.slice(1)}" ${v ? `style="background:linear-gradient(135deg,${v[0]},${v[2]})"` : ''}>${k === 'default' ? 'A' : ''}</div>`).join('');
+  $$('#themeGrid .tile').forEach(x => x.onclick = () => { ap.theme = x.dataset.k; ap.system = false; applyAppearance(); });
+  $$('#accentRow .sw').forEach(x => x.onclick = () => { ap.accent = x.dataset.k; applyAppearance(); });
+}
+$('#rGlass').oninput = e => { ap.glass = +e.target.value; applyAppearance(); }; $('#rGlow').oninput = e => { ap.glow = +e.target.value; applyAppearance(); };
+$('#swSystem').onclick = () => { ap.system = !ap.system; applyAppearance(); }; $('#swMotion').onclick = () => { ap.motion = !ap.motion; applyAppearance(); };
+$('#apReset').onclick = () => { ap = Object.assign({}, DEF); applyAppearance(); }; $('#apDone').onclick = () => $('#appear').classList.remove('show');
+$('#btnAppear').onclick = e => { e.stopPropagation(); $('#appear').classList.toggle('show'); };
+document.addEventListener('mousedown', e => { const a = $('#appear'); if (a.classList.contains('show') && !a.contains(e.target) && !e.target.closest('#btnAppear')) a.classList.remove('show'); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#appear').classList.remove('show'); $$('.overlay').forEach(o => o.classList.remove('show')); } });
+if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (ap.system) applyAppearance(false); });
+
+/* When running as Administrator, open physical Mac disks automatically (read-only, whatever the Read / write
+   switch says: writing always needs the explicit switch). At startup the first one is also shown. */
+const autoTried = new Set();
+async function autoOpenDisks(show) {
+  if (!S.info.admin) return;
+  let first = null;
+  for (const l of S.locs.filter(l => l.kind === 'apfs' && l.id.startsWith('disk:') && !l.connected && !autoTried.has(l.id))) {
+    autoTried.add(l.id);
+    try { const m = await call('connect', { location: l.id, writable: S.rw === 'rw' }); if (m) toast(m); first = first || l.id; }
+    catch (e) { toast(l.label + ': ' + errText(e)); }
+  }
+  S.locs = await call('list_locations');
+  if (first && (show || S.view.loc.startsWith('pc:'))) { S.expanded.add(first); await go(first, []); } else renderTree();
+}
+
+/* ---------- boot ---------- */
+(async function boot() {
+  buildAppearance(); applyAppearance(false);
+  try { S.settings = await call('get_settings'); if (S.settings.appearance) { ap = Object.assign({}, DEF, S.settings.appearance); applyAppearance(false); } } catch (e) { }
+  if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; }
+  try { S.info = await call('app_info'); } catch (e) { }
+  $('#adminPill').style.display = S.info.admin ? '' : 'none'; mountUi();
+  $$('#rwToggle button').forEach(b => b.classList.toggle('on', b.dataset.v === S.rw));
+  await T.event.listen('job:update', e => {
+    const j = e.payload; drawJob(j);
+    if (finishedPhase(j.phase)) { if (j.phase === 'done') toast('Done: ' + j.title); else if (j.phase === 'failed') toast(j.message); }
+  });
+  await T.event.listen('index:update', e => {
+    const st = e.payload;
+    if (st.state === 'off') S.idx.delete(st.location); else S.idx.set(st.location, st);
+    renderIndexChip();
+    if (S.q && st.state === 'ready') runSearch(); else if (S.results && !S.results.length) renderResults();
+  });
+  try { (await call('index_status')).forEach(s => S.idx.set(s.location, s)); } catch (e) { }
+  let t = null;
+  await T.event.listen('locations:changed', () => { clearTimeout(t); t = setTimeout(async () => { try { S.locs = await call('list_locations'); await loadDir(); renderAll(); await autoOpenDisks(false); } catch (e) { } }, 200); });
+  await refreshLocations();
+  renderAll(); summarize();
+  await autoOpenDisks(true);
+})();

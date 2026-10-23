@@ -1,0 +1,5 @@
+target/
+dist/
+app/src-tauri/gen/
+*.undo
+*.img

@@ -1,0 +1,264 @@
+// Windows GUI app: no console window (the CLI is a separate binary).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use apfs_service::{IndexStatus, ListedEntry, SearchHit, Location, PathRef, SResult, Service, ServiceError, SyncPair, TransferReq};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tauri::{Emitter, Manager, State};
+
+struct App {
+    svc: Service,
+}
+
+type St<'a> = State<'a, App>;
+
+#[tauri::command(async)]
+fn list_locations(s: St) -> Vec<Location> {
+    s.svc.list_locations()
+}
+
+#[tauri::command(async)]
+fn connect(s: St, location: String, writable: bool) -> SResult<String> {
+    s.svc.connect(&location, writable)
+}
+
+#[tauri::command(async)]
+fn disconnect(s: St, location: String) -> SResult<()> {
+    s.svc.disconnect(&location)
+}
+
+#[tauri::command(async)]
+fn open_image(s: St, path: String) -> SResult<String> {
+    s.svc.open_image(&path)
+}
+
+#[tauri::command(async)]
+fn forget_image(s: St, path: String) -> SResult<()> {
+    s.svc.forget_image(&path)
+}
+
+#[tauri::command(async)]
+fn list_dir(s: St, location: String, path: String) -> SResult<Vec<ListedEntry>> {
+    s.svc.list_dir(&location, &path)
+}
+
+#[tauri::command(async)]
+fn new_folder(s: St, location: String, path: String, name: String) -> SResult<()> {
+    s.svc.new_folder(&location, &path, &name)
+}
+
+#[tauri::command(async)]
+fn delete(s: St, location: String, path: String, names: Vec<String>) -> SResult<()> {
+    s.svc.delete(&location, &path, &names)
+}
+
+#[tauri::command(async)]
+fn check_conflicts(s: St, dst: PathRef, names: Vec<String>) -> SResult<Vec<String>> {
+    s.svc.check_conflicts(&dst, &names)
+}
+
+#[tauri::command(async)]
+fn start_transfer(s: St, req: TransferReq) -> SResult<u64> {
+    s.svc.start_transfer(req)
+}
+
+#[tauri::command]
+fn cancel(s: St, job: u64) {
+    s.svc.cancel(job)
+}
+
+#[tauri::command(async)]
+fn sync_preview(s: St, pair: SyncPair, force: bool) -> SResult<Value> {
+    s.svc.sync_preview(&pair, force)
+}
+
+#[tauri::command(async)]
+fn sync_run(s: St, pair: SyncPair, force: bool) -> SResult<u64> {
+    s.svc.sync_run(&pair, force)
+}
+
+/// Raw file bytes (size-capped) for thumbnails; sent as a binary IPC response, not JSON.
+#[tauri::command(async)]
+fn read_bytes(s: St, location: String, path: String) -> SResult<tauri::ipc::Response> {
+    s.svc.read_bytes(&location, &path, 32 << 20).map(tauri::ipc::Response::new)
+}
+
+/// Explorer's thumbnail for a file (HEIC, PDF, video...): 8-byte size header + RGBA.
+#[tauri::command(async)]
+fn shell_thumb(s: St, location: String, path: String) -> SResult<tauri::ipc::Response> {
+    s.svc.shell_thumb(&location, &path, 96 << 20).map(tauri::ipc::Response::new)
+}
+
+/// Explorer's file-type icon for an extension, same packing.
+#[tauri::command(async)]
+fn file_icon(s: St, ext: String) -> SResult<tauri::ipc::Response> {
+    s.svc.file_icon(&ext).map(tauri::ipc::Response::new)
+}
+
+#[tauri::command(async)]
+fn open_item(s: St, location: String, path: String, name: String, with: bool) -> SResult<()> {
+    s.svc.open_item(&location, &path, &name, with)
+}
+
+#[tauri::command(async)]
+fn shell_menu_items(s: St, location: String, path: String, names: Vec<String>) -> SResult<Value> {
+    s.svc.shell_menu_items(&location, &path, &names)
+}
+
+#[tauri::command(async)]
+fn file_users(s: St, location: String, path: String, names: Vec<String>) -> SResult<Value> {
+    s.svc.file_users(&location, &path, &names)
+}
+
+#[tauri::command(async)]
+fn kill_process(s: St, pid: u32) -> SResult<()> {
+    s.svc.kill_process(pid)
+}
+
+#[tauri::command(async)]
+fn shell_menu_expand(s: St, session: u64, idx: u32) -> SResult<Value> {
+    s.svc.shell_menu_expand(session, idx)
+}
+
+#[tauri::command(async)]
+fn shell_menu_invoke(s: St, session: u64, id: u32) -> SResult<()> {
+    s.svc.shell_menu_invoke(session, id)
+}
+
+#[tauri::command(async)]
+fn reveal_item(s: St, location: String, path: String, name: String) -> SResult<()> {
+    s.svc.reveal_item(&location, &path, &name)
+}
+
+#[tauri::command(async)]
+fn rename_item(s: St, location: String, path: String, old: String, new: String) -> SResult<()> {
+    s.svc.rename_item(&location, &path, &old, &new)
+}
+
+#[tauri::command(async)]
+fn item_stats(s: St, location: String, path: String, names: Vec<String>) -> SResult<Value> {
+    s.svc.item_stats(&location, &path, &names)
+}
+
+/// Instant search over the connected disks' indexes (`location` None = all disks).
+#[tauri::command]
+fn search(s: St, location: Option<String>, query: String) -> Vec<SearchHit> {
+    s.svc.search(location.as_deref(), &query, 200)
+}
+
+#[tauri::command]
+fn index_status(s: St) -> Vec<IndexStatus> {
+    s.svc.index_status()
+}
+
+#[tauri::command]
+fn rebuild_index(s: St, location: String) {
+    s.svc.start_index(&location, true)
+}
+
+#[tauri::command]
+fn get_settings(s: St) -> Value {
+    s.svc.get_settings()
+}
+
+#[tauri::command]
+fn set_settings(s: St, settings: Value) -> SResult<()> {
+    s.svc.set_settings(settings)
+}
+
+#[tauri::command]
+fn app_info(s: St) -> Value {
+    #[cfg(windows)]
+    let admin = apfs_win::is_admin();
+    #[cfg(not(windows))]
+    let admin = false;
+    json!({"admin": admin, "winfsp": s.svc.winfsp_installed(), "mount_supported": false, "version": env!("CARGO_PKG_VERSION"),
+        "home": std::env::var("USERPROFILE").unwrap_or_default()})
+}
+
+/// Restart elevated (UAC prompt), then quit this instance.
+#[tauri::command]
+fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
+    #[cfg(windows)]
+    {
+        apfs_win::relaunch_elevated(&[]).map_err(ServiceError::from)?;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err(ServiceError { kind: "Apfs".into(), message: "Windows only".into() })
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let dir = std::env::var_os("APPDATA").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from).join("apfs-reader");
+            let h2 = handle.clone();
+            let svc = Service::new(dir, Arc::new(move |ev, payload| {
+                let _ = h2.emit(ev, payload);
+            }));
+            app.manage(App { svc });
+            #[cfg(windows)]
+            {
+                // USB plug/unplug: window message, debounced (it fires several times per event)
+                let gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let h3 = handle.clone();
+                if let Some(w) = app.get_webview_window("main") {
+                    if let Ok(hwnd) = w.hwnd() {
+                        let _ = apfs_win::watch_device_changes(hwnd.0 as isize, move || {
+                            let n = gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            let (gen, h) = (gen.clone(), h3.clone());
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(600));
+                                if gen.load(std::sync::atomic::Ordering::SeqCst) == n {
+                                    let _ = h.emit("locations:changed", json!({"reason": "device"}));
+                                }
+                            });
+                        });
+                    }
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_locations,
+            connect,
+            disconnect,
+            open_image,
+            forget_image,
+            list_dir,
+            new_folder,
+            delete,
+            check_conflicts,
+            start_transfer,
+            cancel,
+            sync_preview,
+            sync_run,
+            search,
+            read_bytes,
+            open_item,
+            reveal_item,
+            shell_menu_items,
+            shell_menu_expand,
+            file_users,
+            kill_process,
+            shell_menu_invoke,
+            rename_item,
+            item_stats,
+            shell_thumb,
+            file_icon,
+            index_status,
+            rebuild_index,
+            get_settings,
+            set_settings,
+            app_info,
+            relaunch_admin
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running the application");
+}

@@ -1,0 +1,15 @@
+[package]
+name = "apfs-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "apfs-cli"
+path = "src/main.rs"
+
+[dependencies]
+apfs-core = { path = "../apfs-core" }
+apfs-index = { path = "../apfs-index" }
+
+[target.'cfg(windows)'.dependencies]
+apfs-win = { path = "../apfs-win" }

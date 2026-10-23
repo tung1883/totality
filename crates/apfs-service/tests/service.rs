@@ -1,0 +1,284 @@
+//! Service-level tests on image copies: transfers in every direction, conflict policies, delete + trash,
+//! cancel, sync through the service, error kinds. (PC side uses a temp folder on a lettered drive.)
+use apfs_service::*;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+type Events = Arc<Mutex<Vec<(String, Value)>>>;
+
+struct Env {
+    dir: PathBuf,
+    svc: Service,
+    events: Events,
+    img: String,
+    img2: String,
+}
+
+fn setup(tag: &str) -> Option<Env> {
+    let base = Path::new(&std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into())).join("d_default.img");
+    if !base.exists() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("apfs-svc-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.img"), dir.join("b.img"));
+    std::fs::copy(&base, &a).unwrap();
+    std::fs::copy(&base, &b).unwrap();
+    let events: Events = Arc::default();
+    let ev = events.clone();
+    let svc = Service::new(dir.join("app"), Arc::new(move |n, v| ev.lock().unwrap().push((n.to_string(), v))));
+    let img = a.to_string_lossy().into_owned();
+    let img2 = b.to_string_lossy().into_owned();
+    Some(Env { dir, svc, events, img, img2 })
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+fn pc(env: &Env, sub: &str) -> PathRef {
+    // the temp dir lives on a lettered drive: split it into location + relative path
+    let t = env.dir.to_string_lossy().replace('\\', "/");
+    let (drive, rest) = t.split_at(2);
+    PathRef { location: format!("pc:{drive}"), path: format!("{}/{sub}", rest.trim_start_matches('/')).trim_end_matches('/').to_string() }
+}
+
+fn finished(v: &Value, id: u64) -> bool {
+    v["id"] == id && matches!(v["phase"].as_str(), Some("done" | "failed" | "cancelled"))
+}
+
+fn run(env: &Env, req: TransferReq) -> Value {
+    let id = env.svc.start_transfer(req).unwrap();
+    for _ in 0..600 {
+        std::thread::sleep(Duration::from_millis(50));
+        let ev = env.events.lock().unwrap();
+        if let Some((_, v)) = ev.iter().rev().find(|(n, v)| n == "job:update" && finished(v, id)) {
+            return v.clone();
+        }
+    }
+    panic!("job {id} did not finish");
+}
+
+fn names(env: &Env, loc: &PathRef) -> Vec<String> {
+    env.svc.list_dir(&loc.location, &loc.path).unwrap().into_iter().map(|e| e.name).collect()
+}
+
+fn write(p: &Path, data: &[u8]) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, data).unwrap();
+}
+
+fn req(src: PathRef, names: &[&str], dst: PathRef, policy: Option<&str>) -> TransferReq {
+    TransferReq { src, names: names.iter().map(|s| s.to_string()).collect(), dst, policy: policy.map(String::from) }
+}
+
+#[test]
+fn transfers_in_every_direction() {
+    let Some(env) = setup("dirs") else { return };
+    write(&env.dir.join("src/proj/a.txt"), b"alpha");
+    write(&env.dir.join("src/proj/sub/b.bin"), &vec![7u8; 300_000]);
+    write(&env.dir.join("src/single.txt"), b"single");
+    let id1 = format!("img:{}", env.img);
+    let id2 = format!("img:{}", env.img2);
+    assert_eq!(env.svc.open_image(&env.img).unwrap(), id1);
+    env.svc.open_image(&env.img2).unwrap();
+    // not connected yet
+    assert_eq!(env.svc.list_dir(&id1, "").unwrap_err().kind, "NotConnected");
+    env.svc.connect(&id1, true).unwrap();
+    env.svc.connect(&id2, true).unwrap();
+
+    // PC -> APFS (folder + file), with progress phases and a verified commit
+    let dst = PathRef { location: id1.clone(), path: "in".into() };
+    let r = run(&env, req(pc(&env, "src"), &["proj", "single.txt"], dst.clone(), None));
+    assert_eq!(r["phase"], "done", "{r}");
+    let phases: Vec<String> = env.events.lock().unwrap().iter().filter(|(n, _)| n == "job:update").map(|(_, v)| v["phase"].as_str().unwrap().to_string()).collect();
+    for p in ["preparing", "copying", "committing", "verifying", "done"] {
+        assert!(phases.iter().any(|x| x == p), "missing phase {p}: {phases:?}");
+    }
+    let mut got = names(&env, &PathRef { location: id1.clone(), path: "in/proj".into() });
+    got.sort();
+    assert_eq!(got, ["a.txt", "sub"]);
+
+    // conflict detection + keep both
+    assert_eq!(env.svc.check_conflicts(&dst, &["proj".into(), "other".into()]).unwrap(), ["proj"]);
+    let r = run(&env, req(pc(&env, "src"), &["proj"], dst.clone(), Some("keep")));
+    assert_eq!(r["phase"], "done", "{r}");
+    assert!(names(&env, &dst).contains(&"proj (2)".to_string()));
+    assert_eq!(names(&env, &PathRef { location: id1.clone(), path: "in/proj (2)/sub".into() }), ["b.bin"]);
+
+    // skip: nothing happens, still done
+    let r = run(&env, req(pc(&env, "src"), &["proj"], dst.clone(), Some("skip")));
+    assert_eq!(r["phase"], "done");
+
+    // APFS -> PC
+    let r = run(&env, req(dst.clone(), &["proj", "single.txt"], pc(&env, "out"), None));
+    assert_eq!(r["phase"], "done", "{r}");
+    assert_eq!(std::fs::read(env.dir.join("out/proj/sub/b.bin")).unwrap().len(), 300_000);
+    assert_eq!(std::fs::read(env.dir.join("out/single.txt")).unwrap(), b"single");
+
+    // APFS -> APFS across two disks (staged on the PC)
+    let r = run(&env, req(dst.clone(), &["proj"], PathRef { location: id2.clone(), path: "copy".into() }, None));
+    assert_eq!(r["phase"], "done", "{r}");
+    let mut got = names(&env, &PathRef { location: id2.clone(), path: "copy/proj".into() });
+    got.sort();
+    assert_eq!(got, ["a.txt", "sub"]);
+
+    // PC -> PC
+    let r = run(&env, req(pc(&env, "src"), &["proj"], pc(&env, "pcpc"), None));
+    assert_eq!(r["phase"], "done", "{r}");
+    assert_eq!(std::fs::read(env.dir.join("pcpc/proj/a.txt")).unwrap(), b"alpha");
+
+    // delete on APFS keeps a copy on the PC, then removes it
+    env.svc.delete(&id1, "in", &["proj".into(), "single.txt".into()]).unwrap();
+    assert_eq!(names(&env, &dst), ["proj (2)"]);
+    let kept: Vec<_> = std::fs::read_dir(env.dir.join("app/disk-trash")).unwrap().collect();
+    assert_eq!(kept.len(), 1);
+    let stamp = kept[0].as_ref().unwrap().path();
+    assert_eq!(std::fs::read(stamp.join("proj/sub/b.bin")).unwrap().len(), 300_000);
+    assert_eq!(std::fs::read(stamp.join("single.txt")).unwrap(), b"single");
+
+    // new folder on both kinds
+    env.svc.new_folder(&id1, "in", "fresh").unwrap();
+    assert!(names(&env, &dst).contains(&"fresh".to_string()));
+    let root = pc(&env, "");
+    env.svc.new_folder(&root.location, &root.path, "made").unwrap();
+    assert!(env.dir.join("made").is_dir());
+    assert!(env.svc.new_folder(&id1, "in", "a/b").is_err());
+
+    // locations report both images as connected
+    let locs = env.svc.list_locations();
+    assert!(locs.iter().filter(|l| l.kind == "apfs" && l.connected && l.free.is_some()).count() >= 2, "{locs:?}");
+}
+
+#[test]
+fn read_only_cancel_and_errors() {
+    let Some(env) = setup("ro") else { return };
+    write(&env.dir.join("src/big.bin"), &vec![1u8; 6_000_000]);
+    let id = format!("img:{}", env.img);
+    env.svc.open_image(&env.img).unwrap();
+    env.svc.connect(&id, false).unwrap();
+    let dst = PathRef { location: id.clone(), path: "".into() };
+    let r = run(&env, req(pc(&env, "src"), &["big.bin"], dst.clone(), None));
+    assert_eq!(r["phase"], "failed");
+    assert_eq!(r["error_kind"], "ReadOnly");
+    assert_eq!(env.svc.delete(&id, "", &["x".into()]).unwrap_err().kind, "ReadOnly");
+
+    // reconnect writable and cancel right away: either cancelled with the disk untouched, or finished cleanly
+    env.svc.connect(&id, true).unwrap();
+    let jid = env.svc.start_transfer(req(pc(&env, "src"), &["big.bin"], dst.clone(), None)).unwrap();
+    env.svc.cancel(jid);
+    let mut fin = None;
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(25));
+        fin = env.events.lock().unwrap().iter().rev().find(|(_, v)| finished(v, jid)).map(|(_, v)| v.clone());
+        if fin.is_some() {
+            break;
+        }
+    }
+    let fin = fin.expect("job finished");
+    assert!(matches!(fin["phase"].as_str(), Some("cancelled" | "done")), "{fin}");
+    if fin["phase"] == "cancelled" {
+        assert!(names(&env, &dst).iter().all(|n| n != "big.bin"));
+    }
+    assert_eq!(env.svc.connect("img:/definitely/not/here.img", true).unwrap_err().kind, "Io");
+    assert!(env.svc.connect("nonsense", true).is_err());
+}
+
+#[test]
+fn sync_through_service() {
+    let Some(env) = setup("sync") else { return };
+    write(&env.dir.join("local/one.txt"), b"1");
+    write(&env.dir.join("local/dir/two.txt"), b"22");
+    let id = format!("img:{}", env.img);
+    env.svc.open_image(&env.img).unwrap();
+    env.svc.connect(&id, true).unwrap();
+    let pair = SyncPair { local: env.dir.join("local").to_string_lossy().into_owned(), location: id.clone(), remote: "mirror".into() };
+    let prev = env.svc.sync_preview(&pair, false).unwrap();
+    assert_eq!(prev["empty"], false);
+    assert_eq!(prev["plan"]["push"].as_array().unwrap().len(), 2);
+    let jid = env.svc.sync_run(&pair, false).unwrap();
+    for _ in 0..400 {
+        std::thread::sleep(Duration::from_millis(25));
+        if env.events.lock().unwrap().iter().any(|(_, v)| finished(v, jid)) {
+            break;
+        }
+    }
+    assert!(env.events.lock().unwrap().iter().any(|(_, v)| v["id"] == jid && v["phase"] == "done"));
+    let mut got = names(&env, &PathRef { location: id.clone(), path: "mirror".into() });
+    got.sort();
+    assert_eq!(got, ["dir", "one.txt"]);
+    assert_eq!(env.svc.sync_preview(&pair, false).unwrap()["empty"], true);
+    // settings round trip
+    env.svc.set_settings(serde_json::json!({"theme": "sand"})).unwrap();
+    assert_eq!(env.svc.get_settings()["theme"], "sand");
+}
+
+fn hits(env: &Env, loc: &str, q: &str) -> Vec<String> {
+    let mut v: Vec<String> = env.svc.search(Some(loc), q, 100).into_iter().map(|h| h.path).collect();
+    v.sort();
+    v
+}
+
+fn wait_hits(env: &Env, loc: &str, q: &str, want: &[&str]) {
+    let mut got = Vec::new();
+    for _ in 0..200 {
+        got = hits(env, loc, q);
+        if got == want {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("search {q:?}: want {want:?}, got {got:?}");
+}
+
+#[test]
+fn search_index_follows_writes_and_persists() {
+    let Some(env) = setup("index") else { return };
+    write(&env.dir.join("src/projx/alpha_note.txt"), b"alpha");
+    write(&env.dir.join("src/projx/sub/beta_note.bin"), &vec![7u8; 5000]);
+    let id = format!("img:{}", env.img);
+    env.svc.open_image(&env.img).unwrap();
+    env.svc.connect(&id, true).unwrap();
+    // scan of the untouched image finishes
+    wait_hits(&env, &id, "alpha_note", &[]);
+    for _ in 0..200 {
+        if env.svc.index_status().iter().any(|s| s.location == id && s.state == "ready") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(env.svc.index_status().iter().any(|s| s.location == id && s.state == "ready"));
+    let base_count = env.svc.index_status()[0].count;
+    assert!(base_count > 0);
+
+    // push a folder: the index learns the new names without a full rescan
+    let dst = PathRef { location: id.clone(), path: "in".into() };
+    let r = run(&env, req(pc(&env, "src"), &["projx"], dst.clone(), None));
+    assert_eq!(r["phase"], "done", "{r}");
+    wait_hits(&env, &id, "alpha_note", &["in/projx/alpha_note.txt"]);
+    wait_hits(&env, &id, "ext:bin note", &["in/projx/sub/beta_note.bin"]);
+    wait_hits(&env, &id, "folder: projx", &["in/projx"]);
+
+    // new folder, then delete the pushed tree
+    env.svc.new_folder(&id, "in", "fresh_dir").unwrap();
+    wait_hits(&env, &id, "fresh_dir", &["in/fresh_dir"]);
+    env.svc.delete(&id, "in", &["projx".into()]).unwrap();
+    wait_hits(&env, &id, "note", &[]);
+
+    // a forced rebuild agrees with the patched index
+    let before = hits(&env, &id, "fresh");
+    env.svc.start_index(&id, true);
+    std::thread::sleep(Duration::from_millis(300));
+    wait_hits(&env, &id, "fresh", &before.iter().map(String::as_str).collect::<Vec<_>>());
+
+    // reconnect: the saved copy is picked up (instantly, no stale state)
+    env.svc.connect(&id, false).unwrap();
+    wait_hits(&env, &id, "fresh_dir", &["in/fresh_dir"]);
+    // disconnect drops the live index
+    env.svc.disconnect(&id).unwrap();
+    assert!(env.svc.search(None, "fresh", 10).is_empty());
+}
