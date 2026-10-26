@@ -1,6 +1,8 @@
 // Windows GUI app: no console window (the CLI is a separate binary).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appshell;
+
 use apfs_service::{IndexStatus, ListedEntry, SearchHit, Location, PathRef, SResult, Service, ServiceError, SyncPair, TransferReq};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -164,7 +166,7 @@ fn index_status(s: St) -> Vec<IndexStatus> {
 
 #[tauri::command]
 fn rebuild_index(s: St, location: String) {
-    s.svc.start_index(&location, true)
+    s.svc.rescan(&location)
 }
 
 /// Start or stop PC drive indexes to match the settings (and the drives that are plugged in).
@@ -216,9 +218,13 @@ fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
 }
 
 fn main() {
+    let launch = apfs_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
     tauri::Builder::default()
+        // must be the first plugin: a second launch is handed to the running instance and exits
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| appshell::second_launch(app, &apfs_service::cmdline::parse(&args[1..]))))
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .plugin(appshell::hotkey_plugin())
+        .setup(move |app| {
             let handle = app.handle().clone();
             let dir = std::env::var_os("APPDATA").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from).join("apfs-reader");
             let h2 = handle.clone();
@@ -228,6 +234,7 @@ fn main() {
             // index the PC drives in the background (saved copies load at once)
             let boot = svc.clone();
             std::thread::spawn(move || boot.sync_pc_indexes());
+            app.manage(appshell::Shell::new(svc.clone()));
             app.manage(App { svc });
             #[cfg(windows)]
             {
@@ -249,6 +256,7 @@ fn main() {
                     }
                 }
             }
+            appshell::setup(app, &launch)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -287,7 +295,13 @@ fn main() {
             get_settings,
             set_settings,
             app_info,
-            relaunch_admin
+            relaunch_admin,
+            appshell::hide_quick_window,
+            appshell::show_in_main,
+            appshell::set_hotkey,
+            appshell::app_prefs,
+            appshell::set_autostart,
+            appshell::quit_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running the application");

@@ -3,6 +3,8 @@
 //!
 //! Contract (JSON in/out): see `PLAN-rust-port.md` section 10. Errors cross the boundary as
 //! `{kind, message}`; progress as `job:update` events; USB changes as `locations:changed`.
+pub mod cmdline;
+
 use apfs_core::common::{self, clean_rel, join, Entry};
 use apfs_core::device::{BlockDevice, FileDevice};
 use apfs_core::session::{expand_local, CancelToken, NoProgress, Phase, Progress, ProgressInfo, Session};
@@ -144,6 +146,8 @@ struct Slot {
     idx: RwLock<Option<Index>>,
     status: Mutex<IndexStatus>,
     cancel: CancelToken,
+    /// bumped by every (re)scan of this slot: a live-update worker of an older scan stops when it sees a newer one
+    epoch: AtomicU64,
 }
 
 // -- volumes ------------------------------------------------------------------------------------------
@@ -1279,7 +1283,7 @@ impl Service {
             return;
         }
         let first = IndexStatus { location: loc.into(), state: "building".into(), ..Default::default() };
-        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new() });
+        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0) });
         if let Some(old) = self.inner.indexes.lock().unwrap().insert(loc.to_string(), slot.clone()) {
             old.cancel.cancel();
         }
@@ -1287,7 +1291,29 @@ impl Service {
         std::thread::spawn(move || svc.run_index(&loc, &slot, force));
     }
 
+    /// Scan `loc` again. The index being served stays searchable until the new one is ready (unlike
+    /// [`start_index`](Self::start_index) with `force`, which starts from an empty slot).
+    pub fn rescan(&self, loc: &str) {
+        let slot = self.inner.indexes.lock().unwrap().get(loc).cloned();
+        match slot {
+            Some(slot) if self.index_enabled() => {
+                let (svc, loc) = (self.clone(), loc.to_string());
+                std::thread::spawn(move || svc.run_index(&loc, &slot, true));
+            }
+            _ => self.start_index(loc, true),
+        }
+    }
+
+    /// [`rescan`](Self::rescan) every index that exists.
+    pub fn rescan_all(&self) {
+        let locs: Vec<String> = self.inner.indexes.lock().unwrap().keys().cloned().collect();
+        for l in locs {
+            self.rescan(&l);
+        }
+    }
+
     fn run_index(&self, loc: &str, slot: &Arc<Slot>, force: bool) {
+        let epoch = slot.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         let Some(mut src) = self.index_source(loc) else { return };
         let (uuid, xid) = src.identity();
         let file = self.index_file(&uuid);
@@ -1341,7 +1367,7 @@ impl Service {
                 #[cfg(windows)]
                 if let Some((w, rx)) = live {
                     let (svc, loc, slot) = (self.clone(), loc.to_string(), slot.clone());
-                    std::thread::spawn(move || svc.live_loop(loc, slot, rx, w, file));
+                    std::thread::spawn(move || svc.live_loop(loc, slot, epoch, rx, w, file));
                 }
             }
             Err(Error::Cancelled) => {}
@@ -1356,14 +1382,14 @@ impl Service {
     /// it when many items died, save it once a minute while it changes, and rescan when events were lost.
     /// Runs until the slot is cancelled (replaced, switched off, unplugged).
     #[cfg(windows)]
-    fn live_loop(&self, loc: String, slot: Arc<Slot>, rx: std::sync::mpsc::Receiver<apfs_win::watch::Change>, live: LiveWatch, file: PathBuf) {
+    fn live_loop(&self, loc: String, slot: Arc<Slot>, epoch: u64, rx: std::sync::mpsc::Receiver<apfs_win::watch::Change>, live: LiveWatch, file: PathBuf) {
         use apfs_win::watch::Change;
         use std::sync::mpsc::RecvTimeoutError;
         let filter = apfs_win::walk::Filter::new(&live.opts);
         let (mut dirty, mut last_save, mut last_status) = (false, Instant::now(), Instant::now());
         let mut shown = 0usize;
         loop {
-            if slot.cancel.is_cancelled() {
+            if slot.cancel.is_cancelled() || slot.epoch.load(Ordering::SeqCst) != epoch {
                 return;
             }
             let first = match rx.recv_timeout(std::time::Duration::from_millis(500)) {

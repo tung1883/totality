@@ -5,6 +5,7 @@
 //! is the one the caller explicitly asks for through [`RawDevice::open`] with `writable = true`.
 #![cfg(windows)]
 
+pub mod autostart;
 pub mod locks;
 pub mod places;
 pub mod shell;
@@ -473,6 +474,28 @@ pub fn list_pc_drives() -> Vec<PcDrive> {
         out.push(PcDrive { letter, label, free: avail, total, removable: kind == DRIVE_REMOVABLE });
     }
     out
+}
+
+/// Bring a window of this process to the front with keyboard focus, even when another program is in front
+/// (Windows refuses a plain `SetForegroundWindow` then): borrow the input queue of the foreground thread for a moment.
+pub fn force_foreground(hwnd: isize) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow};
+    unsafe {
+        let h = hwnd as windows_sys::Win32::Foundation::HWND;
+        let fg = GetForegroundWindow();
+        if fg == h {
+            return;
+        }
+        let me = GetCurrentThreadId();
+        let fg_thread = if fg.is_null() { 0 } else { GetWindowThreadProcessId(fg, std::ptr::null_mut()) };
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        if attached {
+            AttachThreadInput(me, fg_thread, 0);
+        }
+    }
 }
 
 /// Serial number of the volume mounted at `root` (`C:\`): the stable identity of a PC drive for its saved index.

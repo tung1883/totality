@@ -57,6 +57,16 @@ apfs-cli search --image X.img report ext:pdf         (indexes the volume, prints
 
 Writing to a physical disk (`--disk`) additionally requires `--i-have-a-backup`.
 
+## Search from anywhere
+
+Block keeps running in the tray when you close its window (switch in Appearance > Background). **Ctrl+Alt+Space**
+(changeable there) opens a small search window over whatever you are doing: type, Up/Down to choose, **Enter** opens
+the item, **Ctrl+Enter** shows it in Block, **Shift+Enter** shows it in Explorer, **Ctrl+C** copies its path,
+**Alt+Enter** shows its properties, **Esc** closes. The same window opens from the command line while Block runs:
+`Block.exe --search report ext:pdf`. `Block.exe --background` starts hidden in the tray, which is what "Start with
+Windows" (same panel) sets up for your account; it never asks for administrator rights, so the NTFS fast scan stays a
+manual "Restart as Administrator".
+
 ## Search PC drives
 
 Block indexes the file names of your fixed PC drives at start (no admin needed) and of every connected Mac disk. The

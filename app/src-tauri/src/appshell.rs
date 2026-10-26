@@ -1,0 +1,325 @@
+//! Living in the background like Everything: tray icon, global hotkey, the quick search window, "close to tray",
+//! single instance and start with Windows. Settings live under `app` in settings.json (`hotkey`, `close_to_tray`);
+//! the page writes them, this module only reads them.
+use apfs_service::cmdline::Launch;
+use apfs_service::Service;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+const QUICK: &str = "quick";
+
+pub struct Shell {
+    /// the accelerator that is registered right now
+    hotkey: Mutex<Option<String>>,
+    /// why the wanted hotkey could not be registered (empty when it could)
+    hotkey_error: Mutex<String>,
+    shown_at: Mutex<Instant>,
+    svc: Service,
+    pub quitting: AtomicBool,
+}
+
+impl Shell {
+    pub fn new(svc: Service) -> Shell {
+        Shell { hotkey: Mutex::new(None), hotkey_error: Mutex::new(String::new()), shown_at: Mutex::new(Instant::now()), svc, quitting: AtomicBool::new(false) }
+    }
+
+    fn wanted_hotkey(&self) -> String {
+        self.svc.get_settings().get("app").and_then(|a| a.get("hotkey")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(DEFAULT_HOTKEY).to_string()
+    }
+
+    /// Closing the main window hides it to the tray: on by default once a hotkey is registered, off otherwise.
+    fn close_to_tray(&self) -> bool {
+        let set = self.svc.get_settings().get("app").and_then(|a| a.get("close_to_tray")).and_then(Value::as_bool);
+        set.unwrap_or_else(|| self.hotkey.lock().unwrap().is_some())
+    }
+}
+
+fn shell(app: &AppHandle) -> State<'_, Shell> {
+    app.state::<Shell>()
+}
+
+// -- windows -----------------------------------------------------------------------------------------------
+/// Ask WebView2 to keep its memory use low while the window is hidden (and back to normal when it is shown).
+fn memory_level(w: &tauri::WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    {
+        let _ = w.with_webview(move |wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL};
+            use windows_core::Interface;
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(c) = core.cast::<ICoreWebView2_19>() {
+                    let _ = c.SetMemoryUsageTargetLevel(if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL });
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (w, low);
+}
+
+fn hide_main(w: &tauri::WebviewWindow) {
+    let _ = w.hide();
+    memory_level(w, true);
+}
+
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        memory_level(&w, false);
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn toggle_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+            hide_main(&w);
+        } else {
+            show_main(app);
+        }
+    }
+}
+
+/// Show the quick window centred (upper third) on the monitor the mouse is on, focused, search box ready.
+pub fn show_quick(app: &AppHandle, query: Option<String>) {
+    let Some(w) = app.get_webview_window(QUICK) else { return };
+    if let (Ok(cur), Ok(size)) = (app.cursor_position(), w.outer_size()) {
+        let mon = app.monitor_from_point(cur.x, cur.y).ok().flatten().or_else(|| app.primary_monitor().ok().flatten());
+        if let Some(m) = mon {
+            let (mp, ms) = (m.position(), m.size());
+            let x = mp.x + (ms.width as i32 - size.width as i32) / 2;
+            let y = mp.y + (ms.height as i32 - size.height as i32) / 3;
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+        }
+    }
+    *shell(app).shown_at.lock().unwrap() = Instant::now();
+    memory_level(&w, false);
+    let _ = w.show();
+    let _ = w.set_focus();
+    #[cfg(windows)]
+    if let Ok(h) = w.hwnd() {
+        apfs_win::force_foreground(h.0 as isize); // Windows often refuses plain focus requests from the background
+    }
+    let _ = app.emit_to(QUICK, "quick:shown", json!({ "query": query }));
+}
+
+pub fn hide_quick(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(QUICK) {
+        let _ = w.hide();
+        memory_level(&w, true);
+    }
+}
+
+fn toggle_quick(app: &AppHandle) {
+    let visible = app.get_webview_window(QUICK).and_then(|w| w.is_visible().ok()).unwrap_or(false);
+    if visible {
+        hide_quick(app);
+    } else {
+        show_quick(app, None);
+    }
+}
+
+// -- hotkey ------------------------------------------------------------------------------------------------
+/// The plugin with the handler that toggles the quick window.
+pub fn hotkey_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(|app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                toggle_quick(app);
+            }
+        })
+        .build()
+}
+
+/// Make `accel` the one registered global shortcut. On failure the previous one stays.
+fn register(app: &AppHandle, accel: &str) -> Result<(), String> {
+    let sc: Shortcut = accel.parse().map_err(|_| format!("“{accel}” is not a valid shortcut. Use keys like Ctrl+Alt+Space."))?;
+    let gs = app.global_shortcut();
+    let previous = shell(app).hotkey.lock().unwrap().clone();
+    if let Some(p) = &previous {
+        if let Ok(old) = p.parse::<Shortcut>() {
+            let _ = gs.unregister(old);
+        }
+    }
+    match gs.register(sc) {
+        Ok(()) => {
+            *shell(app).hotkey.lock().unwrap() = Some(accel.to_string());
+            Ok(())
+        }
+        Err(e) => {
+            if let Some(p) = previous.and_then(|p| p.parse::<Shortcut>().ok()) {
+                let _ = gs.register(p);
+            }
+            Err(format!("Windows would not register {accel} (another program may be using it): {e}"))
+        }
+    }
+}
+
+// -- setup -------------------------------------------------------------------------------------------------
+pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
+    let handle = app.handle().clone();
+
+    // the quick window exists from the start (hidden), so the hotkey only has to show it
+    let quick = WebviewWindowBuilder::new(app, QUICK, WebviewUrl::App("index.html?mode=quick".into()))
+        .title("Block search")
+        .inner_size(760.0, 480.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .shadow(false)
+        .build()?;
+    {
+        let h = handle.clone();
+        quick.on_window_event(move |ev| match ev {
+            // it goes away when you click elsewhere (a short grace period keeps the focus change of showing it from counting)
+            WindowEvent::Focused(false) => {
+                if shell(&h).shown_at.lock().unwrap().elapsed() > Duration::from_millis(400) {
+                    hide_quick(&h);
+                }
+            }
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                hide_quick(&h);
+            }
+            _ => {}
+        });
+    }
+
+    if let Some(main) = app.get_webview_window("main") {
+        let h = handle.clone();
+        main.on_window_event(move |ev| {
+            if let WindowEvent::CloseRequested { api, .. } = ev {
+                let sh = shell(&h);
+                if !sh.quitting.load(Ordering::SeqCst) && sh.close_to_tray() {
+                    api.prevent_close();
+                    if let Some(w) = h.get_webview_window("main") {
+                        hide_main(&w);
+                    }
+                }
+            }
+        });
+    }
+
+    // tray icon
+    let menu = Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(app, "search", "Search", true, None::<&str>)?,
+            &MenuItem::with_id(app, "open", "Open Block", true, None::<&str>)?,
+            &MenuItem::with_id(app, "rescan", "Rescan indexes", true, None::<&str>)?,
+            &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
+        ],
+    )?;
+    let mut tray = TrayIconBuilder::with_id("block").tooltip("Block").menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.on_menu_event(|app, ev| match ev.id.as_ref() {
+        "search" => show_quick(app, None),
+        "open" => show_main(app),
+        "rescan" => shell(app).svc.rescan_all(),
+        "quit" => {
+            shell(app).quitting.store(true, Ordering::SeqCst);
+            app.exit(0);
+        }
+        _ => {}
+    })
+    .on_tray_icon_event(|tray, ev| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+            toggle_main(tray.app_handle());
+        }
+    })
+    .build(app)?;
+
+    // global hotkey
+    let wanted = shell(&handle).wanted_hotkey();
+    if let Err(e) = register(&handle, &wanted) {
+        *shell(&handle).hotkey_error.lock().unwrap() = e;
+    }
+
+    // what this launch asked for
+    if let Some(q) = &launch.search {
+        show_quick(&handle, Some(q.clone()));
+    } else if !launch.background {
+        show_main(&handle);
+    }
+    Ok(())
+}
+
+/// A second launch (`Block.exe`, `Block.exe --search x`) reaches the running instance through this.
+pub fn second_launch(app: &AppHandle, launch: &Launch) {
+    match &launch.search {
+        Some(q) => show_quick(app, Some(q.clone())),
+        None => show_main(app),
+    }
+}
+
+// -- commands ----------------------------------------------------------------------------------------------
+#[tauri::command]
+pub fn hide_quick_window(app: AppHandle) {
+    hide_quick(&app);
+}
+
+/// Open a search hit in the main window (its folder, item selected) and bring that window forward.
+#[tauri::command]
+pub fn show_in_main(app: AppHandle, hit: Value) {
+    hide_quick(&app);
+    show_main(&app);
+    let _ = app.emit_to("main", "main:reveal", hit);
+}
+
+/// Register a new global hotkey (`Ctrl+Alt+Space`-style text). The error says why it could not be.
+#[tauri::command]
+pub fn set_hotkey(app: AppHandle, accel: String) -> Result<(), String> {
+    let r = register(&app, accel.trim());
+    *shell(&app).hotkey_error.lock().unwrap() = r.clone().err().unwrap_or_default();
+    r
+}
+
+#[tauri::command]
+pub fn app_prefs(app: AppHandle) -> Value {
+    let sh = shell(&app);
+    #[cfg(windows)]
+    let autostart = apfs_win::autostart::autostart_enabled();
+    #[cfg(not(windows))]
+    let autostart = false;
+    json!({
+        "hotkey": *sh.hotkey.lock().unwrap(),
+        "hotkey_wanted": sh.wanted_hotkey(),
+        "hotkey_error": *sh.hotkey_error.lock().unwrap(),
+        "default_hotkey": DEFAULT_HOTKEY,
+        "close_to_tray": sh.close_to_tray(),
+        "autostart": autostart,
+    })
+}
+
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        apfs_win::autostart::set_autostart(enabled, &exe).map_err(|e| format!("could not change start with Windows: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("Windows only".into())
+    }
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    shell(&app).quitting.store(true, Ordering::SeqCst);
+    app.exit(0);
+}

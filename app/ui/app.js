@@ -2,6 +2,8 @@
    Tauri commands (invoke) and events (job:update, locations:changed). */
 const GB = 1024 ** 3, MB = 1024 ** 2, KB = 1024;
 const T = window.__TAURI__;
+/* the same page also runs as the small quick-search window (?mode=quick, opened by the global hotkey) */
+const QUICK = new URLSearchParams(location.search).get('mode') === 'quick';
 const call = (cmd, args) => T.core.invoke(cmd, args || {});
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -34,7 +36,7 @@ const S = {
   locs: [], view: { loc: null, path: [] }, entries: [], sel: new Set(), last: null, hist: [], hi: -1, clip: null,
   rw: 'ro', jobs: new Map(), kids: new Map(), expanded: new Set(), filter: '', info: { admin: false, winfsp: false, mount_supported: false },
   settings: {}, drag: null, loadErr: null,
-  sMode: 'disk', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true
+  sMode: QUICK ? 'all' : 'disk', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true
 };
 const loc = id => S.locs.find(l => l.id === id);
 const locLabel = (id, path) => (loc(id)?.label || id) + (path.length ? ' › ' + path.join(' › ') : '');
@@ -48,7 +50,7 @@ const fail = e => { console.error(e); toast(errText(e)); };
 async function refreshLocations() {
   S.locs = await call('list_locations');
   S.quick = await call('quick_access').catch(() => []);
-  if (!S.view.loc || !loc(S.view.loc)) {
+  if (!QUICK && (!S.view.loc || !loc(S.view.loc))) {
     // start in the user's home folder (falls back to the first drive's root)
     const h = (S.info.home || '').split(String.fromCharCode(92)).join('/'), m = h.match(/^([A-Za-z]:)[/](.*)$/);
     const first = (m && S.locs.find(l => l.id === 'pc:' + m[1].toUpperCase())) || S.locs.find(l => l.kind === 'pc');
@@ -107,7 +109,7 @@ function syncScope() {
   $('#search').placeholder = PLACEHOLDERS[sc];
 }
 $('#scope').onclick = () => {
-  const order = ['folder', 'disk', 'pc', 'all'], cur = effScope();
+  const order = QUICK ? ['all', 'pc'] : ['folder', 'disk', 'pc', 'all'], cur = effScope();
   S.sMode = order[(order.indexOf(cur) + 1) % order.length]; syncScope(); onSearchInput();
 };
 function onSearchInput() {
@@ -215,10 +217,11 @@ function renderResults(reset) {
     if (e.ctrlKey || e.metaKey) { S.rs.has(r.i) ? S.rs.delete(r.i) : S.rs.add(r.i); } else S.rs = new Set([r.i]);
     drawResults(); updateResultsStatus();
   };
-  tb.ondblclick = e => { const r = rowOf(e); if (r) reveal(r.h); };
+  tb.ondblclick = e => { const r = rowOf(e); if (r) QUICK ? quickOpen(r.h) : reveal(r.h); };
   tb.oncontextmenu = e => {
     const r = rowOf(e); if (!r) return;
     e.preventDefault(); if (!S.rs.has(r.i)) { S.rs = new Set([r.i]); drawResults(); updateResultsStatus(); }
+    if (QUICK) return quickMenu(e, r.h);
     const m = $('#ctx');
     m.innerHTML = '<div data-a="copy">Copy</div><div data-a="show">Show in folder</div>';
     m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
@@ -991,5 +994,5 @@ async function autoOpenDisks(show) {
   await T.event.listen('locations:changed', () => { clearTimeout(t); t = setTimeout(async () => { try { call('sync_pc_indexes').catch(() => { }); S.locs = await call('list_locations'); await loadDir(); renderAll(); await autoOpenDisks(false); } catch (e) { } }, 200); });
   await refreshLocations();
   renderAll(); summarize();
-  await autoOpenDisks(true);
+  if (!QUICK) await autoOpenDisks(true);
 })();
