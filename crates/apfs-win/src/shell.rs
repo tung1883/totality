@@ -567,3 +567,26 @@ pub fn shell_menu_expand(session: u64, idx: u32) -> Result<Vec<MenuItem>, String
     worker().lock().unwrap().send(Req::Expand(session, idx, tx)).map_err(|_| "shell menu thread stopped".to_string())?;
     rx.recv_timeout(std::time::Duration::from_secs(20)).map_err(|_| "Explorer's menu took too long".to_string())?
 }
+
+/// The icon stored in `file` (`"C:\app.exe,0"`-style location, already split) as RGBA, large size.
+pub fn file_icon_at(file: &str, index: i32) -> Option<Rgba> {
+    use windows_sys::Win32::UI::Shell::ExtractIconExW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+    let w: Vec<u16> = file.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut big: HICON = std::ptr::null_mut();
+        if ExtractIconExW(w.as_ptr(), index, &mut big, std::ptr::null_mut(), 1) < 1 || big.is_null() {
+            return None;
+        }
+        let mut info: ICONINFO = std::mem::zeroed();
+        let out = if GetIconInfo(big, &mut info) != 0 && !info.hbmColor.is_null() { bitmap_rgba(info.hbmColor) } else { None };
+        if !info.hbmColor.is_null() {
+            DeleteObject(info.hbmColor);
+        }
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask);
+        }
+        DestroyIcon(big);
+        out
+    }
+}

@@ -47,6 +47,7 @@ const fail = e => { console.error(e); toast(errText(e)); };
 /* ---------- locations / connections ---------- */
 async function refreshLocations() {
   S.locs = await call('list_locations');
+  S.quick = await call('quick_access').catch(() => []);
   if (!S.view.loc || !loc(S.view.loc)) {
     // start in the user's home folder (falls back to the first drive's root)
     const h = (S.info.home || '').split(String.fromCharCode(92)).join('/'), m = h.match(/^([A-Za-z]:)[/](.*)$/);
@@ -215,6 +216,17 @@ function renderTree() {
     });
     if (kind === 'apfs') rows.push({ addImg: true });
   };
+  /* Explorer's top group: cloud folders (MEGA, OneDrive...) first, then Desktop, Downloads... */
+  const qo = quickOpts();
+  const quick = !qo.on ? [] : (S.quick || []).filter(q => S.locs.some(l => l.id === q.location) && (q.kind === 'cloud' ? qo.cloud : qo.folders));
+  if (quick.length) {
+    rows.push({ h: 'Quick access' });
+    quick.forEach(q => {
+      const key = 'qa:' + [q.location, ...q.path].join('/'), open = S.expanded.has(key);
+      rows.push({ id: q.location, path: q.path, depth: 0, label: q.label, key, open, hasKids: true, icon: q.icon ? shellIcon(q.icon).replace('class="ico"', 'class="ico sm"') || folderIc() : folderIc() });
+      if (open) { loadKids(q.location, q.path); treeRows(q.location, q.path, 1, rows); }
+    });
+  }
   section('This PC', 'pc'); section('Mac-formatted disks', 'apfs');
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
@@ -852,7 +864,15 @@ function buildAppearance() {
 }
 $('#rGlass').oninput = e => { ap.glass = +e.target.value; applyAppearance(); }; $('#rGlow').oninput = e => { ap.glow = +e.target.value; applyAppearance(); };
 $('#swSystem').onclick = () => { ap.system = !ap.system; applyAppearance(); }; $('#swMotion').onclick = () => { ap.motion = !ap.motion; applyAppearance(); };
-$('#apReset').onclick = () => { ap = Object.assign({}, DEF); applyAppearance(); }; $('#apDone').onclick = () => $('#appear').classList.remove('show');
+/* Quick access options live in the settings file next to the appearance (all on by default) */
+const quickOpts = () => ({ on: true, cloud: true, folders: true, ...(S.settings.quick || {}) });
+function syncQuickSwitches() { const q = quickOpts(); $('#swQuick').classList.toggle('on', q.on); $('#swQCloud').classList.toggle('on', q.cloud); $('#swQFolders').classList.toggle('on', q.folders); }
+[['#swQuick', 'on'], ['#swQCloud', 'cloud'], ['#swQFolders', 'folders']].forEach(([sel, k]) => $(sel).onclick = () => {
+  S.settings = { ...S.settings, quick: { ...quickOpts(), [k]: !quickOpts()[k] } };
+  call('set_settings', { settings: S.settings }).catch(() => { });
+  syncQuickSwitches(); renderTree();
+});
+$('#apReset').onclick = () => { ap = Object.assign({}, DEF); S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); applyAppearance(); }; $('#apDone').onclick = () => $('#appear').classList.remove('show');
 $('#btnAppear').onclick = e => { e.stopPropagation(); $('#appear').classList.toggle('show'); };
 document.addEventListener('mousedown', e => { const a = $('#appear'); if (a.classList.contains('show') && !a.contains(e.target) && !e.target.closest('#btnAppear')) a.classList.remove('show'); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#appear').classList.remove('show'); $$('.overlay').forEach(o => o.classList.remove('show')); } });
@@ -877,6 +897,7 @@ async function autoOpenDisks(show) {
 (async function boot() {
   buildAppearance(); applyAppearance(false);
   try { S.settings = await call('get_settings'); if (S.settings.appearance) { ap = Object.assign({}, DEF, S.settings.appearance); applyAppearance(false); } } catch (e) { }
+  syncQuickSwitches();
   if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; }
   try { S.info = await call('app_info'); } catch (e) { }
   $('#adminPill').style.display = S.info.admin ? '' : 'none'; mountUi();

@@ -294,6 +294,30 @@ impl Service {
         out
     }
 
+    /// Standard user folders and cloud sync folders (MEGA, OneDrive...), as a drive location plus folder path.
+    pub fn quick_access(&self) -> Vec<Value> {
+        #[cfg(windows)]
+        {
+            apfs_win::places::quick_access()
+                .into_iter()
+                .filter_map(|p| {
+                    let s = p.path.to_string_lossy().into_owned();
+                    let (drive, rest) = (s.get(..2)?, s.get(3..).unwrap_or(""));
+                    if !drive.ends_with(':') || s.as_bytes().get(2) != Some(&b'\\') {
+                        return None; // a network path has no drive letter to browse through
+                    }
+                    let path: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).collect();
+                    let icon = p.icon.as_ref().filter(|ic| ic.w <= 128 && ic.h <= 128).map(|ic| json!({"w": ic.w, "h": ic.h, "rgba": b64(&ic.data)}));
+                    Some(json!({"label": p.label, "location": format!("pc:{}", drive.to_uppercase()), "path": path, "kind": p.kind, "icon": icon}))
+                })
+                .collect()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
     fn apfs_location(&self, id: String, label: String, needs_admin: bool) -> Location {
         let vol = self.inner.vols.lock().unwrap().get(&id).cloned();
         let (mut free, mut total, mut writable) = (None, None, false);

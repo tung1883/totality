@@ -18,6 +18,11 @@ fn list_locations(s: St) -> Vec<Location> {
 }
 
 #[tauri::command(async)]
+fn quick_access(s: St) -> Vec<serde_json::Value> {
+    s.svc.quick_access()
+}
+
+#[tauri::command(async)]
 fn connect(s: St, location: String, writable: bool) -> SResult<String> {
     s.svc.connect(&location, writable)
 }
@@ -247,6 +252,7 @@ fn main() {
             shell_menu_expand,
             file_users,
             kill_process,
+            quick_access,
             shell_menu_invoke,
             rename_item,
             item_stats,

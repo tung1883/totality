@@ -6,6 +6,7 @@
 #![cfg(windows)]
 
 pub mod locks;
+pub mod places;
 pub mod shell;
 
 use apfs_core::device::BlockDevice;
