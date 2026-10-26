@@ -229,6 +229,11 @@ trait IndexSource: Send {
     /// while the source is rescanned.
     fn identity(&mut self) -> (String, u64);
     fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error>;
+    /// Start following changes; events go to `sink`. Sources that cannot be watched return `None`.
+    #[cfg(windows)]
+    fn watch(&mut self, _sink: Box<dyn Fn(apfs_win::watch::Change) + Send>) -> Option<LiveWatch> {
+        None
+    }
 }
 
 /// A connected Mac (APFS) volume.
@@ -290,6 +295,128 @@ impl IndexSource for WalkSource {
             w.join().expect("walk thread")
         });
         res.map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { Error::Cancelled } else { Error::Io(e) })
+    }
+
+    fn watch(&mut self, sink: Box<dyn Fn(apfs_win::watch::Change) + Send>) -> Option<LiveWatch> {
+        let w = apfs_win::watch::watch(&self.root, sink).ok()?;
+        Some(LiveWatch { guard: Box::new(w), root: self.root.clone(), opts: self.opts.clone() })
+    }
+}
+
+// -- live updates ----------------------------------------------------------------------------------------
+/// A running change watch of a walked root, with what is needed to apply its events.
+#[cfg(windows)]
+struct LiveWatch {
+    /// stops the watch when dropped
+    #[allow(dead_code)]
+    guard: Box<dyn std::any::Any + Send>,
+    root: PathBuf,
+    opts: apfs_win::walk::WalkOptions,
+}
+
+/// Names Windows may report in their 8.3 short form (`PROGRA~1`, `LONGFI~1.TXT`).
+#[cfg(windows)]
+fn looks_short(name: &str) -> bool {
+    let b = name.as_bytes();
+    name.len() <= 12 && b.iter().enumerate().any(|(i, &c)| c == b'~' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
+}
+
+/// `rel` with any 8.3 short names resolved to the real ones (so the index never holds `PROGRA~1`).
+#[cfg(windows)]
+fn long_rel(root: &Path, rel: &str) -> String {
+    if !rel.split('/').any(looks_short) {
+        return rel.to_string();
+    }
+    let full = root.join(rel.replace('/', "\\"));
+    match std::fs::canonicalize(&full).ok().and_then(|c| c.strip_prefix(std::fs::canonicalize(root).ok()?).ok().map(|p| p.to_string_lossy().replace('\\', "/"))) {
+        Some(r) if !r.is_empty() => r,
+        _ => rel.to_string(),
+    }
+}
+
+/// The folder item for `dir` (relative, `/`-separated), creating the ones the index does not know yet. A folder
+/// created this way is queued in `scans` so its contents get read. `None` when it is excluded or gone.
+#[cfg(windows)]
+fn ensure_dir(idx: &mut Index, live: &LiveWatch, filter: &apfs_win::walk::Filter, dir: &str, scans: &mut Vec<String>) -> Option<u32> {
+    let mut cur = 0u32;
+    let mut rel = String::new();
+    for comp in dir.split('/').filter(|c| !c.is_empty()) {
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(comp);
+        cur = match idx.child_cached(cur, comp) {
+            Some(c) if idx.is_dir(c) => c,
+            _ => {
+                let st = apfs_win::walk::stat(&live.root.join(rel.replace('/', "\\")), live.opts.include_hidden)?;
+                if !st.is_dir || filter.excluded(&live.root, &rel, true) {
+                    return None;
+                }
+                let id = idx.insert(cur, comp, true, 0, st.mtime);
+                if st.enter {
+                    scans.push(rel.clone());
+                }
+                id
+            }
+        };
+    }
+    Some(cur)
+}
+
+#[cfg(windows)]
+fn split_rel(rel: &str) -> (&str, &str) {
+    rel.rsplit_once('/').unwrap_or(("", rel))
+}
+
+/// Bring the item at `rel` in line with the disk: add it, refresh it or drop it. Idempotent, so events that were
+/// already reflected by a scan do no harm.
+#[cfg(windows)]
+fn upsert(idx: &mut Index, live: &LiveWatch, filter: &apfs_win::walk::Filter, rel: &str, scans: &mut Vec<String>) {
+    let drop_it = |idx: &mut Index| {
+        if let Some(id) = idx.find_cached(rel) {
+            idx.remove(id);
+        }
+    };
+    let Some(st) = apfs_win::walk::stat(&live.root.join(rel.replace('/', "\\")), live.opts.include_hidden) else { return drop_it(idx) };
+    if filter.excluded(&live.root, rel, st.is_dir) {
+        return drop_it(idx);
+    }
+    let (dir, name) = split_rel(rel);
+    let Some(parent) = ensure_dir(idx, live, filter, dir, scans) else { return };
+    let existed = idx.child_cached(parent, name).is_some_and(|c| idx.is_dir(c) == st.is_dir);
+    idx.insert(parent, name, st.is_dir, st.size, st.mtime);
+    if st.is_dir && st.enter && !existed {
+        scans.push(rel.to_string());
+    }
+}
+
+#[cfg(windows)]
+fn apply_change(idx: &mut Index, live: &LiveWatch, filter: &apfs_win::walk::Filter, c: &apfs_win::watch::Change, scans: &mut Vec<String>) {
+    use apfs_win::watch::Change;
+    match c {
+        Change::Created(p) | Change::Modified(p) => upsert(idx, live, filter, &long_rel(&live.root, p), scans),
+        Change::Removed(p) => {
+            if let Some(id) = idx.find_cached(p) {
+                idx.remove(id);
+            }
+        }
+        Change::Renamed(old, new) => {
+            let new = long_rel(&live.root, new);
+            let target = apfs_win::walk::stat(&live.root.join(new.replace('/', "\\")), live.opts.include_hidden).filter(|st| !filter.excluded(&live.root, &new, st.is_dir));
+            let (dir, name) = split_rel(&new);
+            let moved = match (idx.find_cached(old), target) {
+                (Some(id), Some(_)) => ensure_dir(idx, live, filter, dir, scans).and_then(|np| idx.rename_move(id, np, name)).is_some(),
+                _ => false,
+            };
+            if !moved {
+                // unknown before, or moved out of the index: the old item goes, the new one is looked at as new
+                if let Some(id) = idx.find_cached(old) {
+                    idx.remove(id);
+                }
+                upsert(idx, live, filter, &new, scans);
+            }
+        }
+        Change::Overflow | Change::Lost => {}
     }
 }
 
@@ -1164,6 +1291,16 @@ impl Service {
         let Some(mut src) = self.index_source(loc) else { return };
         let (uuid, xid) = src.identity();
         let file = self.index_file(&uuid);
+        // follow changes from now on: those that arrive during the scan are applied once its index is installed
+        #[cfg(windows)]
+        let live = {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = Mutex::new(tx);
+            src.watch(Box::new(move |c| {
+                let _ = tx.lock().unwrap().send(c);
+            }))
+            .map(|w| (w, rx))
+        };
         let mut stale = false;
         if !force {
             if let Ok(c) = Index::load(&file) {
@@ -1201,11 +1338,111 @@ impl Service {
                 let _ = i.save(&file);
                 *slot.idx.write().unwrap() = Some(i);
                 self.set_index_status(slot, "ready", n, "", loc);
+                #[cfg(windows)]
+                if let Some((w, rx)) = live {
+                    let (svc, loc, slot) = (self.clone(), loc.to_string(), slot.clone());
+                    std::thread::spawn(move || svc.live_loop(loc, slot, rx, w, file));
+                }
             }
             Err(Error::Cancelled) => {}
             Err(e) => {
                 let n = slot.idx.read().unwrap().as_ref().map_or(0, Index::count);
                 self.set_index_status(slot, "error", n, &e.to_string(), loc);
+            }
+        }
+    }
+
+    /// Keep a walked index current: apply file-system changes as they arrive (batched about every 150 ms), compact
+    /// it when many items died, save it once a minute while it changes, and rescan when events were lost.
+    /// Runs until the slot is cancelled (replaced, switched off, unplugged).
+    #[cfg(windows)]
+    fn live_loop(&self, loc: String, slot: Arc<Slot>, rx: std::sync::mpsc::Receiver<apfs_win::watch::Change>, live: LiveWatch, file: PathBuf) {
+        use apfs_win::watch::Change;
+        use std::sync::mpsc::RecvTimeoutError;
+        let filter = apfs_win::walk::Filter::new(&live.opts);
+        let (mut dirty, mut last_save, mut last_status) = (false, Instant::now(), Instant::now());
+        let mut shown = 0usize;
+        loop {
+            if slot.cancel.is_cancelled() {
+                return;
+            }
+            let first = match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                Ok(c) => Some(c),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            if let Some(c) = first {
+                // collect the rest of the burst, so a thousand events cost one pass
+                let mut batch = vec![c];
+                let deadline = Instant::now() + std::time::Duration::from_millis(150);
+                while batch.len() < 50_000 {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    match rx.recv_timeout(left) {
+                        Ok(c) => batch.push(c),
+                        Err(_) => break,
+                    }
+                }
+                batch.dedup();
+                let (mut lost, mut scans) = (false, Vec::<String>::new());
+                for chunk in batch.chunks(1000) {
+                    // the write lock is held for at most 1000 changes, so searches are never blocked for long
+                    let mut g = slot.idx.write().unwrap();
+                    let Some(idx) = g.as_mut() else { continue };
+                    for c in chunk {
+                        match c {
+                            Change::Overflow | Change::Lost => lost = true,
+                            other => apply_change(idx, &live, &filter, other, &mut scans),
+                        }
+                    }
+                    dirty = true;
+                }
+                // folders that appeared are read outside the lock, then merged in (items the events already added stay)
+                for rel in scans {
+                    if slot.cancel.is_cancelled() {
+                        return;
+                    }
+                    let opts = apfs_win::walk::WalkOptions { root_excludes: false, ..live.opts.clone() };
+                    let full = live.root.join(rel.replace('/', "\\"));
+                    if let Ok(frag) = apfs_win::walk::walk(&full, "", 0, &opts, &|| slot.cancel.is_cancelled(), &|_| {}) {
+                        if let Some(idx) = slot.idx.write().unwrap().as_mut() {
+                            if let Some(id) = idx.find_cached(&rel) {
+                                idx.merge(id, &frag);
+                            }
+                        }
+                    }
+                }
+                {
+                    let mut g = slot.idx.write().unwrap();
+                    if let Some(idx) = g.as_mut() {
+                        idx.drop_child_cache();
+                        if idx.dead_count() > 5000 && idx.dead_count() * 5 > idx.count() {
+                            idx.compact();
+                        }
+                    }
+                }
+                if lost {
+                    // some events were lost (or the watch ended): rescan in the background; this index keeps serving
+                    // until the new one is ready, and the rescan starts a new watch of its own
+                    let (svc, slot2, loc2) = (self.clone(), slot.clone(), loc.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        svc.run_index(&loc2, &slot2, true);
+                    });
+                    return;
+                }
+                let n = slot.idx.read().unwrap().as_ref().map_or(0, Index::count);
+                if n != shown && last_status.elapsed().as_millis() > 1000 {
+                    shown = n;
+                    last_status = Instant::now();
+                    self.set_index_status(&slot, "ready", n, "", &loc);
+                }
+            }
+            if dirty && last_save.elapsed().as_secs() >= 60 {
+                if let Some(idx) = slot.idx.read().unwrap().as_ref() {
+                    let _ = idx.save(&file);
+                }
+                dirty = false;
+                last_save = Instant::now();
             }
         }
     }

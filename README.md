@@ -64,8 +64,8 @@ search box scope button cycles `This folder`, `This disk`, `PC drives`, `Everywh
 searchable immediately while it rescans in the background. The Appearance panel (palette button) lists the drives to
 index, a Rescan button each, folders to skip and a hidden/system-files switch. Click a column header of the results
 to sort by name, folder, date or size (click again to reverse, a third time for relevance); the list shows up to 5000
-results and says how many matched in all. Changes made after a scan appear after the
-next rescan (live updates are planned).
+results and says how many matched in all. While Block runs, new, renamed, changed and deleted files show up in the
+results within about a second; changes made while it was closed are found by the rescan at start.
 
 ## Safety model
 

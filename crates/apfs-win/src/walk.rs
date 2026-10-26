@@ -34,11 +34,13 @@ pub struct WalkOptions {
     /// Index hidden and system files too.
     pub include_hidden: bool,
     pub threads: usize,
+    /// Skip `$Recycle.Bin`, `System Volume Information`... when they sit directly in the walked folder.
+    pub root_excludes: bool,
 }
 
 impl Default for WalkOptions {
     fn default() -> Self {
-        WalkOptions { exclude: Vec::new(), include_hidden: true, threads: 8 }
+        WalkOptions { exclude: Vec::new(), include_hidden: true, threads: 8, root_excludes: true }
     }
 }
 
@@ -68,6 +70,7 @@ struct Rules {
     names: Vec<String>,
     paths: Vec<String>,
     hidden: bool,
+    root_excludes: bool,
 }
 
 impl Rules {
@@ -80,12 +83,12 @@ impl Rules {
                 names.push(e.to_lowercase());
             }
         }
-        Rules { names, paths, hidden: o.include_hidden }
+        Rules { names, paths, hidden: o.include_hidden, root_excludes: o.root_excludes }
     }
 
     fn skipped(&self, name: &str, full: &Path, at_root: bool) -> bool {
         let lname = name.to_lowercase();
-        if at_root && ROOT_EXCLUDES.iter().any(|x| x.to_lowercase() == lname) {
+        if at_root && self.root_excludes && ROOT_EXCLUDES.iter().any(|x| x.to_lowercase() == lname) {
             return true;
         }
         if self.names.iter().any(|n| *n == lname) {
@@ -122,6 +125,52 @@ fn list(dir: &Path, rules: &Rules, at_root: bool) -> Option<Vec<Entry>> {
         out.push(Entry { name, is_dir, enter, size: if is_dir { 0 } else { md.file_size() }, mtime: unix_secs(md.last_write_time()) });
     }
     Some(out)
+}
+
+/// What a live update needs to know about one path.
+#[derive(Clone, Copy, Debug)]
+pub struct Stat {
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+    /// a real folder whose contents belong in the index (not a junction, symlink or cloud placeholder)
+    pub enter: bool,
+}
+
+/// The current state of `path`, or `None` when it does not exist (any more) or hidden files are not indexed.
+pub fn stat(path: &Path, include_hidden: bool) -> Option<Stat> {
+    let md = std::fs::symlink_metadata(extended(path)).ok()?;
+    let a = md.file_attributes();
+    if !include_hidden && a & (ATTR_HIDDEN | ATTR_SYSTEM) != 0 {
+        return None;
+    }
+    let is_dir = a & ATTR_DIRECTORY != 0;
+    let enter = is_dir && a & (ATTR_REPARSE | ATTR_RECALL_ON_OPEN | ATTR_RECALL_ON_DATA_ACCESS) == 0;
+    Some(Stat { is_dir, size: if is_dir { 0 } else { md.file_size() }, mtime: unix_secs(md.last_write_time()), enter })
+}
+
+/// The exclusion rules of a walk, for deciding whether a changed path belongs in the index at all.
+pub struct Filter {
+    rules: Rules,
+}
+
+impl Filter {
+    pub fn new(opts: &WalkOptions) -> Filter {
+        Filter { rules: Rules::new(opts) }
+    }
+
+    /// Is `rel` (`/`-separated, below `root`) inside an excluded folder, or itself an excluded folder?
+    pub fn excluded(&self, root: &Path, rel: &str, last_is_dir: bool) -> bool {
+        let comps: Vec<&str> = rel.split(['/', '\\']).filter(|c| !c.is_empty()).collect();
+        let mut full = root.to_path_buf();
+        for (n, c) in comps.iter().enumerate() {
+            full.push(c);
+            if (n + 1 < comps.len() || last_is_dir) && self.rules.skipped(c, &full, n == 0) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 struct Queue {

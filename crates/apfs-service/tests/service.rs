@@ -365,3 +365,90 @@ fn search_page_sorts_and_counts() {
     assert_eq!(names("size", true, 2), (3, vec!["c-big.txt".into(), "b-mid.txt".into()]));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Live updates: the index follows creates, renames, moves, deletes and bursts without a rescan.
+#[cfg(windows)]
+#[test]
+fn live_updates_follow_file_changes() {
+    let dir = std::env::temp_dir().join(format!("apfs-live-{}", std::process::id()));
+    let root = dir.join("tree");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    write(&root.join("docs/seed.txt"), b"x");
+    let svc = Service::new(dir.join("app"), Arc::new(|_, _| {}));
+    svc.register_dir_index("dir:l", root.clone());
+    svc.start_index("dir:l", false);
+    let found = |q: &str| -> Vec<String> {
+        let mut v: Vec<String> = svc.search(Some("dir:l"), q, 5000).into_iter().map(|h| h.path).collect();
+        v.sort();
+        v
+    };
+    let wait = |q: &str, want: &[&str]| {
+        for _ in 0..80 {
+            if found(q) == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("search {q:?}: wanted {want:?}, got {:?}", found(q));
+    };
+    wait("seed", &["docs/seed.txt"]);
+    std::thread::sleep(Duration::from_millis(500)); // the watch is running once the first scan is installed
+
+    // create
+    write(&root.join("docs/alpha-report.txt"), b"1");
+    wait("alpha-report", &["docs/alpha-report.txt"]);
+    // rename a file
+    std::fs::rename(root.join("docs/alpha-report.txt"), root.join("docs/beta-report.txt")).unwrap();
+    wait("alpha-report", &[]);
+    wait("beta-report", &["docs/beta-report.txt"]);
+    // change size
+    write(&root.join("docs/beta-report.txt"), &[0u8; 4096]);
+    for _ in 0..80 {
+        if svc.search(Some("dir:l"), "beta-report", 5).first().is_some_and(|h| h.size == 4096) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(svc.search(Some("dir:l"), "beta-report", 5)[0].size, 4096);
+    // delete
+    std::fs::remove_file(root.join("docs/beta-report.txt")).unwrap();
+    wait("beta-report", &[]);
+
+    // a whole folder appears (files created inside it, nested), then is renamed and moved
+    std::fs::create_dir_all(root.join("incoming/inner")).unwrap();
+    write(&root.join("incoming/one.log"), b"1");
+    write(&root.join("incoming/inner/two.log"), b"2");
+    wait(".log", &["incoming/inner/two.log", "incoming/one.log"]);
+    std::fs::rename(root.join("incoming"), root.join("docs/archived")).unwrap();
+    wait(".log", &["docs/archived/inner/two.log", "docs/archived/one.log"]);
+    assert_eq!(found("incoming"), Vec::<String>::new());
+    std::fs::remove_dir_all(root.join("docs/archived")).unwrap();
+    wait(".log", &[]);
+
+    // a folder that is moved in from outside the watched tree, with content
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(outside.join("sub")).unwrap();
+    write(&outside.join("sub/imported.dat"), b"3");
+    std::fs::rename(&outside, root.join("imported")).unwrap();
+    wait("imported.dat", &["imported/sub/imported.dat"]);
+
+    // a burst: 2000 files in one folder
+    std::fs::create_dir_all(root.join("burst")).unwrap();
+    for k in 0..2000 {
+        write(&root.join(format!("burst/b{k}.tmp")), b"x");
+    }
+    wait(".tmp", &{
+        let mut v: Vec<String> = (0..2000).map(|k| format!("burst/b{k}.tmp")).collect();
+        v.sort();
+        v
+    }
+    .iter()
+    .map(String::as_str)
+    .collect::<Vec<_>>());
+    for k in 0..2000 {
+        std::fs::remove_file(root.join(format!("burst/b{k}.tmp"))).unwrap();
+    }
+    wait(".tmp", &[]);
+    drop(svc);
+    std::fs::remove_dir_all(&dir).ok();
+}

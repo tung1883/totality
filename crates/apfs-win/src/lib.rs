@@ -9,6 +9,7 @@ pub mod locks;
 pub mod places;
 pub mod shell;
 pub mod walk;
+pub mod watch;
 
 use apfs_core::device::BlockDevice;
 use apfs_core::{Error, Result};

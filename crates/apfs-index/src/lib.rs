@@ -5,6 +5,7 @@
 //! A parent always has a lower id than its children, which keeps deletes and saves single passes.
 use apfs_core::checksum::fold_name;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
@@ -108,6 +109,13 @@ pub struct Index {
     fold_off: Vec<u32>,
     folded: String,
     dead: usize,
+    /// newest child of each folder, and the next-older sibling of each item (`NONE` ends a list): children of a
+    /// folder are found without scanning the whole index, which keeps live updates cheap
+    first_child: Vec<u32>,
+    next_sib: Vec<u32>,
+    /// folded name -> id of the children of big folders touched by live updates (see `insert`); dropped by
+    /// `drop_child_cache`, never saved
+    child_cache: HashMap<u32, HashMap<String, u32>>,
 }
 
 fn fold(s: &str) -> String {
@@ -131,12 +139,23 @@ impl Index {
         self.names.push_str(name);
         self.fold_off.push(self.folded.len() as u32);
         let f = fold(name);
+        if parent != NONE {
+            if let Some(m) = self.child_cache.get_mut(&parent) {
+                m.insert(f.clone(), id);
+            }
+        }
         if f.contains('\0') {
             self.folded.push_str(&f.replace('\0', "\u{fffd}"));
         } else {
             self.folded.push_str(&f);
         }
         self.folded.push('\0'); // separator: a substring scan over the blob never straddles two names
+        self.first_child.push(NONE);
+        self.next_sib.push(NONE);
+        if parent != NONE {
+            self.next_sib[id as usize] = self.first_child[parent as usize];
+            self.first_child[parent as usize] = id;
+        }
         id
     }
 
@@ -223,36 +242,217 @@ impl Index {
         }
     }
 
-    /// Item at `path` ("" = root), exact names.
+    /// Live children of a folder, newest first.
+    fn children(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
+        let mut cur = self.first_child[id as usize];
+        std::iter::from_fn(move || {
+            while cur != NONE {
+                let c = cur;
+                cur = self.next_sib[c as usize];
+                if self.alive(c as usize) {
+                    return Some(c);
+                }
+            }
+            None
+        })
+    }
+
+    /// The live child of `parent` called `name` (exact match first, else the same name ignoring case).
+    pub fn child(&self, parent: u32, name: &str) -> Option<u32> {
+        let mut folded_hit = None;
+        let f = fold(name);
+        for c in self.children(parent) {
+            if self.name(c) == name {
+                return Some(c);
+            }
+            if folded_hit.is_none() && self.folded_name(c as usize) == f {
+                folded_hit = Some(c);
+            }
+        }
+        folded_hit
+    }
+
+    /// Item at `path` ("" = root); exact names, else names equal ignoring case.
     pub fn find(&self, path: &str) -> Option<u32> {
         let mut cur = ROOT;
         for comp in path.split('/').filter(|c| !c.is_empty()) {
-            let mut next = None;
-            for i in (cur as usize + 1)..self.parent.len() {
-                if self.parent[i] == cur && self.alive(i) && self.name(i as u32) == comp {
-                    next = Some(i as u32);
-                    break;
-                }
-            }
-            cur = next?;
+            cur = self.child(cur, comp)?;
         }
         Some(cur)
     }
 
     /// Mark an item and everything below it removed.
     pub fn remove(&mut self, id: u32) {
-        if id == ROOT {
+        if id == ROOT || !self.alive(id as usize) {
             return;
         }
-        let first = id as usize;
-        self.flags[first] |= DEAD;
-        self.dead += 1;
-        for i in first + 1..self.parent.len() {
-            if self.alive(i) && self.flags[self.parent[i] as usize] & DEAD != 0 {
-                self.flags[i] |= DEAD;
-                self.dead += 1;
+        let mut stack = vec![id];
+        while let Some(i) = stack.pop() {
+            self.flags[i as usize] |= DEAD;
+            self.dead += 1;
+            let mut c = self.first_child[i as usize];
+            while c != NONE {
+                if self.alive(c as usize) {
+                    stack.push(c);
+                }
+                c = self.next_sib[c as usize];
             }
         }
+    }
+
+    // -- live updates ----------------------------------------------------------------------------------
+    /// Add one item below `parent` (which must exist). A name already present in that folder is not duplicated:
+    /// its metadata is refreshed instead and its id returned.
+    pub fn insert(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64) -> u32 {
+        if let Some(c) = self.child_cached(parent, name) {
+            if self.is_dir(c) == is_dir {
+                self.set_meta(c, size, mtime);
+                return c;
+            }
+            self.remove(c); // a file replaced by a folder of the same name (or the reverse)
+        }
+        self.push(parent, name, is_dir, size, mtime)
+    }
+
+    /// Like [`child`](Self::child), but a folder with many children gets a name lookup table on first use, so a
+    /// burst of inserts into one big folder stays linear instead of scanning the siblings every time.
+    pub fn child_cached(&mut self, parent: u32, name: &str) -> Option<u32> {
+        let f = fold(name);
+        if let Some(m) = self.child_cache.get(&parent) {
+            return m.get(&f).copied().filter(|&c| self.alive(c as usize));
+        }
+        let (mut n, mut exact, mut folded_hit) = (0usize, None, None);
+        for c in self.children(parent) {
+            n += 1;
+            if exact.is_none() && self.name(c) == name {
+                exact = Some(c);
+            } else if folded_hit.is_none() && self.folded_name(c as usize) == f {
+                folded_hit = Some(c);
+            }
+        }
+        if n > 256 {
+            let map: HashMap<String, u32> = self.children(parent).map(|c| (self.folded_name(c as usize).to_string(), c)).collect();
+            self.child_cache.insert(parent, map);
+        }
+        exact.or(folded_hit)
+    }
+
+    /// [`find`](Self::find) with the cached child lookup of [`child_cached`](Self::child_cached): the form to use
+    /// for many lookups in a row (a batch of live updates).
+    pub fn find_cached(&mut self, path: &str) -> Option<u32> {
+        let mut cur = ROOT;
+        for comp in path.split('/').filter(|c| !c.is_empty()) {
+            cur = self.child_cached(cur, comp)?;
+        }
+        Some(cur)
+    }
+
+    /// Forget the lookup tables built by `insert` (call after a batch of live updates).
+    pub fn drop_child_cache(&mut self) {
+        self.child_cache.clear();
+    }
+
+    /// Attach the items of `frag` (a walked folder) below `parent` like [`graft`](Self::graft), but items that
+    /// already exist there (same name, same kind) are kept and refreshed instead of duplicated. Linear in the size
+    /// of `frag` plus the children of the folders it touches.
+    pub fn merge(&mut self, parent: u32, frag: &Index) {
+        let mut map = vec![NONE; frag.parent.len()];
+        map[0] = parent;
+        let mut known: HashMap<u32, HashMap<String, u32>> = HashMap::new();
+        for i in 1..frag.parent.len() {
+            if !frag.alive(i) {
+                continue;
+            }
+            let p = map[frag.parent[i] as usize];
+            if p == NONE {
+                continue;
+            }
+            let f = frag.folded_name(i).to_string();
+            let existing = known.entry(p).or_insert_with(|| self.children(p).map(|c| (self.folded_name(c as usize).to_string(), c)).collect());
+            let same = existing.get(&f).copied().filter(|&c| self.is_dir(c) == frag.is_dir(i as u32));
+            map[i] = match same {
+                Some(c) => {
+                    self.set_meta(c, frag.size[i], frag.mtime[i]);
+                    c
+                }
+                None => {
+                    let id = self.push(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i]);
+                    known.get_mut(&p).expect("just inserted").insert(f, id);
+                    id
+                }
+            };
+        }
+    }
+
+    pub fn set_meta(&mut self, id: u32, size: u64, mtime: i64) {
+        if id != ROOT {
+            self.size[id as usize] = size;
+            self.mtime[id as usize] = mtime;
+        }
+    }
+
+    /// Size and modification time of an item.
+    pub fn meta(&self, id: u32) -> (u64, i64) {
+        (self.size[id as usize], self.mtime[id as usize])
+    }
+
+    /// Rename and/or move an item with everything below it. Ids must keep "parent below child", so the item
+    /// is re-created under `new_parent` and its subtree grafted onto the copy; the old items become dead.
+    /// Returns the new id, or `None` when `id` is the root or already gone.
+    pub fn rename_move(&mut self, id: u32, new_parent: u32, new_name: &str) -> Option<u32> {
+        if id == ROOT || !self.alive(id as usize) {
+            return None;
+        }
+        // never move a folder into itself
+        let mut up = new_parent;
+        while up != ROOT && up != NONE {
+            if up == id {
+                return None;
+            }
+            up = self.parent[up as usize];
+        }
+        let mut frag = Index::new("", 0);
+        let mut map = vec![(id, ROOT)];
+        while let Some((old, new)) = map.pop() {
+            let kids: Vec<u32> = self.children(old).collect();
+            for c in kids.into_iter().rev() {
+                let nid = frag.push(new, self.name(c), self.is_dir(c), self.size[c as usize], self.mtime[c as usize]);
+                if self.is_dir(c) {
+                    map.push((c, nid));
+                }
+            }
+        }
+        let (is_dir, size, mtime) = (self.is_dir(id), self.size[id as usize], self.mtime[id as usize]);
+        self.remove(id);
+        let new_id = self.insert(new_parent, new_name, is_dir, size, mtime);
+        self.graft(new_id, &frag);
+        Some(new_id)
+    }
+
+    /// Dead items still taking room in the arrays (`remove` marks, [`compact`](Self::compact) frees).
+    pub fn dead_count(&self) -> usize {
+        self.dead
+    }
+
+    /// Rebuild the arrays without the dead items. Ids change; anything holding ids must look them up again.
+    pub fn compact(&mut self) {
+        if self.dead == 0 {
+            return;
+        }
+        let mut n = Index::new(std::mem::take(&mut self.uuid), self.xid);
+        n.built_at = self.built_at;
+        let mut remap = vec![NONE; self.parent.len()];
+        remap[0] = 0;
+        for i in 1..self.parent.len() {
+            if !self.alive(i) {
+                continue;
+            }
+            let p = remap[self.parent[i] as usize];
+            if p != NONE {
+                remap[i] = n.push(p, self.name(i as u32), self.is_dir(i as u32), self.size[i], self.mtime[i]);
+            }
+        }
+        *self = n;
     }
 
     // -- searching -------------------------------------------------------------------------------------
@@ -937,5 +1137,167 @@ mod tests {
             println!("  {q:20} {:6.1} ms  total {}", t.0, t.1);
         }
         assert!(ms[10] < 50.0, "median {:.1} ms", ms[10]);
+    }
+
+    fn tree() -> Index {
+        let mut i = Index::new("u", 1);
+        let a = i.add(ROOT, "a", true, 0, 0);
+        let b = i.add(a, "b", true, 0, 0);
+        i.add(b, "deep.txt", false, 10, 100);
+        i.add(a, "top.txt", false, 5, 50);
+        i.add(ROOT, "z", true, 0, 0);
+        i
+    }
+
+    fn all(i: &Index) -> Vec<String> {
+        let mut v: Vec<String> = (1..i.parent.len() as u32).filter(|&id| i.alive(id as usize)).map(|id| i.path(id)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn insert_is_idempotent_and_refreshes_meta() {
+        let mut i = tree();
+        let a = i.find("a").unwrap();
+        let n = i.count();
+        let id = i.insert(a, "top.txt", false, 99, 77); // same name: no duplicate
+        assert_eq!(i.count(), n);
+        assert_eq!(i.meta(id), (99, 77));
+        i.insert(a, "TOP.TXT", false, 1, 1); // case-insensitive too
+        assert_eq!(i.count(), n);
+        // a file replaced by a folder of the same name
+        i.insert(a, "top.txt", true, 0, 0);
+        assert!(i.is_dir(i.find("a/top.txt").unwrap()));
+        assert_eq!(i.count(), n);
+        assert_eq!(paths(&i, "top"), vec!["a/top.txt"]);
+    }
+
+    #[test]
+    fn delete_then_recreate_same_name() {
+        let mut i = tree();
+        let id = i.find("a/b/deep.txt").unwrap();
+        i.remove(id);
+        assert!(paths(&i, "deep").is_empty());
+        let b = i.find("a/b").unwrap();
+        i.insert(b, "deep.txt", false, 3, 3);
+        assert_eq!(paths(&i, "deep"), vec!["a/b/deep.txt"]);
+        assert_eq!(i.dead_count(), 1);
+    }
+
+    #[test]
+    fn rename_folder_with_children_and_move_across() {
+        let mut i = tree();
+        let b = i.find("a/b").unwrap();
+        let nb = i.rename_move(b, i.find("a").unwrap(), "renamed").unwrap();
+        assert_eq!(all(&i), vec!["a", "a/renamed", "a/renamed/deep.txt", "a/top.txt", "z"]);
+        assert_eq!(i.meta(i.find("a/renamed/deep.txt").unwrap()), (10, 100)); // metadata survives
+        assert_eq!(i.path(nb), "a/renamed");
+        // move a folder (with its subtree) under another parent that has a HIGHER id than its old children
+        let a = i.find("a").unwrap();
+        let z = i.find("z").unwrap();
+        i.rename_move(a, z, "moved").unwrap();
+        assert_eq!(all(&i), vec!["z", "z/moved", "z/moved/renamed", "z/moved/renamed/deep.txt", "z/moved/top.txt"]);
+        assert_eq!(paths(&i, "deep"), vec!["z/moved/renamed/deep.txt"]);
+        // invariant: every parent id is lower than its child's (what save/load verifies)
+        let f = std::env::temp_dir().join(format!("blk-idx-mv-{}.bin", std::process::id()));
+        i.save(&f).unwrap();
+        let j = Index::load(&f).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(all(&j), all(&i));
+        // a folder cannot be moved into itself; the root cannot move; unknown ids are refused
+        let m = i.find("z/moved").unwrap();
+        assert!(i.rename_move(m, i.find("z/moved/renamed").unwrap(), "x").is_none());
+        assert!(i.rename_move(ROOT, m, "x").is_none());
+    }
+
+    #[test]
+    fn rename_file_to_a_new_name_is_found_by_the_new_one_only() {
+        let mut i = tree();
+        let f = i.find("a/top.txt").unwrap();
+        i.rename_move(f, i.find("z").unwrap(), "Moved File.md").unwrap();
+        assert!(paths(&i, "top.txt").is_empty());
+        assert_eq!(paths(&i, "moved file"), vec!["z/Moved File.md"]);
+        assert_eq!(paths(&i, "ext:md"), vec!["z/Moved File.md"]);
+    }
+
+    #[test]
+    fn compact_drops_dead_and_keeps_search_results() {
+        let mut i = tree();
+        for k in 0..50 {
+            let z = i.find("z").unwrap();
+            i.insert(z, &format!("tmp{k}.log"), false, k, 0);
+        }
+        let z = i.find("z").unwrap();
+        for k in 0..45 {
+            let id = i.child(z, &format!("tmp{k}.log")).unwrap();
+            i.remove(id);
+        }
+        let before = (all(&i), paths(&i, "tmp"));
+        assert_eq!(i.dead_count(), 45);
+        i.compact();
+        assert_eq!(i.dead_count(), 0);
+        assert_eq!((all(&i), paths(&i, "tmp")), before);
+        assert_eq!(i.count(), all(&i).len());
+        assert_eq!(i.meta(i.find("z/tmp47.log").unwrap()).0, 47);
+        i.insert(i.find("z").unwrap(), "after.txt", false, 1, 1); // still usable
+        assert_eq!(paths(&i, "after"), vec!["z/after.txt"]);
+    }
+
+    /// Live updates look names up per event: finding a path in a 1M-item index must not scan the index.
+    #[test]
+    fn find_is_fast_in_a_big_index() {
+        let mut i = Index::new("u", 1);
+        let mut dirs = vec![ROOT];
+        for k in 0..300_000u32 {
+            let p = dirs[(k as usize * 7919) % dirs.len()];
+            let id = i.add(p, &format!("n{k}"), k % 5 == 0, 1, 1);
+            if k % 5 == 0 {
+                dirs.push(id);
+            }
+        }
+        let target = i.path((i.parent.len() - 1) as u32);
+        let t = std::time::Instant::now();
+        for _ in 0..2000 {
+            assert!(i.find(&target).is_some());
+        }
+        let per = t.elapsed().as_secs_f64() * 1e6 / 2000.0;
+        println!("find: {per:.1} us per lookup in {} items", i.count());
+        assert!(per < 500.0, "{per} us");
+    }
+
+    #[test]
+    fn merge_does_not_duplicate_and_big_folder_inserts_use_the_cache() {
+        let mut i = tree();
+        let a = i.find("a").unwrap();
+        // a folder walked after some of its files were already inserted by events
+        i.insert(a, "new", true, 0, 0);
+        let new = i.find("a/new").unwrap();
+        i.insert(new, "one.txt", false, 1, 1);
+        let mut frag = Index::new("", 0);
+        frag.add(ROOT, "one.txt", false, 11, 11);
+        frag.add(ROOT, "two.txt", false, 22, 22);
+        let sub = frag.add(ROOT, "sub", true, 0, 0);
+        frag.add(sub, "deep.md", false, 5, 5);
+        i.merge(new, &frag);
+        assert_eq!(all(&i).iter().filter(|p| p.starts_with("a/new/")).count(), 4);
+        assert_eq!(i.meta(i.find("a/new/one.txt").unwrap()), (11, 11)); // refreshed, not duplicated
+        assert_eq!(paths(&i, "deep.md"), vec!["a/new/sub/deep.md"]);
+
+        // 3000 inserts into one folder, with repeats: the table makes each lookup O(1) and stays consistent
+        let big = i.insert(ROOT, "big", true, 0, 0);
+        for k in 0..3000u64 {
+            i.insert(big, &format!("f{k}.dat"), false, k, 0);
+        }
+        for k in (0..3000u64).step_by(3) {
+            i.insert(big, &format!("F{k}.DAT"), false, k + 1, 0); // same names, other case
+        }
+        assert_eq!(all(&i).iter().filter(|p| p.starts_with("big/")).count(), 3000);
+        let victim = i.child(big, "f6.dat").unwrap();
+        i.remove(victim);
+        i.insert(big, "f6.dat", false, 9, 9); // re-created after removal: a fresh item, not the dead one
+        assert_eq!(i.meta(i.child(big, "f6.dat").unwrap()), (9, 9));
+        assert_eq!(all(&i).iter().filter(|p| p.starts_with("big/")).count(), 3000);
+        i.drop_child_cache();
+        assert_eq!(i.meta(i.child(big, "f6.dat").unwrap()), (9, 9));
     }
 }
