@@ -4,6 +4,7 @@
 //! case/normalisation-folded names, so a million files cost roughly 100 MB. Item 0 is the volume root.
 //! A parent always has a lower id than its children, which keeps deletes and saves single passes.
 use apfs_core::checksum::fold_name;
+use std::cmp::Ordering;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
@@ -32,6 +33,64 @@ pub struct Hit {
     pub mtime: i64,
     /// lower is better: (match quality, folders after files, shorter names first)
     pub rank: u64,
+}
+
+/// What a search is ordered by. `Rank` is the relevance order (match quality, files before folders, short names).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortKey {
+    #[default]
+    Rank,
+    Name,
+    Path,
+    Size,
+    Date,
+    Ext,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SortSpec {
+    pub key: SortKey,
+    pub desc: bool,
+}
+
+impl SortSpec {
+    /// `rank` (default) | `name` | `path` | `size` | `date` | `ext`; unknown names mean rank.
+    pub fn parse(key: &str, desc: bool) -> SortSpec {
+        let key = match key.to_ascii_lowercase().as_str() {
+            "name" => SortKey::Name,
+            "path" => SortKey::Path,
+            "size" => SortKey::Size,
+            "date" => SortKey::Date,
+            "ext" => SortKey::Ext,
+            _ => SortKey::Rank,
+        };
+        SortSpec { key, desc }
+    }
+
+    /// Order two hits (from different indexes) the way [`Index::search_sorted`] orders one index.
+    pub fn cmp_hits(&self, a: &Hit, b: &Hit) -> Ordering {
+        let o = match self.key {
+            SortKey::Rank => Ordering::Equal,
+            SortKey::Name => fold(&a.name).cmp(&fold(&b.name)),
+            SortKey::Path => fold(&a.path).cmp(&fold(&b.path)),
+            SortKey::Size => a.size.cmp(&b.size),
+            SortKey::Date => a.mtime.cmp(&b.mtime),
+            SortKey::Ext => ext_of(&fold(&a.name)).cmp(ext_of(&fold(&b.name))).then_with(|| fold(&a.name).cmp(&fold(&b.name))),
+        };
+        (if self.desc { o.reverse() } else { o }).then(a.rank.cmp(&b.rank)).then_with(|| a.path.cmp(&b.path))
+    }
+}
+
+/// `total` counts every match; `hits` holds only the first `limit` in the requested order.
+#[derive(Clone, Debug, Default)]
+pub struct SearchResult {
+    pub total: usize,
+    pub hits: Vec<Hit>,
+}
+
+/// Text after the last dot of a (folded) name; empty when there is none.
+fn ext_of(name: &str) -> &str {
+    name.rfind('.').map_or("", |i| &name[i + 1..])
 }
 
 #[derive(Default, Clone)]
@@ -71,7 +130,13 @@ impl Index {
         self.name_off.push(self.names.len() as u32);
         self.names.push_str(name);
         self.fold_off.push(self.folded.len() as u32);
-        self.folded.push_str(&fold(name));
+        let f = fold(name);
+        if f.contains('\0') {
+            self.folded.push_str(&f.replace('\0', "\u{fffd}"));
+        } else {
+            self.folded.push_str(&f);
+        }
+        self.folded.push('\0'); // separator: a substring scan over the blob never straddles two names
         id
     }
 
@@ -91,7 +156,7 @@ impl Index {
     }
 
     fn folded_name(&self, i: usize) -> &str {
-        let end = self.fold_off.get(i + 1).map_or(self.folded.len(), |&o| o as usize);
+        let end = self.fold_off.get(i + 1).map_or(self.folded.len(), |&o| o as usize) - 1; // without the separator
         &self.folded[self.fold_off[i] as usize..end]
     }
 
@@ -191,81 +256,58 @@ impl Index {
     }
 
     // -- searching -------------------------------------------------------------------------------------
+    /// Best matches first (rank order), at most `limit`.
     pub fn search(&self, q: &Query, limit: usize) -> Vec<Hit> {
+        self.search_sorted(q, SortSpec::default(), limit).hits
+    }
+
+    /// All matches counted, the first `limit` of them in `sort` order.
+    pub fn search_sorted(&self, q: &Query, sort: SortSpec, limit: usize) -> SearchResult {
         if q.is_empty() {
-            return Vec::new();
+            return SearchResult::default();
         }
-        let mut buf: Vec<char> = Vec::new();
-        let mut found: Vec<(u64, u32)> = Vec::new();
-        for i in 1..self.parent.len() {
-            if !self.alive(i) {
-                continue;
-            }
-            let dir = self.flags[i] & DIR != 0;
-            if q.only_dirs == Some(true) && !dir || q.only_dirs == Some(false) && dir {
-                continue;
-            }
-            if !q.size.is_empty() && (dir || !q.size.iter().all(|&(c, v)| c.test(self.size[i] as i128, v as i128))) {
-                continue;
-            }
-            if !q.date.iter().all(|r| self.mtime[i] >= r.0 && self.mtime[i] < r.1) {
-                continue;
-            }
-            let f = self.folded_name(i);
-            if !q.ext.is_empty() && !q.ext.iter().any(|e| f.ends_with(e.as_str())) {
-                continue;
-            }
-            let mut quality = 3u64;
-            let mut ok = true;
-            for (n, t) in q.terms.iter().enumerate() {
-                match t {
-                    Term::Sub(s) => match f.find(s.as_str()) {
-                        None => {
-                            ok = false;
-                            break;
-                        }
-                        Some(pos) => {
-                            if n == 0 {
-                                quality = if f.len() == s.len() {
-                                    0
-                                } else if pos == 0 {
-                                    1
-                                } else if !f[..pos].chars().next_back().is_some_and(char::is_alphanumeric) {
-                                    2
-                                } else {
-                                    3
-                                };
-                            }
-                        }
-                    },
-                    Term::Glob(g) => {
-                        buf.clear();
-                        buf.extend(f.chars());
-                        if !glob(g, &buf) {
-                            ok = false;
-                            break;
-                        }
-                        if n == 0 {
-                            quality = 3;
-                        }
-                    }
-                }
-            }
-            if ok {
-                let rank = quality << 40 | (dir as u64) << 32 | f.len().min(u32::MAX as usize) as u64;
-                found.push((rank, i as u32));
-            }
-        }
-        let keep = limit.min(found.len());
+        let mut found = self.collect(q, true);
+        let total = found.len();
+        let keep = limit.min(total);
         if keep == 0 {
-            return Vec::new();
+            return SearchResult { total, hits: Vec::new() };
         }
-        if keep < found.len() {
-            found.select_nth_unstable(keep - 1);
-            found.truncate(keep);
-        }
-        found.sort_unstable();
-        found
+        let desc = sort.desc;
+        let order = |o: Ordering, a: &(u64, u32), b: &(u64, u32)| (if desc { o.reverse() } else { o }).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1));
+        let top: Vec<(u64, u32)> = match sort.key {
+            SortKey::Path => {
+                // paths are built only now, for the matches (a path sort is the one that needs them all)
+                let mut keyed: Vec<(String, u64, u32)> = found.iter().map(|&(r, id)| (fold(&self.path(id)), r, id)).collect();
+                let cmp = |a: &(String, u64, u32), b: &(String, u64, u32)| order(a.0.cmp(&b.0), &(a.1, a.2), &(b.1, b.2));
+                if keep < keyed.len() {
+                    keyed.select_nth_unstable_by(keep - 1, cmp);
+                    keyed.truncate(keep);
+                }
+                keyed.sort_unstable_by(cmp);
+                keyed.into_iter().map(|(_, r, id)| (r, id)).collect()
+            }
+            key => {
+                let cmp = |a: &(u64, u32), b: &(u64, u32)| {
+                    let (x, y) = (a.1 as usize, b.1 as usize);
+                    let o = match key {
+                        SortKey::Rank => Ordering::Equal,
+                        SortKey::Name => self.folded_name(x).cmp(self.folded_name(y)),
+                        SortKey::Size => self.size[x].cmp(&self.size[y]),
+                        SortKey::Date => self.mtime[x].cmp(&self.mtime[y]),
+                        SortKey::Ext => ext_of(self.folded_name(x)).cmp(ext_of(self.folded_name(y))).then_with(|| self.folded_name(x).cmp(self.folded_name(y))),
+                        SortKey::Path => Ordering::Equal,
+                    };
+                    order(o, a, b)
+                };
+                if keep < found.len() {
+                    found.select_nth_unstable_by(keep - 1, cmp);
+                    found.truncate(keep);
+                }
+                found.sort_unstable_by(cmp);
+                found
+            }
+        };
+        let hits = top
             .into_iter()
             .map(|(rank, id)| Hit {
                 path: self.path(id),
@@ -275,7 +317,93 @@ impl Index {
                 mtime: self.mtime[id as usize],
                 rank,
             })
-            .collect()
+            .collect();
+        SearchResult { total, hits }
+    }
+
+    /// Every item matching `q` as `(rank, id)`. With `fast`, one substring scan over the whole folded-name blob
+    /// finds the candidates of the longest word; otherwise every item is tested (also used to cross-check).
+    fn collect(&self, q: &Query, fast: bool) -> Vec<(u64, u32)> {
+        let mut buf: Vec<char> = Vec::new();
+        let mut found: Vec<(u64, u32)> = Vec::new();
+        let driver = q.terms.iter().filter_map(|t| if let Term::Sub(s) = t { Some(s) } else { None }).filter(|s| !s.is_empty() && !s.contains('\0')).max_by_key(|s| s.len());
+        match driver {
+            Some(word) if fast => {
+                // names are separated by NUL in the blob, so a hit can never straddle two names
+                let finder = memchr::memmem::Finder::new(word.as_bytes());
+                let blob = self.folded.as_bytes();
+                let mut last = usize::MAX;
+                for off in finder.find_iter(blob) {
+                    let i = self.fold_off.partition_point(|&o| o as usize <= off) - 1;
+                    if i == last || i == 0 {
+                        continue;
+                    }
+                    last = i;
+                    if let Some(rank) = self.test(i, q, &mut buf) {
+                        found.push((rank, i as u32));
+                    }
+                }
+            }
+            _ => {
+                for i in 1..self.parent.len() {
+                    if let Some(rank) = self.test(i, q, &mut buf) {
+                        found.push((rank, i as u32));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The rank of item `i` if it satisfies every part of the query.
+    fn test(&self, i: usize, q: &Query, buf: &mut Vec<char>) -> Option<u64> {
+        if !self.alive(i) {
+            return None;
+        }
+        let dir = self.flags[i] & DIR != 0;
+        if q.only_dirs == Some(true) && !dir || q.only_dirs == Some(false) && dir {
+            return None;
+        }
+        if !q.size.is_empty() && (dir || !q.size.iter().all(|&(c, v)| c.test(self.size[i] as i128, v as i128))) {
+            return None;
+        }
+        if !q.date.iter().all(|r| self.mtime[i] >= r.0 && self.mtime[i] < r.1) {
+            return None;
+        }
+        let f = self.folded_name(i);
+        if !q.ext.is_empty() && !q.ext.iter().any(|e| f.ends_with(e.as_str())) {
+            return None;
+        }
+        let mut quality = 3u64;
+        for (n, t) in q.terms.iter().enumerate() {
+            match t {
+                Term::Sub(s) => {
+                    let pos = f.find(s.as_str())?;
+                    if n == 0 {
+                        quality = if f.len() == s.len() {
+                            0
+                        } else if pos == 0 {
+                            1
+                        } else if !f[..pos].chars().next_back().is_some_and(char::is_alphanumeric) {
+                            2
+                        } else {
+                            3
+                        };
+                    }
+                }
+                Term::Glob(g) => {
+                    buf.clear();
+                    buf.extend(f.chars());
+                    if !glob(g, buf) {
+                        return None;
+                    }
+                    if n == 0 {
+                        quality = 3;
+                    }
+                }
+            }
+        }
+        Some(quality << 40 | (dir as u64) << 32 | f.len().min(u32::MAX as usize) as u64)
     }
 
     // -- saving ----------------------------------------------------------------------------------------
@@ -686,5 +814,128 @@ mod tests {
     fn civil_days() {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2000, 3, 1), 11017);
+    }
+
+    fn sorted(i: &Index, q: &str, key: &str, desc: bool, limit: usize) -> (usize, Vec<String>) {
+        let r = i.search_sorted(&Query::parse(q), SortSpec::parse(key, desc), limit);
+        (r.total, r.hits.into_iter().map(|h| h.path).collect())
+    }
+
+    #[test]
+    fn sort_every_key_both_ways_with_total() {
+        let i = sample();
+        // name: folded order; desc reverses
+        let (t, by_name) = sorted(&i, "t", "name", false, 50);
+        assert_eq!(t, by_name.len());
+        let names: Vec<&str> = by_name.iter().map(|p| p.rsplit('/').next().unwrap()).collect();
+        let mut want = names.clone();
+        want.sort_by_key(|n| fold(n));
+        assert_eq!(names, want);
+        let (_, desc) = sorted(&i, "t", "name", true, 50);
+        assert_eq!(desc, by_name.iter().rev().cloned().collect::<Vec<_>>());
+        // size: biggest first when desc
+        assert_eq!(sorted(&i, "file: size:>0", "size", true, 2).1, vec!["Pictures/IMG_001.JPG", "Documents/Report 2026.pdf"]);
+        // date: oldest first
+        assert_eq!(sorted(&i, "report file:", "date", false, 5).1, vec!["Documents/report-old.txt", "Documents/Report 2026.pdf"]);
+        // ext groups by extension, then name
+        assert_eq!(sorted(&i, "file: ", "ext", false, 10).1, vec!["Pictures/IMG_001.JPG", "Documents/Report 2026.pdf", "Pictures/Café.png", "Documents/notes.txt", "Documents/report-old.txt"]);
+        // path: folded full path
+        let (_, by_path) = sorted(&i, "file: ", "path", false, 10);
+        let mut want = by_path.clone();
+        want.sort_by_key(|p| fold(p));
+        assert_eq!(by_path, want);
+        // limit cuts the list but total keeps counting
+        let (t, few) = sorted(&i, "t", "size", true, 2);
+        assert_eq!((t, few.len()), (sorted(&i, "t", "rank", false, 50).0, 2));
+        // unknown key = rank = the old search order
+        assert_eq!(sorted(&i, "report", "bogus", false, 50).1, paths(&i, "report"));
+    }
+
+    #[test]
+    fn cmp_hits_matches_index_order() {
+        let i = sample();
+        for key in ["name", "path", "size", "date", "ext", "rank"] {
+            for desc in [false, true] {
+                let spec = SortSpec::parse(key, desc);
+                let hits = i.search_sorted(&Query::parse("t"), spec, 50).hits;
+                let mut again = hits.clone();
+                again.sort_by(|a, b| spec.cmp_hits(a, b));
+                assert_eq!(hits, again, "{key} desc={desc}");
+            }
+        }
+    }
+
+    /// The memmem scan must find exactly what testing every item finds, for words that sit anywhere in a name,
+    /// repeat inside one name, or cross where two folded names meet.
+    #[test]
+    fn fast_scan_agrees_with_full_scan() {
+        let mut i = Index::new("u", 1);
+        let d = i.add(ROOT, "abab", true, 0, 0);
+        let mut n = 12345u64;
+        for k in 0..3000 {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let name = format!("{}{}{}", ["ab", "ba", "aa", "Zü", "x"][(n >> 33) as usize % 5], k % 7, ["ab", "ba.txt", "", "ABAB"][(n >> 40) as usize % 4]);
+            i.add(if k % 3 == 0 { d } else { ROOT }, &name, k % 11 == 0, k as u64, 0);
+        }
+        i.remove(d);
+        for q in ["ab", "abab", "ba", "ab ba", "a b", "zü", "0ab", "x1", "ba.txt", "ABAB", "b", "ab* ", "ab ext:txt", "zz"] {
+            let query = Query::parse(q);
+            let mut fast = i.collect(&query, true);
+            let mut slow = i.collect(&query, false);
+            fast.sort();
+            slow.sort();
+            assert_eq!(fast, slow, "query {q:?}");
+        }
+        // a query word spanning the end of one name and the start of the next must not match
+        let mut j = Index::new("u", 1);
+        j.add(ROOT, "xxab", false, 1, 0);
+        j.add(ROOT, "cdyy", false, 1, 0);
+        assert!(paths(&j, "abcd").is_empty());
+    }
+
+    #[test]
+    fn nul_in_a_name_does_not_break_the_blob() {
+        let mut i = Index::new("u", 1);
+        i.add(ROOT, "a\0b", false, 1, 0);
+        i.add(ROOT, "plain", false, 1, 0);
+        assert_eq!(paths(&i, "plain"), vec!["plain"]);
+        assert_eq!(i.name(1), "a\0b");
+    }
+
+    /// 1M synthetic names: `cargo test --release -p apfs-index -- --ignored search_1m --nocapture`
+    #[test]
+    #[ignore]
+    fn search_1m_names_under_50ms() {
+        let words = ["report", "invoice", "holiday", "photo", "backup", "project", "draft", "final", "notes", "archive", "src", "build", "lib", "data", "temp"];
+        let exts = ["txt", "pdf", "jpg", "png", "rs", "md", "zip", "docx"];
+        let mut i = Index::new("u", 1);
+        let mut n = 99u64;
+        let mut dirs = vec![ROOT];
+        for k in 0..1_000_000u32 {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let r = (n >> 24) as usize;
+            if k % 20 == 0 {
+                let p = dirs[r % dirs.len()];
+                dirs.push(i.add(p, &format!("{}-{}", words[r % 15], k), true, 0, 0));
+            } else {
+                let p = dirs[(r >> 3) % dirs.len()];
+                i.add(p, &format!("{}_{}_{}.{}", words[r % 15], words[(r >> 5) % 15], k, exts[(r >> 9) % 8]), false, r as u64 % 100_000, k as i64);
+            }
+        }
+        let queries = ["report", "invoice 2024", "zzzzqq", "photo ext:jpg", "backup_notes", "a", "draft final", "x", "build", "holiday_data", "lib", "src", "temp ext:md", "archive pdf", "notes", "data", "project", "draft", "final", "report_photo"];
+        let mut times = Vec::new();
+        for q in queries.iter().cycle().take(20) {
+            let query = Query::parse(q);
+            let t = std::time::Instant::now();
+            let r = i.search_sorted(&query, SortSpec::default(), 200);
+            times.push((t.elapsed().as_secs_f64() * 1000.0, r.total));
+        }
+        let mut ms: Vec<f64> = times.iter().map(|t| t.0).collect();
+        ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("1M names: median {:.1} ms, p90 {:.1} ms, max {:.1} ms", ms[10], ms[18], ms[19]);
+        for (q, t) in queries.iter().zip(&times) {
+            println!("  {q:20} {:6.1} ms  total {}", t.0, t.1);
+        }
+        assert!(ms[10] < 50.0, "median {:.1} ms", ms[10]);
     }
 }

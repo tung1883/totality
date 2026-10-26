@@ -116,23 +116,28 @@ function onSearchInput() {
   else { S.filter = ''; S.q = v; clearTimeout(runSearch.h); runSearch.h = setTimeout(runSearch, 30); }
 }
 $('#search').oninput = onSearchInput;
+/* Results are virtual: every row is 32px tall plus 2px spacing, so only the rows around the viewport exist in the DOM
+   and 5000 results scroll as smoothly as 50. */
+const RES_LIMIT = 5000;
+let ROW = 34; // measured from two rendered rows below: at 125% zoom the 2px spacing rounds, so the pitch is not exactly 34
+const sortOf = () => S.sort || (S.sort = { key: 'rank', desc: false });
 async function runSearch() {
   const q = S.q;
-  if (!q.trim()) { S.results = null; S.rs.clear(); renderList(); return; }
+  if (!q.trim()) { S.results = null; S.total = 0; S.rs.clear(); renderList(); return; }
   try {
-    const sc = effScope();
-    const r = await call('search', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: q });
+    const sc = effScope(), so = sortOf();
+    const r = await call('search_page', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: q, sort: so.key, desc: so.desc, limit: RES_LIMIT });
     if (q !== S.q) return;
-    S.results = r; S.rs = new Set(r.length ? [0] : []);
+    S.results = r.hits; S.total = r.total; S.rs = new Set(r.hits.length ? [0] : []);
   } catch (e) { return fail(e); }
-  renderResults();
+  renderResults(true);
 }
 $('#search').onkeydown = e => {
   if (e.key === 'Escape') { e.target.value = ''; onSearchInput(); e.target.blur(); }
   else if (S.results && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
     const cur = S.rs.size ? Math.max(...S.rs) : -1, n = Math.min(S.results.length - 1, Math.max(0, cur + (e.key === 'ArrowDown' ? 1 : -1)));
-    S.rs = new Set([n]); renderResults(); $('#list .sel')?.scrollIntoView({ block: 'nearest' });
+    S.rs = new Set([n]); ensureResultVisible(n);
   } else if (e.key === 'Enter' && S.results && S.results.length) reveal(S.results[S.rs.size ? Math.min(...S.rs) : 0]);
 };
 document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'f')) { e.preventDefault(); $('#search').focus(); $('#search').select(); } });
@@ -152,11 +157,41 @@ function renderIndexChip() {
   el.textContent = st.state === 'building' ? `Indexing… ${n} files` : st.state === 'stale' ? `Updating the search index… ${n} files` : st.state === 'ready' ? `Search ready · ${n} files` : st.state === 'error' ? 'Search index failed: ' + st.message : '';
   el.classList.toggle('busy', st.state === 'building' || st.state === 'stale');
 }
-function renderResults() {
-  const hs = S.results, all = multiScope();
+function updateResultsStatus() {
+  const n = S.results ? S.results.length : 0, t = S.total || n;
+  $('#stItems').textContent = `${t.toLocaleString()} result${t === 1 ? '' : 's'}` + (n < t ? ` · showing the first ${n.toLocaleString()}` : '') + (S.rs.size > 1 ? ` · ${S.rs.size} selected` : '');
+}
+function ensureResultVisible(n) {
+  const L = $('#list');
+  if (n * ROW < L.scrollTop) L.scrollTop = n * ROW;
+  else if ((n + 1) * ROW + (L.querySelector('thead')?.offsetHeight || 34) > L.scrollTop + L.clientHeight) L.scrollTop = (n + 1) * ROW + (L.querySelector('thead')?.offsetHeight || 34) - L.clientHeight;
+  drawResults(); updateResultsStatus();
+}
+/* only the rows around the viewport are in the DOM; spacer rows stand in for the rest */
+function drawResults(top) {
+  const L = $('#list'), tb = $('#list tbody.rs'), hs = S.results;
+  if (!tb || !hs) return;
+  if (top == null) top = L.scrollTop;
+  const hh = L.querySelector('thead')?.offsetHeight || 34, vh = L.clientHeight || 600;
+  const first = Math.max(0, Math.floor((top - hh) / ROW) - 10), last = Math.min(hs.length, Math.ceil((top + vh - hh) / ROW) + 10);
+  const all = multiScope();
   const where = h => { const p = hitDir(h), root = all ? (loc(h.location)?.label || h.location) : ''; return [root, ...p].filter(Boolean).join(' › ') || (loc(h.location)?.label || ''); };
-  const rows = hs.map((h, i) => `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}">
-    <td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${esc(h.name)}</span></td><td class="w" title="${esc(where(h))}">${esc(where(h))}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir ? '' : fmt(h.size)}</td></tr>`).join('');
+  const sp = n => n > 0 ? `<tr class="sp" style="height:${n}px"><td colspan="4" style="padding:0;border:0"></td></tr>` : '';
+  let html = sp(first * ROW);
+  for (let i = first; i < last; i++) {
+    const h = hs[i], w = where(h);
+    html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${esc(h.name)}</span></td><td class="w" title="${esc(w)}">${esc(w)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir ? '' : fmt(h.size)}</td></tr>`;
+  }
+  tb.innerHTML = html + sp((hs.length - last) * ROW);
+  const rows = tb.querySelectorAll('tr.row');
+  if (rows.length > 1) {
+    const p = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
+    if (p > 20 && Math.abs(p - ROW) > 0.05) { ROW = p; return drawResults(top); }
+  }
+  watchThumbs();
+}
+function renderResults(reset) {
+  const hs = S.results, all = multiScope(), L = $('#list'), prev = reset ? 0 : L.scrollTop;
   const st = S.idx.get(S.view.loc);
   let empty = '';
   if (!hs.length) {
@@ -164,33 +199,43 @@ function renderResults() {
     const files = busy.reduce((a, x) => a + (x.count || 0), 0).toLocaleString();
     empty = `<div class="empty">${!all && !st ? 'This disk has no search index yet.' : !all && busy.length ? `Still indexing this disk (${files} files so far). Results appear as soon as it finishes.` : all && busy.length ? `Still indexing ${busy.length} drive${busy.length > 1 ? 's' : ''} (${files} files so far). Results appear as soon as they finish.` : 'No matches.'}</div>`;
   }
-  $('#list').innerHTML = `<table><thead><tr><th>Name</th><th>Folder</th><th>Date modified</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>` + empty;
-  watchThumbs();
-  $('#stItems').textContent = `${hs.length}${hs.length >= 200 ? '+' : ''} result${hs.length === 1 ? '' : 's'}` + (S.rs.size > 1 ? ` · ${S.rs.size} selected` : '');
-  $$('#list .row').forEach(r => {
-    const i = +r.dataset.i, h = hs[i];
-    r.onclick = e => {
-      if (e.ctrlKey || e.metaKey) { S.rs.has(i) ? S.rs.delete(i) : S.rs.add(i); } else S.rs = new Set([i]);
-      renderResults();
-    };
-    r.ondblclick = () => reveal(h);
-    r.oncontextmenu = e => {
-      e.preventDefault(); if (!S.rs.has(i)) { S.rs = new Set([i]); renderResults(); }
-      const m = $('#ctx');
-      m.innerHTML = '<div data-a="copy">Copy</div><div data-a="show">Show in folder</div>';
-      m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
-      m.onclick = ev => { const a = ev.target.dataset.a; m.style.display = 'none'; if (a === 'copy') doCopy(); else if (a === 'show') reveal(h); };
-    };
-    r.ondragstart = e => {
-      if (!S.rs.has(i)) S.rs = new Set([i]);
-      const sel = [...S.rs].map(k => hs[k]), d0 = sel[0], same = sel.filter(x => x.location === d0.location && pstr(hitDir(x)) === pstr(hitDir(d0)));
-      S.drag = { loc: d0.location, path: hitDir(d0), names: same.map(x => x.name) };
-      const g = $('#ghost'); g.textContent = same.length > 1 ? same.length + ' items' : d0.name;
-      e.dataTransfer.setDragImage(g, -8, -8); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copy';
-    };
-    r.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
+  const so = sortOf(), th = (k, label, style = '') => `<th data-s="${k}" title="Sort by ${label.toLowerCase()}" style="cursor:pointer;${style}">${label}${so.key === k ? (so.desc ? ' ▼' : ' ▲') : ''}</th>`;
+  L.innerHTML = `<table class="res"><thead><tr>${th('name', 'Name')}${th('path', 'Folder')}${th('date', 'Date modified')}${th('size', 'Size', 'text-align:right')}</tr></thead><tbody class="rs"></tbody></table>` + empty;
+  drawResults(prev); L.scrollTop = prev;
+  updateResultsStatus();
+  /* a header click cycles ascending, descending, back to relevance */
+  $$('#list th[data-s]').forEach(h => h.onclick = () => {
+    const k = h.dataset.s;
+    S.sort = so.key !== k ? { key: k, desc: false } : !so.desc ? { key: k, desc: true } : { key: 'rank', desc: false };
+    runSearch();
   });
+  const tb = $('#list tbody.rs'), rowOf = e => { const r = e.target.closest('tr.row'); return r ? { i: +r.dataset.i, h: hs[+r.dataset.i] } : null; };
+  tb.onclick = e => {
+    const r = rowOf(e); if (!r) return;
+    if (e.ctrlKey || e.metaKey) { S.rs.has(r.i) ? S.rs.delete(r.i) : S.rs.add(r.i); } else S.rs = new Set([r.i]);
+    drawResults(); updateResultsStatus();
+  };
+  tb.ondblclick = e => { const r = rowOf(e); if (r) reveal(r.h); };
+  tb.oncontextmenu = e => {
+    const r = rowOf(e); if (!r) return;
+    e.preventDefault(); if (!S.rs.has(r.i)) { S.rs = new Set([r.i]); drawResults(); updateResultsStatus(); }
+    const m = $('#ctx');
+    m.innerHTML = '<div data-a="copy">Copy</div><div data-a="show">Show in folder</div>';
+    m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
+    m.onclick = ev => { const a = ev.target.dataset.a; m.style.display = 'none'; if (a === 'copy') doCopy(); else if (a === 'show') reveal(r.h); };
+  };
+  tb.ondragstart = e => {
+    const r = rowOf(e); if (!r) return;
+    if (!S.rs.has(r.i)) { S.rs = new Set([r.i]); }
+    const sel = [...S.rs].map(k => hs[k]), d0 = sel[0], same = sel.filter(x => x.location === d0.location && pstr(hitDir(x)) === pstr(hitDir(d0)));
+    S.drag = { loc: d0.location, path: hitDir(d0), names: same.map(x => x.name) };
+    const g = $('#ghost'); g.textContent = same.length > 1 ? same.length + ' items' : d0.name;
+    e.dataTransfer.setDragImage(g, -8, -8); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copy';
+  };
+  tb.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
 }
+$('#list').addEventListener('scroll', () => { if (S.results && $('#list tbody.rs')) { cancelAnimationFrame(S.raf); S.raf = requestAnimationFrame(() => drawResults()); } });
+window.addEventListener('resize', () => { if (S.results && $('#list tbody.rs')) drawResults(); });
 
 /* ---------- sidebar tree (folders load lazily) ---------- */
 const kidKey = (id, path) => id + '|' + pstr(path);

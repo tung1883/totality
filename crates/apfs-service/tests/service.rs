@@ -333,3 +333,35 @@ fn pc_walk_index_searches_rescans_and_persists() {
     assert!(!svc.search(None, "report", 10).is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Sorted, counted search over a walked folder: the page keeps the total while `limit` cuts the list.
+#[cfg(windows)]
+#[test]
+fn search_page_sorts_and_counts() {
+    let dir = std::env::temp_dir().join(format!("apfs-page-{}", std::process::id()));
+    let root = dir.join("tree");
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    write(&root.join("a-small.txt"), b"1");
+    write(&root.join("c-big.txt"), &[0u8; 5000]);
+    write(&root.join("b/b-mid.txt"), &[0u8; 300]);
+    let svc = Service::new(dir.join("app"), Arc::new(|_, _| {}));
+    svc.register_dir_index("dir:p", root.clone());
+    svc.start_index("dir:p", false);
+    for _ in 0..100 {
+        if svc.search(Some("dir:p"), "txt", 10).len() == 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let names = |sort: &str, desc: bool, limit: usize| -> (usize, Vec<String>) {
+        let p = svc.search_page(Some("dir:p"), "txt", sort, desc, limit);
+        (p.total, p.hits.into_iter().map(|h| h.name).collect())
+    };
+    assert_eq!(names("name", false, 10), (3, vec!["a-small.txt".into(), "b-mid.txt".into(), "c-big.txt".into()]));
+    assert_eq!(names("size", true, 10).1, vec!["c-big.txt", "b-mid.txt", "a-small.txt"]);
+    // by full path: a-small.txt < b/b-mid.txt < c-big.txt (names shown)
+    assert_eq!(names("path", false, 10).1, vec!["a-small.txt", "b-mid.txt", "c-big.txt"]);
+    assert_eq!(names("path", true, 10).1, vec!["c-big.txt", "b-mid.txt", "a-small.txt"]);
+    assert_eq!(names("size", true, 2), (3, vec!["c-big.txt".into(), "b-mid.txt".into()]));
+    std::fs::remove_dir_all(&dir).ok();
+}

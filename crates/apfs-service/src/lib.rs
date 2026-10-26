@@ -7,7 +7,7 @@ use apfs_core::common::{self, clean_rel, join, Entry};
 use apfs_core::device::{BlockDevice, FileDevice};
 use apfs_core::session::{expand_local, CancelToken, NoProgress, Phase, Progress, ProgressInfo, Session};
 use apfs_core::Error;
-use apfs_index::{Child, Index, Query};
+use apfs_index::{Child, Index, Query, SortSpec};
 use apfs_sync::{Pair, Remote, RunOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -131,6 +131,13 @@ pub struct SearchHit {
     pub is_dir: bool,
     pub size: u64,
     pub mtime: i64,
+}
+
+/// A page of search results: how many items matched in all, and the first `limit` of them in the asked order.
+#[derive(Debug, Serialize, Clone)]
+pub struct SearchPage {
+    pub total: usize,
+    pub hits: Vec<SearchHit>,
 }
 
 struct Slot {
@@ -1361,24 +1368,42 @@ impl Service {
     /// Search the index of one location, of all PC drives (`@pc`), of all Mac disks (`@mac`) or of everything
     /// (`None`). Best matches first.
     pub fn search(&self, location: Option<&str>, query: &str, limit: usize) -> Vec<SearchHit> {
+        self.search_page(location, query, "rank", false, limit).hits
+    }
+
+    /// Like [`search`](Self::search), ordered by `sort` (`rank` | `name` | `path` | `size` | `date` | `ext`), with the
+    /// number of all matches. `limit` is capped at 10 000.
+    pub fn search_page(&self, location: Option<&str>, query: &str, sort: &str, desc: bool, limit: usize) -> SearchPage {
         let q = Query::parse(query);
-        let slots: Vec<(String, Arc<Slot>)> = self.inner.indexes.lock().unwrap().iter().filter(|(k, _)| match location {
-            None => true,
-            Some("@pc") => k.starts_with("pc:"),
-            Some("@mac") => !k.starts_with("pc:"),
-            Some(l) => l == k.as_str(),
-        }).map(|(k, v)| (k.clone(), v.clone())).collect();
-        let mut all: Vec<(u64, SearchHit)> = Vec::new();
+        let spec = SortSpec::parse(sort, desc);
+        let limit = limit.min(10_000);
+        let slots: Vec<(String, Arc<Slot>)> = self
+            .inner
+            .indexes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| match location {
+                None => true,
+                Some("@pc") => k.starts_with("pc:"),
+                Some("@mac") => !k.starts_with("pc:"),
+                Some(l) => l == k.as_str(),
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut total = 0;
+        let mut all: Vec<(apfs_index::Hit, String)> = Vec::new();
         for (loc, slot) in slots {
             if let Some(idx) = slot.idx.read().unwrap().as_ref() {
-                for h in idx.search(&q, limit) {
-                    all.push((h.rank, SearchHit { location: loc.clone(), path: h.path, name: h.name, is_dir: h.is_dir, size: h.size, mtime: h.mtime }));
-                }
+                let r = idx.search_sorted(&q, spec, limit);
+                total += r.total;
+                all.extend(r.hits.into_iter().map(|h| (h, loc.clone())));
             }
         }
-        all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path)));
+        all.sort_by(|a, b| spec.cmp_hits(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
         all.truncate(limit);
-        all.into_iter().map(|(_, h)| h).collect()
+        let hits = all.into_iter().map(|(h, location)| SearchHit { location, path: h.path, name: h.name, is_dir: h.is_dir, size: h.size, mtime: h.mtime }).collect();
+        SearchPage { total, hits }
     }
 
     // -- settings ------------------------------------------------------------------------------------

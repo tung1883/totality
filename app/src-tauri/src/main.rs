@@ -151,6 +151,12 @@ fn search(s: St, location: Option<String>, query: String) -> Vec<SearchHit> {
     s.svc.search(location.as_deref(), &query, 200)
 }
 
+/// Search with a sort order and the total match count (`limit` is capped at 10 000).
+#[tauri::command(async)]
+fn search_page(s: St, location: Option<String>, query: String, sort: Option<String>, desc: Option<bool>, limit: Option<usize>) -> apfs_service::SearchPage {
+    s.svc.search_page(location.as_deref(), &query, sort.as_deref().unwrap_or("rank"), desc.unwrap_or(false), limit.unwrap_or(200))
+}
+
 #[tauri::command]
 fn index_status(s: St) -> Vec<IndexStatus> {
     s.svc.index_status()
@@ -260,6 +266,7 @@ fn main() {
             sync_preview,
             sync_run,
             search,
+            search_page,
             read_bytes,
             open_item,
             reveal_item,
