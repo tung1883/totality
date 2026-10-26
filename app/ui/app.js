@@ -96,16 +96,19 @@ $('#back').onclick = () => { if (S.hi > 0) { S.hi--; go(S.hist[S.hi].loc, S.hist
 $('#fwd').onclick = () => { if (S.hi < S.hist.length - 1) { S.hi++; go(S.hist[S.hi].loc, S.hist[S.hi].path, false); } };
 $('#up').onclick = () => { if (S.view.path.length) go(S.view.loc, S.view.path.slice(0, -1)); };
 /* ---------- search: this folder (filter), this disk / all disks (instant, from the disk's index) ---------- */
-const SCOPES = { folder: 'This folder', disk: 'This disk', all: 'All disks' };
-const effScope = () => (S.sMode === 'disk' && !isApfs(S.view.loc)) ? 'folder' : S.sMode;
+const SCOPES = { folder: 'This folder', disk: 'This disk', pc: 'PC drives', all: 'Everywhere' };
+const PLACEHOLDERS = { folder: 'Search this folder', disk: 'Search this disk', pc: 'Search all PC drives', all: 'Search everywhere (PC and Mac disks)' };
+/* "This disk" needs an index for the disk being viewed; without one it falls back to filtering the folder */
+const effScope = () => (S.sMode === 'disk' && !S.idx.has(S.view.loc)) ? 'folder' : S.sMode;
+const multiScope = () => effScope() === 'pc' || effScope() === 'all';
 function syncScope() {
   const sc = effScope();
   $('#scope').textContent = SCOPES[sc];
-  $('#search').placeholder = sc === 'folder' ? 'Search this folder' : sc === 'disk' ? 'Search this disk' : 'Search all Mac disks';
+  $('#search').placeholder = PLACEHOLDERS[sc];
 }
 $('#scope').onclick = () => {
-  const order = ['folder', 'disk', 'all'], cur = effScope();
-  S.sMode = order[(order.indexOf(cur) + 1) % 3]; syncScope(); onSearchInput();
+  const order = ['folder', 'disk', 'pc', 'all'], cur = effScope();
+  S.sMode = order[(order.indexOf(cur) + 1) % order.length]; syncScope(); onSearchInput();
 };
 function onSearchInput() {
   const v = $('#search').value;
@@ -117,7 +120,8 @@ async function runSearch() {
   const q = S.q;
   if (!q.trim()) { S.results = null; S.rs.clear(); renderList(); return; }
   try {
-    const r = await call('search', { location: effScope() === 'disk' ? S.view.loc : null, query: q });
+    const sc = effScope();
+    const r = await call('search', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: q });
     if (q !== S.q) return;
     S.results = r; S.rs = new Set(r.length ? [0] : []);
   } catch (e) { return fail(e); }
@@ -149,13 +153,17 @@ function renderIndexChip() {
   el.classList.toggle('busy', st.state === 'building' || st.state === 'stale');
 }
 function renderResults() {
-  const hs = S.results, all = effScope() === 'all';
+  const hs = S.results, all = multiScope();
   const where = h => { const p = hitDir(h), root = all ? (loc(h.location)?.label || h.location) : ''; return [root, ...p].filter(Boolean).join(' › ') || (loc(h.location)?.label || ''); };
   const rows = hs.map((h, i) => `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}">
     <td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${esc(h.name)}</span></td><td class="w" title="${esc(where(h))}">${esc(where(h))}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir ? '' : fmt(h.size)}</td></tr>`).join('');
   const st = S.idx.get(S.view.loc);
   let empty = '';
-  if (!hs.length) empty = `<div class="empty">${!st && all === false ? 'This disk has no search index yet.' : st && st.state === 'building' ? `Still indexing this disk (${(st.count || 0).toLocaleString()} files so far). Results appear as soon as it finishes.` : 'No matches.'}</div>`;
+  if (!hs.length) {
+    const busy = [...S.idx.values()].filter(x => (x.state === 'building' || x.state === 'stale') && (all ? effScope() === 'all' || x.location.startsWith('pc:') : x === st));
+    const files = busy.reduce((a, x) => a + (x.count || 0), 0).toLocaleString();
+    empty = `<div class="empty">${!all && !st ? 'This disk has no search index yet.' : !all && busy.length ? `Still indexing this disk (${files} files so far). Results appear as soon as it finishes.` : all && busy.length ? `Still indexing ${busy.length} drive${busy.length > 1 ? 's' : ''} (${files} files so far). Results appear as soon as they finish.` : 'No matches.'}</div>`;
+  }
   $('#list').innerHTML = `<table><thead><tr><th>Name</th><th>Folder</th><th>Date modified</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>` + empty;
   watchThumbs();
   $('#stItems').textContent = `${hs.length}${hs.length >= 200 ? '+' : ''} result${hs.length === 1 ? '' : 's'}` + (S.rs.size > 1 ? ` · ${S.rs.size} selected` : '');
@@ -871,8 +879,29 @@ function syncQuickSwitches() { const q = quickOpts(); $('#swQuick').classList.to
   call('set_settings', { settings: S.settings }).catch(() => { });
   syncQuickSwitches(); renderTree();
 });
+/* Search index options: `settings.index = { pc_drives: ['C:'], exclude: [...], include_hidden: true }` (pc_drives unset = every fixed drive) */
+const ixOpts = () => ({ include_hidden: true, exclude: [], ...(S.settings.index || {}) });
+const pcDriveLocs = () => S.locs.filter(l => l.kind === 'pc');
+const ixOn = l => { const d = ixOpts().pc_drives; return d ? d.includes(l.id.slice(3)) : !l.removable; };
+const ixText = st => !st ? 'not indexed' : st.state === 'building' ? `indexing… ${(st.count || 0).toLocaleString()} files` : st.state === 'stale' ? `updating… ${(st.count || 0).toLocaleString()} files` : st.state === 'ready' ? `${(st.count || 0).toLocaleString()} files` : st.state === 'error' ? 'failed: ' + st.message : '';
+function renderIxDrives() {
+  const box = $('#ixDrives'); if (!box) return;
+  box.innerHTML = pcDriveLocs().map(l => `<div class="arow"><label>${esc(l.label)}<br><span class="val" style="width:auto;font-size:11.5px" data-st="${esc(l.id)}">${esc(ixText(S.idx.get(l.id)))}</span></label><button class="btn sm" data-rs="${esc(l.id)}" title="Scan this drive again">Rescan</button><div class="sw2 ${ixOn(l) ? 'on' : ''}" data-d="${esc(l.id.slice(3))}"></div></div>`).join('');
+  $$('#ixDrives .sw2').forEach(sw => sw.onclick = () => {
+    const cur = new Set(pcDriveLocs().filter(ixOn).map(l => l.id.slice(3))); cur.has(sw.dataset.d) ? cur.delete(sw.dataset.d) : cur.add(sw.dataset.d);
+    saveIndexSettings({ pc_drives: [...cur] }); sw.classList.toggle('on');
+  });
+  $$('#ixDrives [data-rs]').forEach(b => b.onclick = () => call('rebuild_index', { location: b.dataset.rs }).catch(fail));
+}
+function syncIxControls() { renderIxDrives(); $('#swHidden').classList.toggle('on', ixOpts().include_hidden); $('#ixExclude').value = ixOpts().exclude.join('\n'); }
+async function saveIndexSettings(patch, rescan = false) {
+  S.settings = { ...S.settings, index: { ...ixOpts(), ...patch } };
+  try { await call('set_settings', { settings: S.settings }); await call('sync_pc_indexes'); if (rescan) for (const l of pcDriveLocs().filter(ixOn)) call('rebuild_index', { location: l.id }).catch(() => { }); } catch (e) { fail(e); }
+}
+$('#swHidden').onclick = () => $('#swHidden').classList.toggle('on');
+$('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
 $('#apReset').onclick = () => { ap = Object.assign({}, DEF); S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); applyAppearance(); }; $('#apDone').onclick = () => $('#appear').classList.remove('show');
-$('#btnAppear').onclick = e => { e.stopPropagation(); $('#appear').classList.toggle('show'); };
+$('#btnAppear').onclick = e => { e.stopPropagation(); syncIxControls(); $('#appear').classList.toggle('show'); };
 document.addEventListener('mousedown', e => { const a = $('#appear'); if (a.classList.contains('show') && !a.contains(e.target) && !e.target.closest('#btnAppear')) a.classList.remove('show'); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#appear').classList.remove('show'); $$('.overlay').forEach(o => o.classList.remove('show')); } });
 if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (ap.system) applyAppearance(false); });
@@ -908,12 +937,13 @@ async function autoOpenDisks(show) {
   await T.event.listen('index:update', e => {
     const st = e.payload;
     if (st.state === 'off') S.idx.delete(st.location); else S.idx.set(st.location, st);
-    renderIndexChip();
+    renderIndexChip(); syncScope();
+    const ixs = document.querySelector(`#ixDrives [data-st="${CSS.escape(st.location)}"]`); if (ixs) ixs.textContent = ixText(S.idx.get(st.location));
     if (S.q && st.state === 'ready') runSearch(); else if (S.results && !S.results.length) renderResults();
   });
   try { (await call('index_status')).forEach(s => S.idx.set(s.location, s)); } catch (e) { }
   let t = null;
-  await T.event.listen('locations:changed', () => { clearTimeout(t); t = setTimeout(async () => { try { S.locs = await call('list_locations'); await loadDir(); renderAll(); await autoOpenDisks(false); } catch (e) { } }, 200); });
+  await T.event.listen('locations:changed', () => { clearTimeout(t); t = setTimeout(async () => { try { call('sync_pc_indexes').catch(() => { }); S.locs = await call('list_locations'); await loadDir(); renderAll(); await autoOpenDisks(false); } catch (e) { } }, 200); });
   await refreshLocations();
   renderAll(); summarize();
   await autoOpenDisks(true);

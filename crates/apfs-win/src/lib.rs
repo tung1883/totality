@@ -8,6 +8,7 @@
 pub mod locks;
 pub mod places;
 pub mod shell;
+pub mod walk;
 
 use apfs_core::device::BlockDevice;
 use apfs_core::{Error, Result};
@@ -471,6 +472,15 @@ pub fn list_pc_drives() -> Vec<PcDrive> {
         out.push(PcDrive { letter, label, free: avail, total, removable: kind == DRIVE_REMOVABLE });
     }
     out
+}
+
+/// Serial number of the volume mounted at `root` (`C:\`): the stable identity of a PC drive for its saved index.
+pub fn volume_serial(root: &str) -> Option<u32> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let r = wide(root);
+    let mut serial = 0u32;
+    let ok = unsafe { GetVolumeInformationW(r.as_ptr(), std::ptr::null_mut(), 0, &mut serial, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    (ok != 0).then_some(serial)
 }
 
 // SAFETY: the raw HANDLE inside `Handle` is only used through Win32 calls that are thread-agnostic.

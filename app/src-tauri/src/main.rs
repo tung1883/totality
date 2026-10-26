@@ -161,6 +161,18 @@ fn rebuild_index(s: St, location: String) {
     s.svc.start_index(&location, true)
 }
 
+/// Start or stop PC drive indexes to match the settings (and the drives that are plugged in).
+#[tauri::command(async)]
+fn sync_pc_indexes(s: St) {
+    s.svc.sync_pc_indexes()
+}
+
+/// PC drive letters that are to be indexed.
+#[tauri::command]
+fn index_drives(s: St) -> Vec<String> {
+    s.svc.index_drives()
+}
+
 #[tauri::command]
 fn get_settings(s: St) -> Value {
     s.svc.get_settings()
@@ -207,6 +219,9 @@ fn main() {
             let svc = Service::new(dir, Arc::new(move |ev, payload| {
                 let _ = h2.emit(ev, payload);
             }));
+            // index the PC drives in the background (saved copies load at once)
+            let boot = svc.clone();
+            std::thread::spawn(move || boot.sync_pc_indexes());
             app.manage(App { svc });
             #[cfg(windows)]
             {
@@ -260,6 +275,8 @@ fn main() {
             file_icon,
             index_status,
             rebuild_index,
+            sync_pc_indexes,
+            index_drives,
             get_settings,
             set_settings,
             app_info,

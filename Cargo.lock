@@ -111,6 +111,7 @@ name = "apfs-win"
 version = "0.1.0"
 dependencies = [
  "apfs-core",
+ "apfs-index",
  "windows-sys 0.59.0",
 ]
 

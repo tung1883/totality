@@ -57,6 +57,14 @@ apfs-cli search --image X.img report ext:pdf         (indexes the volume, prints
 
 Writing to a physical disk (`--disk`) additionally requires `--i-have-a-backup`.
 
+## Search PC drives
+
+Block indexes the file names of your fixed PC drives at start (no admin needed) and of every connected Mac disk. The
+search box scope button cycles `This folder`, `This disk`, `PC drives`, `Everywhere`. The saved index of a drive is
+searchable immediately while it rescans in the background. The Appearance panel (palette button) lists the drives to
+index, a Rescan button each, folders to skip and a hidden/system-files switch. Changes made after a scan appear after the
+next rescan (live updates are planned).
+
 ## Safety model
 
 * Metadata is edited in place inside one transaction. File data goes to free blocks first; they stay unreferenced

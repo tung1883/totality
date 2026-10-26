@@ -214,6 +214,78 @@ fn is_apfs(id: &str) -> bool {
     !id.starts_with("pc:")
 }
 
+// -- index sources -------------------------------------------------------------------------------------
+/// Where an index gets its items from. The lifecycle (saved copy, status events, search) is shared; a source
+/// only knows how to identify its volume and how to scan it.
+trait IndexSource: Send {
+    /// (stable key naming the saved file, freshness stamp). A saved index with a different stamp is served
+    /// while the source is rescanned.
+    fn identity(&mut self) -> (String, u64);
+    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error>;
+}
+
+/// A connected Mac (APFS) volume.
+struct ApfsSource {
+    vol: SharedVol,
+}
+
+impl IndexSource for ApfsSource {
+    fn identity(&mut self) -> (String, u64) {
+        self.vol.lock().unwrap().identity()
+    }
+
+    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error> {
+        let vol = &self.vol;
+        Index::walk(
+            uuid,
+            xid,
+            apfs_core::ROOT_INO,
+            |ino| {
+                cancel.check()?;
+                let kids = vol.lock().unwrap().children(ino)?;
+                Ok::<_, Error>(kids.into_iter().map(|(i, e)| Child { ino: i, is_dir: e.is_dir(), size: e.size, mtime: e.mtime, name: e.name }).collect())
+            },
+            |n| progress(n),
+        )
+    }
+}
+
+/// A PC drive (or folder) read by walking it: works without admin rights on any file system.
+#[cfg(windows)]
+struct WalkSource {
+    root: PathBuf,
+    key: String,
+    opts: apfs_win::walk::WalkOptions,
+}
+
+#[cfg(windows)]
+impl IndexSource for WalkSource {
+    fn identity(&mut self) -> (String, u64) {
+        // a walked drive has no change counter: a fresh stamp every time means "rescan, serve the saved copy meanwhile"
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_secs().max(1));
+        (self.key.clone(), stamp)
+    }
+
+    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error> {
+        // the walk reports from its worker threads; hand the counts to the (single-threaded) callback
+        let latest = std::sync::atomic::AtomicUsize::new(0);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let res = std::thread::scope(|s| {
+            let w = s.spawn(|| {
+                let r = apfs_win::walk::walk(&self.root, uuid, xid, &self.opts, &|| cancel.is_cancelled(), &|n| latest.store(n, Ordering::Relaxed));
+                done.store(true, Ordering::Relaxed);
+                r
+            });
+            while !done.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                progress(latest.load(Ordering::Relaxed));
+            }
+            w.join().expect("walk thread")
+        });
+        res.map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { Error::Cancelled } else { Error::Io(e) })
+    }
+}
+
 // -- service ------------------------------------------------------------------------------------------
 struct Inner {
     dir: PathBuf,
@@ -221,6 +293,8 @@ struct Inner {
     images: Mutex<Vec<String>>,
     jobs: Mutex<HashMap<u64, CancelToken>>,
     indexes: Mutex<HashMap<String, Arc<Slot>>>,
+    /// folders registered as extra index locations (`dir:<name>`), used by tests
+    dir_roots: Mutex<HashMap<String, PathBuf>>,
     next_job: AtomicU64,
     emit: EmitFn,
 }
@@ -244,6 +318,7 @@ impl Service {
                 images: Mutex::new(images.into_iter().filter(|p| Path::new(p).exists()).collect()),
                 jobs: Mutex::new(HashMap::new()),
                 indexes: Mutex::new(HashMap::new()),
+                dir_roots: Mutex::new(HashMap::new()),
                 next_job: AtomicU64::new(1),
                 emit,
             }),
@@ -1066,10 +1141,11 @@ impl Service {
 
     /// Load the saved index of this volume (or walk it) on a worker thread. `force` ignores the saved copy.
     pub fn start_index(&self, loc: &str, force: bool) {
-        if !is_apfs(loc) || !self.index_enabled() {
+        if !self.index_enabled() {
             return;
         }
-        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(IndexStatus::default()), cancel: CancelToken::new() });
+        let first = IndexStatus { location: loc.into(), state: "building".into(), ..Default::default() };
+        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new() });
         if let Some(old) = self.inner.indexes.lock().unwrap().insert(loc.to_string(), slot.clone()) {
             old.cancel.cancel();
         }
@@ -1078,8 +1154,8 @@ impl Service {
     }
 
     fn run_index(&self, loc: &str, slot: &Arc<Slot>, force: bool) {
-        let Ok(vol) = self.vol(loc) else { return };
-        let (uuid, xid) = vol.lock().unwrap().identity();
+        let Some(mut src) = self.index_source(loc) else { return };
+        let (uuid, xid) = src.identity();
         let file = self.index_file(&uuid);
         let mut stale = false;
         if !force {
@@ -1101,25 +1177,19 @@ impl Service {
             self.set_index_status(slot, "building", 0, "", loc);
         }
         let mut last = Instant::now();
-        let built = Index::walk(
-            &uuid,
-            xid,
-            apfs_core::ROOT_INO,
-            |ino| {
-                slot.cancel.check()?;
-                let kids = vol.lock().unwrap().children(ino)?;
-                Ok::<_, Error>(kids.into_iter().map(|(i, e)| Child { ino: i, is_dir: e.is_dir(), size: e.size, mtime: e.mtime, name: e.name }).collect())
-            },
-            |n| {
-                if last.elapsed().as_millis() > 250 {
-                    last = Instant::now();
-                    let st = IndexStatus { location: loc.into(), state: if stale { "stale" } else { "building" }.into(), count: n, message: String::new() };
-                    self.emit("index:update", json!(st));
-                }
-            },
-        );
+        let built = src.full_scan(&uuid, xid, &slot.cancel, &mut |n| {
+            if last.elapsed().as_millis() > 250 {
+                last = Instant::now();
+                let st = IndexStatus { location: loc.into(), state: if stale { "stale" } else { "building" }.into(), count: n, message: String::new() };
+                self.emit("index:update", json!(st));
+            }
+        });
         match built {
             Ok(i) => {
+                // a scan that was replaced or switched off meanwhile must not touch the slot or the file
+                if slot.cancel.is_cancelled() {
+                    return;
+                }
                 let n = i.count();
                 let _ = i.save(&file);
                 *slot.idx.write().unwrap() = Some(i);
@@ -1129,6 +1199,80 @@ impl Service {
             Err(e) => {
                 let n = slot.idx.read().unwrap().as_ref().map_or(0, Index::count);
                 self.set_index_status(slot, "error", n, &e.to_string(), loc);
+            }
+        }
+    }
+
+    /// Where the index of `loc` comes from: a registered folder, a PC drive walk, or a connected Mac volume.
+    fn index_source(&self, loc: &str) -> Option<Box<dyn IndexSource>> {
+        #[cfg(windows)]
+        {
+            if let Some(root) = self.inner.dir_roots.lock().unwrap().get(loc).cloned() {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                root.hash(&mut h);
+                return Some(Box::new(WalkSource { root, key: format!("dir-{:016x}", h.finish()), opts: self.walk_options() }));
+            }
+            if let Some(d) = loc.strip_prefix("pc:") {
+                let root = format!("{d}\\");
+                let serial = apfs_win::volume_serial(&root)?;
+                return Some(Box::new(WalkSource { root: PathBuf::from(root), key: format!("pc-{serial:08x}"), opts: self.walk_options() }));
+            }
+        }
+        self.vol(loc).ok().map(|vol| Box::new(ApfsSource { vol }) as Box<dyn IndexSource>)
+    }
+
+    /// Register a folder as an index location `loc` (an id such as `dir:test`). For tests.
+    #[doc(hidden)]
+    pub fn register_dir_index(&self, loc: &str, root: PathBuf) {
+        self.inner.dir_roots.lock().unwrap().insert(loc.to_string(), root);
+    }
+
+    /// `index` settings: `{pc_drives: ["C:"], exclude: ["node_modules"], include_hidden: true}`.
+    #[cfg(windows)]
+    fn walk_options(&self) -> apfs_win::walk::WalkOptions {
+        let st = self.get_settings();
+        let ix = st.get("index");
+        apfs_win::walk::WalkOptions {
+            exclude: ix.and_then(|i| i.get("exclude")).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
+            include_hidden: ix.and_then(|i| i.get("include_hidden")).and_then(Value::as_bool).unwrap_or(true),
+            ..Default::default()
+        }
+    }
+
+    /// PC drives that are to be indexed: the `index.pc_drives` setting, else every fixed drive.
+    pub fn index_drives(&self) -> Vec<String> {
+        #[cfg(windows)]
+        {
+            let all = apfs_win::list_pc_drives();
+            let chosen: Option<Vec<String>> = self.get_settings().get("index").and_then(|i| i.get("pc_drives")).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_uppercase())).collect());
+            match chosen {
+                Some(c) => all.into_iter().map(|d| d.letter).filter(|l| c.contains(l)).collect(),
+                None => all.into_iter().filter(|d| !d.removable).map(|d| d.letter).collect(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Make the running PC indexes match the settings: start the wanted drives that have none yet, drop the
+    /// ones that are switched off or unplugged. Safe to call often (startup, plug/unplug, settings change).
+    pub fn sync_pc_indexes(&self) {
+        let want: Vec<String> = if self.index_enabled() { self.index_drives().into_iter().map(|l| format!("pc:{l}")).collect() } else { Vec::new() };
+        let running: Vec<String> = self.inner.indexes.lock().unwrap().keys().filter(|k| k.starts_with("pc:")).cloned().collect();
+        for loc in &running {
+            if !want.contains(loc) {
+                if let Some(slot) = self.inner.indexes.lock().unwrap().remove(loc) {
+                    slot.cancel.cancel();
+                }
+                self.emit("index:update", json!(IndexStatus { location: loc.clone(), state: "off".into(), ..Default::default() }));
+            }
+        }
+        for loc in want {
+            if !running.contains(&loc) {
+                self.start_index(&loc, false);
             }
         }
     }
@@ -1214,10 +1358,16 @@ impl Service {
         v
     }
 
-    /// Search the index of one connected disk (`location`) or of all of them. Best matches first.
+    /// Search the index of one location, of all PC drives (`@pc`), of all Mac disks (`@mac`) or of everything
+    /// (`None`). Best matches first.
     pub fn search(&self, location: Option<&str>, query: &str, limit: usize) -> Vec<SearchHit> {
         let q = Query::parse(query);
-        let slots: Vec<(String, Arc<Slot>)> = self.inner.indexes.lock().unwrap().iter().filter(|(k, _)| location.map_or(true, |l| l == k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let slots: Vec<(String, Arc<Slot>)> = self.inner.indexes.lock().unwrap().iter().filter(|(k, _)| match location {
+            None => true,
+            Some("@pc") => k.starts_with("pc:"),
+            Some("@mac") => !k.starts_with("pc:"),
+            Some(l) => l == k.as_str(),
+        }).map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut all: Vec<(u64, SearchHit)> = Vec::new();
         for (loc, slot) in slots {
             if let Some(idx) = slot.idx.read().unwrap().as_ref() {

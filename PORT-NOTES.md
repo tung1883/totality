@@ -20,6 +20,7 @@ Running log of decisions, surprises and open items for the Rust port (see `../ap
 | M11 | **not done** | Only WinFsp detection. "Mount as drive" stays disabled and says so |
 | M12 | partly | Portable zip (exe + `WebView2Loader.dll`). No installer, no signing |
 | Search index | done | `apfs-index` crate + service + UI. Index built by one catalog walk on connect, saved in `%APPDATA%/apfs-reader/index\<volume-uuid>.bin`, reused when the container xid matches, patched after Block's own writes. Unit tests, service test (patch after push/mkdir/delete, rebuild agrees, reconnect reuses file), UI test in WebView2, `apfs-cli search` |
+| E1 (PC drive index) | done | `apfs-win/src/walk.rs` (parallel `read_dir` walk, skips reparse points / cloud placeholders / `$Recycle.Bin`, cancellable) behind a shared `IndexSource` trait in `apfs-service` (`ApfsSource`, `WalkSource`). Saved per volume serial (`index\pc-<serial>.bin`), served at once on start while a rescan runs. Search scopes `This folder / This disk / PC drives / Everywhere`; Appearance panel has per-drive switches, Rescan, exclusions, hidden-files toggle. Evidence: 4 walk unit tests (junction not entered, exclusions, hidden, parent < child, cancel < 1 s), service test on a temp folder (search, rescan sees create/delete, second instance reuses file), 100k-file walk 1.08 M items/s (warm), UI test in WebView2 on this PC: C: 2,362,480 items first scan 45.6 s (cold), rescan 33.8 s, D: 162,697 in ~5 s, saved copy searchable immediately, Block.exe 217 MB working set with both indexes loaded, search `report` over 2.4 M items 100 ms |
 | M13 | owner | See `../apfs-reader/PLAN-rust-port.md` section 9 |
 
 ## Decisions
@@ -53,6 +54,18 @@ Running log of decisions, surprises and open items for the Rust port (see `../ap
 * Matching is case- and Unicode-normalisation-insensitive (NFD + case fold, same fold as APFS names), not accent-insensitive.
 * A Mac writing to the disk while Block is connected is not noticed until the next connect (xid check then triggers a rescan).
 * Never run against the real disk during development; tests use image copies.
+
+## PC drive index notes (E1)
+
+* Settings: `settings.json` key `index = {pc_drives: ["C:"], exclude: ["node_modules", "D:\\Backups"], include_hidden: true}`.
+  `pc_drives` unset = every fixed drive (USB drives are off until switched on). A name excludes that folder anywhere, a path
+  excludes it with everything below it.
+* A walked drive has no change counter, so every start rescans (stamp = current time) and serves the saved copy meanwhile.
+  Changes between scans are not seen until E3 (live updates).
+* Search over 2.4 M items takes ~100 ms (linear scan); the memmem rewrite is E4.1.
+* Not verified: the Mac-disk index path after the trait refactor was only compiled, because `D:\VM\*.img` is absent on this
+  machine so its service tests skip; NTFS-only fast path (E2) does not exist yet; removable-drive plug/unplug handling of
+  index slots was not tried with a real device; folder sizes are 0 for walked folders (E4.7).
 
 ## Python behaviour kept on purpose (no bug found)
 

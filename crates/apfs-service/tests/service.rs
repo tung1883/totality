@@ -282,3 +282,54 @@ fn search_index_follows_writes_and_persists() {
     env.svc.disconnect(&id).unwrap();
     assert!(env.svc.search(None, "fresh", 10).is_empty());
 }
+
+/// PC drives are indexed by walking them: a registered temp folder stands in for a drive.
+#[cfg(windows)]
+#[test]
+fn pc_walk_index_searches_rescans_and_persists() {
+    let dir = std::env::temp_dir().join(format!("apfs-walk-{}", std::process::id()));
+    let root = dir.join("tree");
+    std::fs::create_dir_all(root.join("docs/deep")).unwrap();
+    write(&root.join("docs/report-final.txt"), b"hello");
+    write(&root.join("docs/deep/Zürich notes.md"), b"x");
+    write(&root.join("readme.md"), b"x");
+    let mk = || Service::new(dir.join("app"), Arc::new(|_, _| {}));
+    let hits = |svc: &Service, q: &str| -> Vec<String> { svc.search(Some("dir:t"), q, 50).into_iter().map(|h| h.path).collect() };
+    let wait = |svc: &Service, q: &str, want: &[&str]| {
+        for _ in 0..100 {
+            let mut got = hits(svc, q);
+            got.sort();
+            if got == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("search {q:?}: wanted {want:?}, got {:?}", hits(svc, q));
+    };
+
+    let svc = mk();
+    svc.register_dir_index("dir:t", root.clone());
+    svc.start_index("dir:t", false);
+    wait(&svc, "report", &["docs/report-final.txt"]);
+    wait(&svc, "z\u{fc}rich", &["docs/deep/Zürich notes.md"]);
+    wait(&svc, "ext:md", &["docs/deep/Zürich notes.md", "readme.md"]);
+
+    // changes show up after a rescan (live updates arrive in E3)
+    write(&root.join("docs/new-report.txt"), b"x");
+    std::fs::remove_file(root.join("readme.md")).unwrap();
+    svc.start_index("dir:t", true);
+    wait(&svc, "report", &["docs/new-report.txt", "docs/report-final.txt"]);
+    wait(&svc, "readme", &[]);
+
+    // a second service instance serves the saved copy at once, then refreshes it
+    let svc2 = mk();
+    svc2.register_dir_index("dir:t", root.clone());
+    svc2.start_index("dir:t", false);
+    wait(&svc2, "new-report", &["docs/new-report.txt"]);
+    assert!(svc2.index_status().iter().any(|s| s.location == "dir:t"));
+
+    // scope filters: `@pc` means `pc:` drives only; a `dir:` test location is outside it but inside "everything"
+    assert!(svc.search(Some("@pc"), "report", 10).is_empty());
+    assert!(!svc.search(None, "report", 10).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
