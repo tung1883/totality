@@ -257,7 +257,22 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     Ok(())
 }
 
+/// A second launch first tries to hand its request to a running Block through the query pipe. The single-instance
+/// plugin's window message does not get from a normal process to an elevated one (Windows blocks it), the pipe does.
+/// True when a running Block took the request and this process should just exit.
+#[cfg(windows)]
+pub fn hand_over(launch: &Launch) -> bool {
+    use serde_json::json;
+    let req = match (&launch.search, launch.background) {
+        (Some(q), _) => json!({"v": 1, "op": "show", "query": q}),
+        (None, true) => json!({"v": 1, "op": "status"}), // autostart while Block already runs: nothing to show
+        (None, false) => json!({"v": 1, "op": "showmain"}),
+    };
+    apfs_win::pipe::request(apfs_service::api::PIPE_NAME, &req.to_string()).is_ok_and(|line| line.contains("\"ok\":true"))
+}
+
 /// A second launch (`Block.exe`, `Block.exe --search x`) reaches the running instance through this.
+/// (Reached when the pipe was not up yet; the single-instance plugin still guards the start.)
 pub fn second_launch(app: &AppHandle, launch: &Launch) {
     match &launch.search {
         Some(q) => show_quick(app, Some(q.clone())),
@@ -287,8 +302,17 @@ pub fn reveal_in_main(app: &AppHandle, hit: Value) {
 #[cfg(windows)]
 pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<apfs_win::pipe::PipeServer> {
     use apfs_service::api::{Api, Hooks, PIPE_NAME};
-    let (a1, a2) = (app.clone(), app.clone());
-    let api = std::sync::Arc::new(Api::new(svc, Hooks { show_quick: Box::new(move |q| show_quick(&a1, q)), show_item: Box::new(move |hit| reveal_in_main(&a2, hit)) }));
+    let (a1, a2, a3, a4) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let api = std::sync::Arc::new(Api::new(svc, Hooks {
+        show_quick: Box::new(move |q| show_quick(&a1, q)),
+        show_item: Box::new(move |hit| reveal_in_main(&a2, hit)),
+        show_main: Box::new(move || show_main(&a4)),
+        windows: Box::new(move || {
+            let vis = |label: &str| a3.get_webview_window(label).and_then(|w| w.is_visible().ok()).unwrap_or(false);
+            let focused = a3.get_webview_window(QUICK).and_then(|w| w.is_focused().ok()).unwrap_or(false);
+            json!({"main_visible": vis("main"), "quick_visible": vis(QUICK), "quick_focused": focused})
+        }),
+    }));
     apfs_win::pipe::serve(PIPE_NAME, std::sync::Arc::new(move |req| api.handle(req))).ok()
 }
 

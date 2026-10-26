@@ -452,3 +452,51 @@ fn live_updates_follow_file_changes() {
     drop(svc);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The diagnostics say what an index holds, how long its scan took, and whether live updates follow it.
+#[cfg(windows)]
+#[test]
+fn diagnostics_describe_the_indexes() {
+    let dir = std::env::temp_dir().join(format!("apfs-diag-{}", std::process::id()));
+    let root = dir.join("tree");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    write(&root.join("a/one.txt"), b"1");
+    write(&root.join("two.txt"), b"2");
+    let svc = Service::new(dir.join("app"), Arc::new(|_, _| {}));
+    svc.register_dir_index("dir:d", root.clone());
+    svc.start_index("dir:d", false);
+    let mut d = serde_json::Value::Null;
+    for _ in 0..100 {
+        d = svc.diagnostics();
+        let ix = &d["indexes"][0];
+        if ix["state"] == "ready" && ix["live_updates"] == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let ix = &d["indexes"][0];
+    assert_eq!(ix["location"], "dir:d");
+    assert_eq!(ix["items"], 3); // folder a, one.txt, two.txt
+    assert!(ix["memory_bytes"].as_u64().unwrap() > 100, "{ix}");
+    assert!(ix["scanned_at"].as_u64().unwrap() > 1_700_000_000, "{ix}");
+    assert!(ix["file_bytes"].as_u64().unwrap() > 0, "{ix}");
+    assert_eq!(ix["live_updates"], true);
+    assert_eq!(ix["last_error"], "");
+    assert!(d["working_set_bytes"].as_u64().unwrap() > 1_000_000);
+    assert!(d["data_dir"].as_str().unwrap().contains("apfs-diag"));
+    assert!(!d["version"].as_str().unwrap().is_empty());
+    // a rescan of a folder that vanished reports its error
+    std::fs::remove_dir_all(&root).unwrap();
+    svc.rescan("dir:d");
+    for _ in 0..100 {
+        if svc.diagnostics()["indexes"][0]["last_error"] != "" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let ix = svc.diagnostics()["indexes"][0].clone();
+    assert_ne!(ix["last_error"], "", "{ix}");
+    assert_eq!(ix["state"], "error");
+    drop(svc);
+    std::fs::remove_dir_all(&dir).ok();
+}

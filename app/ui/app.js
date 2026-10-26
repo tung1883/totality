@@ -19,6 +19,7 @@ const P = {
   sync: '<path d="M20 7H8a4 4 0 0 0-4 4M20 7l-3-3m3 3l-3 3M4 17h12a4 4 0 0 0 4-4M4 17l3-3m-3 3l3 3"/>',
   mount: '<rect x="3" y="5" width="18" height="12" rx="3"/><path d="M8 21h8M12 17v4"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.8 0-.6-.3-1-.6-1.4-.3-.4-.4-.8-.4-1.3 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.5 17 3 12 3z"/><circle cx="7.5" cy="11.5" r="1" fill="currentColor"/><circle cx="10" cy="7.5" r="1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1" fill="currentColor"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', up: '<path d="M5 15l7-7 7 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>'
 };
 const ic = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24">${P[n]}</svg>`;
@@ -120,7 +121,7 @@ function onSearchInput() {
 $('#search').oninput = onSearchInput;
 /* Results are virtual: every row is 32px tall plus 2px spacing, so only the rows around the viewport exist in the DOM
    and 5000 results scroll as smoothly as 50. */
-const RES_LIMIT = 5000;
+let RES_LIMIT = 5000; // Settings > General
 let ROW = 34; // measured from two rendered rows below: at 125% zoom the 2px spacing rounds, so the pitch is not exactly 34
 const sortOf = () => S.sort || (S.sort = { key: 'rank', desc: false });
 async function runSearch() {
@@ -948,10 +949,8 @@ async function saveIndexSettings(patch, rescan = false) {
 }
 $('#swHidden').onclick = () => $('#swHidden').classList.toggle('on');
 $('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
-$('#apReset').onclick = () => { ap = Object.assign({}, DEF); S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); applyAppearance(); }; $('#apDone').onclick = () => $('#appear').classList.remove('show');
-$('#btnAppear').onclick = e => { e.stopPropagation(); syncIxControls(); $('#appear').classList.toggle('show'); };
-document.addEventListener('mousedown', e => { const a = $('#appear'); if (a.classList.contains('show') && !a.contains(e.target) && !e.target.closest('#btnAppear')) a.classList.remove('show'); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#appear').classList.remove('show'); $$('.overlay').forEach(o => o.classList.remove('show')); } });
+$('#apReset').onclick = () => { ap = Object.assign({}, DEF); S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); applyAppearance(); }; $('#apDone').onclick = () => $('#ovSettings').classList.remove('show');
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.overlay').forEach(o => o.classList.remove('show')); });
 if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (ap.system) applyAppearance(false); });
 
 /* When running as Administrator, open physical Mac disks automatically (read-only, whatever the Read / write
@@ -974,6 +973,7 @@ async function autoOpenDisks(show) {
   buildAppearance(); applyAppearance(false);
   try { S.settings = await call('get_settings'); if (S.settings.appearance) { ap = Object.assign({}, DEF, S.settings.appearance); applyAppearance(false); } } catch (e) { }
   syncQuickSwitches();
+  { const sr = S.settings.search || {}; if (sr.limit) RES_LIMIT = sr.limit; if (!QUICK && sr.default_scope) S.sMode = sr.default_scope; }
   if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; }
   try { S.info = await call('app_info'); } catch (e) { }
   $('#adminPill').style.display = S.info.admin ? '' : 'none'; mountUi();

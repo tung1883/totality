@@ -163,6 +163,26 @@ fn search_page(s: St, location: Option<String>, query: String, sort: Option<Stri
     s.svc.search_page(location.as_deref(), &query, sort.as_deref().unwrap_or("rank"), desc.unwrap_or(false), limit.unwrap_or(200))
 }
 
+/// Versions, memory and the state of every search index, for the About page and "Copy diagnostics".
+#[tauri::command]
+fn diagnostics(s: St) -> Value {
+    s.svc.diagnostics()
+}
+
+/// Open the folder that holds settings, saved indexes and the disk-trash in Explorer.
+#[tauri::command]
+fn open_data_folder(s: St) -> SResult<()> {
+    #[cfg(windows)]
+    {
+        apfs_win::shell::execute("open", &s.svc.dir().to_string_lossy(), None).map_err(|m| ServiceError { kind: "Io".into(), message: m })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = s;
+        Err(ServiceError { kind: "Apfs".into(), message: "Windows only".into() })
+    }
+}
+
 #[tauri::command]
 fn index_status(s: St) -> Vec<IndexStatus> {
     s.svc.index_status()
@@ -223,6 +243,10 @@ fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
 
 fn main() {
     let launch = apfs_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
+    #[cfg(windows)]
+    if appshell::hand_over(&launch) {
+        return; // a running Block (elevated or not) has the request
+    }
     tauri::Builder::default()
         // must be the first plugin: a second launch is handed to the running instance and exits
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| appshell::second_launch(app, &apfs_service::cmdline::parse(&args[1..]))))
@@ -297,6 +321,8 @@ fn main() {
             shell_thumb,
             file_icon,
             index_status,
+            diagnostics,
+            open_data_folder,
             rebuild_index,
             sync_pc_indexes,
             index_drives,

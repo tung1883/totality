@@ -8,6 +8,7 @@ import ctypes
 import json
 import os
 import sys
+import time
 
 PIPE = r"\\.\pipe\block-search-v1"
 ICON = "Images\\icon.png"
@@ -18,20 +19,38 @@ class BlockNotRunning(Exception):
     pass
 
 
+def _once(req, pipe_path):
+    with open(pipe_path, "r+b", buffering=0) as f:
+        f.write(json.dumps(req).encode("utf-8") + b"\n")
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            buf += chunk
+    return buf
+
+
 def send(req, pipe_path=PIPE):
-    """One request line to Block, the answer line back (a dict). Raises BlockNotRunning when nobody listens."""
-    try:
-        with open(pipe_path, "r+b", buffering=0) as f:
-            f.write(json.dumps(req).encode("utf-8") + b"\n")
-            buf = b""
-            while not buf.endswith(b"\n"):
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                buf += chunk
-    except (FileNotFoundError, PermissionError, OSError) as e:
-        raise BlockNotRunning(str(e))
-    return json.loads(buf.decode("utf-8"))
+    """One request line to Block, the answer line back (a dict). Raises BlockNotRunning when nobody listens.
+    A connection that ends without an answer (Block was busy starting or quitting) is retried a few times."""
+    last = "no answer"
+    for attempt in range(4):
+        try:
+            buf = _once(req, pipe_path)
+        except OSError as e:  # FileNotFoundError, PermissionError, pipe busy ...
+            last = str(e)
+            if attempt == 0 and isinstance(e, FileNotFoundError):
+                break  # nobody listens: no point in waiting
+            time.sleep(0.05)
+            continue
+        if buf.strip():
+            try:
+                return json.loads(buf.decode("utf-8"))
+            except ValueError:
+                last = "answer is not JSON"
+        time.sleep(0.05)
+    raise BlockNotRunning(last)
 
 
 def item(title, subtitle="", action=None, context=None, score=0):

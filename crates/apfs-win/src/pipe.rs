@@ -145,7 +145,16 @@ fn serve_client(pipe: Raw, handler: Handler) {
         };
         if let Some(mut a) = answer {
             a.push(b'\n');
-            let _ = write_all(pipe.0, ev, &a);
+            if write_all(pipe.0, ev, &a).is_ok() {
+                // DisconnectNamedPipe throws away answer bytes the client has not read yet. Wait until the client closes its
+                // end (it does so right after reading the line); a client that never does is dropped after the timeout.
+                let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+                ov.hEvent = ev;
+                unsafe { ResetEvent(ev) };
+                let mut b = [0u8; 1];
+                let started = unsafe { ReadFile(pipe.0, b.as_mut_ptr(), 1, std::ptr::null_mut(), &mut ov) } != 0;
+                let _ = unsafe { finish(pipe.0, &mut ov, started) };
+            }
         }
         unsafe { CloseHandle(ev) };
     }

@@ -140,6 +140,17 @@ html[data-mode=quick],html[data-mode=quick] body{background:transparent!importan
 [data-mode=quick] .navbar{padding:14px 14px 8px}
 [data-mode=quick] .search{flex:1;width:auto;font-size:15px;padding:10px 14px 10px 36px}
 [data-mode=quick] th:nth-child(3),[data-mode=quick] td.m{display:none}
+/* settings dialog */
+.dlg.settings{width:min(660px,94vw);height:min(640px,88vh)}
+.tabs{display:flex;gap:4px;padding:2px 20px 10px;border-bottom:1px solid var(--stroke2);flex-wrap:wrap}
+.tabs button{border:0;background:transparent;color:var(--muted);padding:6px 13px;border-radius:9px;cursor:pointer;font:inherit}
+.tabs button:hover{background:var(--glass2)}.tabs button.on{background:var(--glass3);color:var(--text)}
+.setbody{flex:1}.setbody section{display:none}.setbody section.on{display:block}
+.settings h4{margin:16px 0 8px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:650}.settings h4:first-child{margin-top:4px}
+.settings .arow label{display:block;margin:0;color:inherit;font-size:inherit;flex:1}
+.settings select.sel{width:auto;min-width:150px}
+.diag{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px;margin:2px 0 8px}.diag td:first-child{width:130px;overflow:hidden;text-overflow:ellipsis}.diag td{padding:3px 8px 3px 0;vertical-align:top;color:var(--muted)}.diag td:first-child{color:var(--text);white-space:nowrap}
+.diag .bad{color:var(--bad,#e66)}
 table.res tr.row td{height:32px;box-sizing:border-box;padding-top:0;padding-bottom:0;white-space:nowrap}
 tr.row{user-select:none;cursor:default}tr.row:hover td{background:var(--glass3)}
 tr.row.sel td{background:var(--sel);box-shadow:inset 0 1px 0 var(--stroke2),inset 0 -1px 0 var(--stroke2)}
@@ -229,7 +240,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="titlebar"><img class="logo" src="logo.svg" alt=""><b>Block</b>
     <span class="pill" id="adminPill" style="display:none"><span class="dot"></span>Administrator</span><span class="spacer"></span>
     <span class="pill" id="journalPill" title="Interrupted writes are rolled back automatically">Undo journal: clean</span>
-    <button class="btn flat icon" id="btnAppear" title="Appearance: themes, accent, glass" data-i="palette"></button></div>
+    <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button></div>
 
   <section class="transfers" id="transfers">
     <div class="thead" id="thead"><span id="tcaret" style="width:12px;color:var(--muted)">▾</span><b id="ttitle">Transfers</b><span class="pill" id="tsummary">idle</span>
@@ -261,30 +272,57 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="status"><span id="stItems"></span><span id="stIndex" title="Search index of this disk"></span><span class="spacer"></span><span id="stFree"></span><span id="stNote">Write verification is on</span><div class="toggle sm" id="viewToggle"><button data-v="list">List</button><button data-v="grid">Thumbnails</button></div><button class="btn flat sm" id="btnPrev" title="Show image previews. They are read from the files, so on a slow USB disk they take a moment the first time.">Previews: on</button></div>
 </div>
 
-<div class="appear" id="appear">
-  <h4>Theme</h4><div class="themes" id="themeGrid"></div>
-  <div class="arow" style="margin-top:12px"><label>Match Windows light / dark</label><div class="sw2" id="swSystem"></div></div>
-  <h4>Accent colour</h4><div class="swatches" id="accentRow"></div>
-  <h4>Glass</h4>
-  <div class="arow"><label>Glass strength</label><input type="range" id="rGlass" min="0" max="150" step="5"><span class="val" id="vGlass"></span></div>
-  <div class="arow"><label>Background glow</label><input type="range" id="rGlow" min="0" max="150" step="5"><span class="val" id="vGlow"></span></div>
-  <div class="arow"><label>Animate background</label><div class="sw2" id="swMotion"></div></div>
-  <h4>Quick access</h4>
-  <div class="arow"><label>Show Quick access</label><div class="sw2" id="swQuick"></div></div>
-  <div class="arow"><label>Cloud folders (MEGA, OneDrive…)</label><div class="sw2" id="swQCloud"></div></div>
-  <div class="arow"><label>Desktop, Downloads, Documents…</label><div class="sw2" id="swQFolders"></div></div>
-  <h4>Background</h4>
-  <div class="arow"><label>Search from anywhere<br><span class="val" id="hkStatus" style="width:auto;font-size:11.5px"></span></label><button class="btn" id="hkBtn" title="Click, then press the keys you want">Ctrl+Alt+Space</button></div>
-  <div class="arow"><label>Closing the window keeps Block in the tray</label><div class="sw2" id="swTray"></div></div>
-  <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
-  <h4>Search index</h4>
-  <div id="ixDrives"></div>
-  <div class="arow"><label>Include hidden and system files</label><div class="sw2" id="swHidden"></div></div>
-  <div class="arow" style="margin-bottom:4px"><label>Skip these folders <span class="val" style="width:auto">one per line: a name, or a path</span></label></div>
-  <textarea class="text" id="ixExclude" rows="3" spellcheck="false" style="width:100%;resize:vertical;padding:8px 10px;border:1px solid var(--stroke);border-radius:11px;background:var(--glass2);color:inherit;outline:none;font:inherit" placeholder="node_modules&#10;D:\Backups"></textarea>
-  <div class="arow"><span class="spacer"></span><button class="btn" id="ixApply">Apply and rescan</button></div>
-  <div class="arow" style="margin-top:12px"><button class="btn" id="apReset">Reset to default</button><span class="spacer"></span><button class="btn primary" id="apDone">Done</button></div>
-</div>
+<div class="overlay" id="ovSettings"><div class="dlg settings">
+  <h3>Settings</h3>
+  <div class="tabs" id="setTabs">
+    <button data-t="general" class="on">General</button><button data-t="index">Search index</button><button data-t="app">Background</button><button data-t="look">Appearance</button><button data-t="about">About</button>
+  </div>
+  <div class="dbody setbody">
+    <section data-p="general" class="on">
+      <h4>Search</h4>
+      <div class="arow"><label>The search box starts in</label><select class="text sel" id="setScope"><option value="folder">This folder</option><option value="disk">This disk</option><option value="pc">PC drives</option><option value="all">Everywhere</option></select></div>
+      <div class="arow"><label>Results to show</label><select class="text sel" id="setLimit"><option value="200">200</option><option value="1000">1,000</option><option value="5000">5,000</option></select></div>
+      <h4>Quick access</h4>
+      <div class="arow"><label>Show Quick access</label><div class="sw2" id="swQuick"></div></div>
+      <div class="arow"><label>Cloud folders (MEGA, OneDrive…)</label><div class="sw2" id="swQCloud"></div></div>
+      <div class="arow"><label>Desktop, Downloads, Documents…</label><div class="sw2" id="swQFolders"></div></div>
+    </section>
+    <section data-p="index">
+      <h4>Drives to index</h4>
+      <div id="ixDrives"></div>
+      <h4>What to index</h4>
+      <div class="arow"><label>Include hidden and system files</label><div class="sw2" id="swHidden"></div></div>
+      <div class="arow" style="margin-bottom:4px"><label>Skip these folders <span class="val" style="width:auto">one per line: a name, or a path</span></label></div>
+      <textarea class="text" id="ixExclude" rows="4" spellcheck="false" style="width:100%;resize:vertical;padding:8px 10px;border:1px solid var(--stroke);border-radius:11px;background:var(--glass2);color:inherit;outline:none;font:inherit" placeholder="node_modules&#10;D:\Backups"></textarea>
+      <div class="arow"><span class="spacer"></span><button class="btn" id="ixApply">Apply and rescan</button></div>
+    </section>
+    <section data-p="app">
+      <h4>Search from anywhere</h4>
+      <div class="arow"><label>Hotkey<br><span class="val" id="hkStatus" style="width:auto;font-size:11.5px"></span></label><button class="btn" id="hkBtn" title="Click, then press the keys you want">Ctrl+Alt+Space</button></div>
+      <h4>Background</h4>
+      <div class="arow"><label>Closing the window keeps Block in the tray</label><div class="sw2" id="swTray"></div></div>
+      <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
+    </section>
+    <section data-p="look">
+      <h4>Theme</h4><div class="themes" id="themeGrid"></div>
+      <div class="arow" style="margin-top:12px"><label>Match Windows light / dark</label><div class="sw2" id="swSystem"></div></div>
+      <h4>Accent colour</h4><div class="swatches" id="accentRow"></div>
+      <h4>Glass</h4>
+      <div class="arow"><label>Glass strength</label><input type="range" id="rGlass" min="0" max="150" step="5"><span class="val" id="vGlass"></span></div>
+      <div class="arow"><label>Background glow</label><input type="range" id="rGlow" min="0" max="150" step="5"><span class="val" id="vGlow"></span></div>
+      <div class="arow"><label>Animate background</label><div class="sw2" id="swMotion"></div></div>
+    </section>
+    <section data-p="about">
+      <h4>Block</h4>
+      <div class="arow"><label id="abVersion"></label><button class="btn" id="abAdmin">Restart as Administrator</button></div>
+      <div class="arow"><label>Data folder<br><span class="val" id="abDir" style="width:auto;font-size:11.5px;word-break:break-all;text-align:left"></span></label><button class="btn" id="abOpen">Open</button></div>
+      <h4>Search indexes</h4>
+      <div id="abIdx"></div>
+      <div class="arow"><span class="val" id="abMem" style="width:auto;text-align:left"></span><span class="spacer"></span><button class="btn" id="abCopy">Copy diagnostics</button></div>
+    </section>
+  </div>
+  <div class="foot"><button class="btn" id="apReset" title="Theme, glass, accent and Quick access go back to their defaults">Reset appearance</button><span class="spacer"></span><button class="btn primary" id="apDone">Done</button></div>
+</div></div>
 <div class="ghost" id="ghost"></div><div class="tip" id="tip"></div><div class="ctx" id="ctx"></div><div class="toast" id="toast"></div>
 
 

@@ -163,6 +163,19 @@ impl Index {
         self.push(parent, name, is_dir, size, mtime)
     }
 
+    /// Bytes the index holds in memory (arrays and name blobs, by capacity; the lookup tables of live updates included).
+    pub fn memory_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.parent.capacity() * size_of::<u32>()
+            + self.flags.capacity()
+            + self.size.capacity() * size_of::<u64>()
+            + self.mtime.capacity() * size_of::<i64>()
+            + (self.name_off.capacity() + self.fold_off.capacity() + self.first_child.capacity() + self.next_sib.capacity()) * size_of::<u32>()
+            + self.names.capacity()
+            + self.folded.capacity()
+            + self.child_cache.values().map(|m| m.len() * 48).sum::<usize>()
+    }
+
     /// Live items, not counting the root.
     pub fn count(&self) -> usize {
         self.parent.len() - 1 - self.dead

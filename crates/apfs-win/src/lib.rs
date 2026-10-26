@@ -499,6 +499,21 @@ pub fn force_foreground(hwnd: isize) {
     }
 }
 
+/// Working set of this process in bytes (what Task Manager calls Memory), 0 when Windows will not say.
+pub fn working_set_bytes() -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) != 0 {
+            c.WorkingSetSize as u64
+        } else {
+            0
+        }
+    }
+}
+
 /// Serial number of the volume mounted at `root` (`C:\`): the stable identity of a PC drive for its saved index.
 pub fn volume_serial(root: &str) -> Option<u32> {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;

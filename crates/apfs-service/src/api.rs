@@ -6,10 +6,11 @@
 //! ```text
 //! {"v":1,"op":"search","q":"report ext:pdf","scope":"everywhere","sort":"rank","desc":false,"limit":50}
 //!     -> {"ok":true,"total":123,"hits":[{"location","path","fullpath","name","is_dir","size","mtime"}]}
-//! {"v":1,"op":"status"}                                    -> {"ok":true,"version","indexes":[{"location","state","count","message"}]}
+//! {"v":1,"op":"status"}                                    -> {"ok":true,"version","admin","windows","indexes":[{"location","state","count","message"}]}
 //! {"v":1,"op":"open","location":"pc:C:","path":"Users/x/a.txt"}    open with the default program (no window of ours)
 //! {"v":1,"op":"reveal","location":"pc:C:","path":"Users/x/a.txt"}  show it in Explorer
 //! {"v":1,"op":"show","query":"report"}                     open the quick search window with this text
+//! {"v":1,"op":"showmain"}                                  bring Block's main window forward
 //! {"v":1,"op":"showitem","location":"pc:C:","path":"Users/x/a.txt"} show it in Block's main window
 //! ```
 //! `scope` is `everywhere` (default), `pc`, `mac` or one location id. `limit` defaults to 50, at most 1000.
@@ -29,6 +30,10 @@ pub const RATE_PER_SEC: f64 = 50.0;
 pub struct Hooks {
     pub show_quick: Box<dyn Fn(Option<String>) + Send + Sync>,
     pub show_item: Box<dyn Fn(Value) + Send + Sync>,
+    /// bring Block's main window forward (a second launch without arguments)
+    pub show_main: Box<dyn Fn() + Send + Sync>,
+    /// `{"main_visible":bool,"quick_visible":bool,"quick_focused":bool}`: reported by `status` (diagnostics, tests)
+    pub windows: Box<dyn Fn() -> Value + Send + Sync>,
 }
 
 pub struct Api {
@@ -87,7 +92,13 @@ impl Api {
         let s = |k: &str| r.get(k).and_then(Value::as_str);
         match s("op") {
             Some("search") => self.search(r),
-            Some("status") => json!({"ok": true, "version": env!("CARGO_PKG_VERSION"), "indexes": self.svc.index_status()}),
+            Some("status") => {
+                #[cfg(windows)]
+                let admin = apfs_win::is_admin();
+                #[cfg(not(windows))]
+                let admin = false;
+                json!({"ok": true, "version": env!("CARGO_PKG_VERSION"), "admin": admin, "windows": (self.hooks.windows)(), "indexes": self.svc.index_status()})
+            }
             Some(op @ ("open" | "reveal" | "showitem")) => {
                 let (Some(location), Some(path)) = (s("location"), s("path")) else { return err("location and path are required") };
                 let path = path.trim_matches('/').replace('\\', "/");
@@ -104,6 +115,10 @@ impl Api {
                         json!({"ok": true})
                     }
                 }
+            }
+            Some("showmain") => {
+                (self.hooks.show_main)();
+                json!({"ok": true})
             }
             Some("show") => {
                 (self.hooks.show_quick)(s("query").map(String::from));

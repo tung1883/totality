@@ -65,10 +65,22 @@ pub fn watch(root: &Path, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watche
         unsafe { CloseHandle(dir) };
         return Err(io::Error::last_os_error());
     }
+    // Start the first read NOW, before returning: changes made right after `watch` returns must not be lost
+    // (Windows keeps changes only once a read has been issued on the handle).
+    let mut st = Box::new(ReadState { buf: vec![0u32; 16 * 1024], ov: unsafe { std::mem::zeroed() } });
+    if !issue(dir, done, &mut st) {
+        let e = io::Error::last_os_error();
+        unsafe {
+            CloseHandle(dir);
+            CloseHandle(stop);
+            CloseHandle(done);
+        }
+        return Err(e);
+    }
     let (dir, stop_t, done) = (Raw(dir), Raw(stop), Raw(done));
     let thread = std::thread::spawn(move || {
         let (dir, stop, done) = (dir, stop_t, done);
-        run(dir.0, stop.0, done.0, &*sink);
+        run(dir.0, stop.0, done.0, &*sink, st);
         unsafe {
             CloseHandle(dir.0);
             CloseHandle(done.0);
@@ -77,30 +89,46 @@ pub fn watch(root: &Path, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watche
     Ok(Watcher { stop: Raw(stop), thread: Some(thread) })
 }
 
-fn run(dir: HANDLE, stop: HANDLE, done: HANDLE, sink: &(dyn Fn(Change) + Send)) {
-    let mut buf = vec![0u32; 16 * 1024]; // 64 KB, DWORD-aligned
+/// The buffer (64 KB, DWORD-aligned) and the overlapped record of one pending read. Heap allocated, so moving the
+/// box to the watcher thread does not move what Windows writes into.
+struct ReadState {
+    buf: Vec<u32>,
+    ov: OVERLAPPED,
+}
+
+// SAFETY: the record holds an event handle and a buffer that only the watcher thread touches after the hand-over.
+unsafe impl Send for ReadState {}
+
+/// Start one overlapped `ReadDirectoryChangesW`; false when Windows refuses.
+fn issue(dir: HANDLE, done: HANDLE, st: &mut ReadState) -> bool {
+    unsafe { ResetEvent(done) };
+    st.ov = unsafe { std::mem::zeroed() };
+    st.ov.hEvent = done;
+    unsafe { ReadDirectoryChangesW(dir, st.buf.as_mut_ptr() as *mut c_void, (st.buf.len() * 4) as u32, 1, FILTER, std::ptr::null_mut(), &mut st.ov, None) != 0 }
+}
+
+fn run(dir: HANDLE, stop: HANDLE, done: HANDLE, sink: &(dyn Fn(Change) + Send), mut st: Box<ReadState>) {
     let mut pending_old: Option<String> = None;
+    let mut first = true;
     loop {
-        unsafe { ResetEvent(done) };
-        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
-        ov.hEvent = done;
-        let ok = unsafe { ReadDirectoryChangesW(dir, buf.as_mut_ptr() as *mut c_void, (buf.len() * 4) as u32, 1, FILTER, std::ptr::null_mut(), &mut ov, None) };
-        if ok == 0 {
+        // the first read was started by `watch`; every later one right after the previous answer was taken
+        if !std::mem::take(&mut first) && !issue(dir, done, &mut st) {
             sink(Change::Lost);
             return;
         }
+        let ov = &mut st.ov;
         let r = unsafe { WaitForMultipleObjects(2, [done, stop].as_ptr(), 0, INFINITE) };
         if r != WAIT_OBJECT_0 {
             // asked to stop (or the wait failed): cancel the pending read and wait until Windows is done with `ov` and `buf`
             unsafe {
-                CancelIoEx(dir, &ov);
+                CancelIoEx(dir, ov);
                 let mut n = 0;
-                GetOverlappedResult(dir, &ov, &mut n, 1);
+                GetOverlappedResult(dir, ov, &mut n, 1);
             }
             return;
         }
         let mut n = 0u32;
-        if unsafe { GetOverlappedResult(dir, &ov, &mut n, 0) } == 0 {
+        if unsafe { GetOverlappedResult(dir, ov, &mut n, 0) } == 0 {
             if unsafe { GetLastError() } == ERROR_NOTIFY_ENUM_DIR {
                 sink(Change::Overflow);
                 continue;
@@ -112,7 +140,7 @@ fn run(dir: HANDLE, stop: HANDLE, done: HANDLE, sink: &(dyn Fn(Change) + Send)) 
             sink(Change::Overflow); // more changes than the buffer holds
             continue;
         }
-        parse(&buf, n as usize, &mut pending_old, sink);
+        parse(&st.buf, n as usize, &mut pending_old, sink);
     }
 }
 

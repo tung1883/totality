@@ -25,6 +25,7 @@ Running log of decisions, surprises and open items for the Rust port (see `../ap
 | E3 (live updates, watcher part) | done (USN part waits for E2) | `apfs-win/src/watch.rs`: `ReadDirectoryChangesW` on the drive root (subtree, overlapped, 64 KB buffer) -> `Change::{Created, Removed, Modified, Renamed, Overflow, Lost}`. `apfs-index` mutation API: `insert` (idempotent, refreshes meta), `set_meta`, `rename_move` (re-creates the item and grafts the subtree, so parent < child ids hold), `remove` (walks only the subtree), `merge`, `compact`, per-folder child lists + a lookup table for big folders. `apfs-service`: the watch starts before the scan, events queue during it and are applied after the index is installed; batches of ~150 ms, <= 1000 changes per write lock, new folders are read outside the lock and merged, compaction when >20 % dead, index saved every 60 s while it changes, overflow/lost watch -> background rescan while the old index keeps serving. Evidence: index unit tests (idempotent insert, delete + re-create, folder rename with children, move to a higher-id parent, compact, merge, 3000 inserts in one folder, find 3.5 us in 300k items), watcher test (create / modify / rename pair / remove, nested paths), service test on a temp folder (create, rename, resize, delete, nested folder created / renamed / deleted, folder moved in from outside, 2000-file burst), real C: drive through WebView2: create 176 ms, rename 154 ms, delete 166 ms until a search reflects them; 100k files written in 34 s were all searchable 0.46 s after the last write, their deletion 0.17 s after; Block.exe working set 239 -> 256 MB over the burst; idle CPU 0.05-0.36 % of a core over 30 s |
 | E5 (hotkey, tray, quick window) | done, tray menu by hand only | Official plugins `tauri-plugin-global-shortcut` + `tauri-plugin-single-instance` and tauri's `tray-icon` link fine with the lld recipe (no raw `RegisterHotKey` needed). `app/src-tauri/src/appshell.rs`: hidden `quick` webview (`index.html?mode=quick`, frameless, transparent, always on top, 760x480) shown on the monitor under the mouse and hidden on focus loss; tray icon (left click toggles the main window; menu Search / Open Block / Rescan indexes / Quit); closing the main window hides it to the tray (`app.close_to_tray`, default on once the hotkey is registered); `--background` and `--search <q>` (parsed in `apfs-service/src/cmdline.rs`, handed to the running instance by the single-instance plugin); start with Windows = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `"<exe>" --background` (`apfs-win/src/autostart.rs`, no elevation). Quick mode in `app/ui/appshell.js`: Up/Down, Enter open, Ctrl+Enter show in Block (main window), Shift+Enter Explorer, Ctrl+C copy path, Alt+Enter Properties, Esc, own right-click menu. Settings: Appearance panel > Background (hotkey capture, close to tray, autostart). Evidence: `cmdline` unit test; WebView2/CDP + real key injection on this PC: Ctrl+Alt+Space shows the quick window in 48-94 ms (12 presses), in front, search box focused, a second press hides it in 40-80 ms; an invalid shortcut is rejected with a message, a valid one registers; autostart writes and removes the Run value; a second launch exits and leaves one process, `--search a b` opens the quick window with the text, a plain second launch shows the main window; closing the main window keeps the process; the key handlers map to open / block / explorer / properties / copy; `show_in_main` reaches the main window; `quit_app` ends the process |
 | E6 (query endpoint, CLI, Flow Launcher plugin) | done, plugin not run inside Flow Launcher | `apfs-win/src/pipe.rs`: named-pipe server `\\.\pipe\block-search-v1` (security descriptor = current user only, `PIPE_REJECT_REMOTE_CLIENTS`, 8 clients, 5 s read/write timeouts, 64 KB request cap) and client. `apfs-service/src/api.rs`: ops `search` (scope everywhere / pc / mac / location, sort, limit <= 1000) / `status` / `open` / `reveal` / `show` / `showitem`, 2 MB answer cap, 50 requests/s token bucket, `open` / `reveal` / `showitem` only for paths in the index. `apfs-cli search --pipe [--json] [--limit] [--scope] [--sort] [--desc] QUERY` (exit 0 / 1 / 2 = found / none / Block not running). `integrations/flow-launcher/` (plugin.json, main.py, icon, README, `test_main.py`). Evidence: 5 Rust integration tests on a unique test pipe (search / sort / limit / status, window hooks, 11 kinds of bad input, 70 KB request, an idle client, 6 parallel clients, shutdown and name reuse, second server on a used name refused, rate limit); 6 Python tests; live on this PC with the real app: CLI exit codes 2 / 0 / 1, `--json`, `--scope pc --sort size --desc`; oversized, garbage and non-object requests answered with errors and the app kept answering; 200 requests in a burst: 150 refused, bucket refills after a pause; `search` over 2.5 M items through the pipe in 3 ms (in-process), `python main.py` end to end 111-140 ms including interpreter start |
+| E7 (settings, diagnostics, docs, packaging) | partly | One **Settings** dialog (gear button, five tabs: General, Search index, Background, Appearance, About) replaces the Appearance popover; General adds the default search scope and the result limit (`settings.json` key `search`); About shows version, administrator state, memory (working set), the data folder with an Open button, one block per index (items, memory, last scan duration and time, live updates on/off, removed items waiting, last error), *Copy diagnostics* and *Restart as Administrator*. Service `diagnostics()` + Tauri commands `diagnostics`, `open_data_folder`; `Index::memory_bytes`; per-slot scan time / last error / live flag. `tools/package.ps1` builds `dist\Block` + `dist\Block.zip` (Block.exe, WebView2Loader.dll, apfs-cli.exe, integrations\, README). README: one "Search everything" chapter with the syntax table, admin vs non-admin, hotkey / tray, pipe and Flow Launcher, test and benchmark commands. Evidence: service test for the diagnostics (items, memory, scan time, live flag, error after the folder vanished), WebView2/CDP test of the dialog (tabs, saved defaults, restart applies them, About + clipboard report, Esc / Done) with screenshots. Not done from the plan's E7 list: a settings page for the per-index exclusion of Mac disks, "Match path by default" and "Highlight matches" (those features do not exist), the 5M-item memory measurement, the owner walkthrough on a clean machine |
 | M13 | owner | See `../apfs-reader/PLAN-rust-port.md` section 9 |
 
 ## Decisions
@@ -110,6 +111,23 @@ Running log of decisions, surprises and open items for the Rust port (see `../ap
 * A request with no trailing newline is read until the client closes its end; an idle client holds one of the 8 pipe
   instances for at most 5 s.
 
+## Elevated Block (checked with `tools/admin-check.ps1` in an administrator shell, 2026-10-26/27)
+
+* Block started elevated: the search pipe answers elevated and normal-rights clients (a task with a limited token), the status
+  reports `admin: true`, C: indexes in 28-37 s with 2,498,895-2,499,093 items (a normal-rights scan found 2,372,755: admin
+  reads folders a normal user cannot), Ctrl+Alt+Space shows and hides the quick window (key presses injected from an elevated
+  shell and from a normal-rights process both worked).
+* Found by it: the single-instance plugin's hand-off (a window message) does not get from a normal process to an elevated
+  one, so `Block.exe --search x` launched with normal rights silently did nothing against an elevated Block. A second launch
+  now hands its request over the query pipe first (`appshell::hand_over`, ops `show` / `showmain` / `status`), which works
+  across the elevation boundary; the plugin still guards the start when the pipe is not up yet. Tested non-elevated
+  (one process, quick window opens); the elevated case is re-checked by the same script.
+* The same run found a pipe race (the server disconnected before a slow client had read its answer) and a watcher race
+  (changes made right after `watch()` returned were lost); both fixed with regression tests.
+* NTFS journal probe (read-only, C: 476 GB, MFT 2.55 GB, journal 32 MB): listing all 2,415,573 records took 13.3 s
+  (182k records/s), D: 162,768 records 3.4 s. A journal listing gives names and parents but no sizes or dates, so a
+  fast scan would need the raw MFT; with the walk at 27-46 s the gain is about 2-3x for a lot of code, admin only.
+
 ## Python behaviour kept on purpose (no bug found)
 
 No Python bug was found during the port; nothing has been changed in `legacy-python/` apart from moving it.
@@ -129,6 +147,24 @@ No Python bug was found during the port; nothing has been changed in `legacy-pyt
   not covered.
 * Gaps from plan section 12 still open: decmpfs, xattrs, multiple volumes, Windows reserved names/long paths when
   pulling, hard links/clones, rename.
+
+## Owner checklist for the search features
+
+1. **First run.** Start `Block.exe`. It indexes your fixed drives in the background (C: about 30-45 s for 2.4 M files); the
+   status line shows progress and the search box already works on what is saved from the last run. Nothing needs admin.
+2. **Hotkey.** Ctrl+Alt+Space opens the quick search window. Change it in Settings > Background (click the button, press
+   the keys). If another program owns the combination the panel says so. Closing the main window keeps Block in the tray;
+   the tray icon's menu has Quit.
+3. **Start with Windows.** Settings > Background > Start with Windows (starts hidden in the tray, your own rights).
+4. **Admin / NTFS fast scan.** *Not available yet*: the plan's E2 (reading the MFT / USN journal) is not built, so
+   "Restart as Administrator" in Settings > About only matters for opening physical Mac disks.
+5. **Flow Launcher.** Copy `integrations\flow-launcher` to `%APPDATA%\FlowLauncher\Plugins\Block`, restart Flow Launcher,
+   type `b report`. Block must be running. (The plugin was never loaded by a real Flow Launcher here.)
+6. **Command line.** `apfs-cli search --pipe report ext:pdf`; `Block.exe --search report` opens the quick window.
+7. **Bug reports.** Settings > About > Copy diagnostics.
+8. **Known gaps.** No NTFS fast scan (E2) and no USN-journal live updates; no regex / path / modifier syntax, folder sizes,
+   content search, match highlighting or saved searches (E4 rest); the tray menu and a real Flow Launcher were never
+   driven by hand; memory with every window hidden is about 700 MB (indexes + two WebView2 instances).
 
 ## Questions for the owner
 

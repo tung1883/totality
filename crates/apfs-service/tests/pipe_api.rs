@@ -15,6 +15,7 @@ struct Env {
     api: Arc<Api>,
     quick: Arc<Mutex<Vec<Option<String>>>>,
     items: Arc<Mutex<Vec<Value>>>,
+    mains: Arc<Mutex<u32>>,
     server: Option<apfs_win::pipe::PipeServer>,
 }
 
@@ -42,12 +43,13 @@ fn setup(tag: &str) -> Env {
         std::thread::sleep(Duration::from_millis(50));
     }
     let (quick, items): (Arc<Mutex<Vec<Option<String>>>>, Arc<Mutex<Vec<Value>>>) = Default::default();
-    let (q2, i2) = (quick.clone(), items.clone());
-    let api = Arc::new(Api::new(svc, Hooks { show_quick: Box::new(move |q| q2.lock().unwrap().push(q)), show_item: Box::new(move |h| i2.lock().unwrap().push(h)) }));
+    let mains: Arc<Mutex<u32>> = Default::default();
+    let (q2, i2, m2) = (quick.clone(), items.clone(), mains.clone());
+    let api = Arc::new(Api::new(svc, Hooks { show_quick: Box::new(move |q| q2.lock().unwrap().push(q)), show_item: Box::new(move |h| i2.lock().unwrap().push(h)), show_main: Box::new(move || *m2.lock().unwrap() += 1), windows: Box::new(|| json!({"main_visible": true, "quick_visible": false, "quick_focused": false})) }));
     let name = format!("block-test-{}-{tag}", std::process::id());
     let a2 = api.clone();
     let server = apfs_win::pipe::serve(&name, Arc::new(move |req| a2.handle(req))).expect("pipe server");
-    Env { dir, name, api, quick, items, server: Some(server) }
+    Env { dir, name, api, quick, items, mains, server: Some(server) }
 }
 
 fn ask(env: &Env, req: &str) -> Value {
@@ -76,11 +78,15 @@ fn search_status_and_the_window_hooks() {
     let s = ask(&env, r#"{"v":1,"op":"status"}"#);
     assert_eq!(s["ok"], true);
     assert!(s["indexes"].as_array().unwrap().iter().any(|i| i["location"] == "dir:q" && i["state"] == "ready"));
+    assert_eq!(s["windows"]["main_visible"], true); // the window state comes from the app through the hook
+    assert_eq!(s["windows"]["quick_visible"], false);
 
     // window operations go to the app through the hooks
     assert_eq!(ask(&env, r#"{"op":"show","query":"my query"}"#)["ok"], true);
     assert_eq!(ask(&env, r#"{"op":"show"}"#)["ok"], true);
     assert_eq!(*env.quick.lock().unwrap(), vec![Some("my query".to_string()), None]);
+    assert_eq!(ask(&env, r#"{"op":"showmain"}"#)["ok"], true);
+    assert_eq!(*env.mains.lock().unwrap(), 1);
     assert_eq!(ask(&env, r#"{"op":"showitem","location":"dir:q","path":"docs/notes.txt"}"#)["ok"], true);
     let items = env.items.lock().unwrap();
     assert_eq!((items[0]["path"].as_str(), items[0]["name"].as_str(), items[0]["location"].as_str()), (Some("docs/notes.txt"), Some("notes.txt"), Some("dir:q")));
@@ -151,6 +157,28 @@ fn parallel_clients_an_idle_client_and_shutdown() {
     let again = apfs_win::pipe::serve(&env.name, Arc::new(move |r| a.handle(r))).expect("name is free again");
     assert_eq!(ask(&env, r#"{"op":"status"}"#)["ok"], true);
     drop(again);
+}
+
+/// A client that reads its answer late (a .NET or Python client, a busy machine) must still get all of it: the server
+/// may not drop the answer by disconnecting before the client has read it.
+#[test]
+fn a_slow_reader_still_gets_the_whole_answer() {
+    use std::io::{Read, Write};
+    let env = setup("slow");
+    for round in 0..40 {
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\{}", env.name)).unwrap();
+        f.write_all(b"{\"op\":\"search\",\"q\":\"report\",\"scope\":\"dir:q\"}\n").unwrap();
+        std::thread::sleep(Duration::from_millis(5 + (round % 4) * 20)); // the server has answered long before we read
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !got.ends_with(b"\n") {
+            let n = f.read(&mut buf).unwrap();
+            assert!(n > 0, "round {round}: the answer was cut off after {} bytes", got.len());
+            got.extend_from_slice(&buf[..n]);
+        }
+        let v: Value = serde_json::from_slice(&got).unwrap();
+        assert_eq!(v["total"], 1, "round {round}");
+    }
 }
 
 #[test]

@@ -149,6 +149,12 @@ struct Slot {
     cancel: CancelToken,
     /// bumped by every (re)scan of this slot: a live-update worker of an older scan stops when it sees a newer one
     epoch: AtomicU64,
+    /// bookkeeping for the diagnostics: duration (ms) and time (unix s) of the last full scan, its last error, and
+    /// whether a live-update worker is following changes right now
+    scan_ms: AtomicU64,
+    scanned_at: AtomicU64,
+    last_error: Mutex<String>,
+    live: std::sync::atomic::AtomicBool,
 }
 
 // -- volumes ------------------------------------------------------------------------------------------
@@ -1284,7 +1290,7 @@ impl Service {
             return;
         }
         let first = IndexStatus { location: loc.into(), state: "building".into(), ..Default::default() };
-        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0) });
+        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0), scan_ms: AtomicU64::new(0), scanned_at: AtomicU64::new(0), last_error: Mutex::new(String::new()), live: std::sync::atomic::AtomicBool::new(false) });
         if let Some(old) = self.inner.indexes.lock().unwrap().insert(loc.to_string(), slot.clone()) {
             old.cancel.cancel();
         }
@@ -1348,6 +1354,7 @@ impl Service {
             self.set_index_status(slot, "building", 0, "", loc);
         }
         let mut last = Instant::now();
+        let scan_started = Instant::now();
         let built = src.full_scan(&uuid, xid, &slot.cancel, &mut |n| {
             if last.elapsed().as_millis() > 250 {
                 last = Instant::now();
@@ -1364,6 +1371,9 @@ impl Service {
                 let n = i.count();
                 let _ = i.save(&file);
                 *slot.idx.write().unwrap() = Some(i);
+                slot.scan_ms.store(scan_started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                slot.scanned_at.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), Ordering::Relaxed);
+                slot.last_error.lock().unwrap().clear();
                 self.set_index_status(slot, "ready", n, "", loc);
                 #[cfg(windows)]
                 if let Some((w, rx)) = live {
@@ -1374,6 +1384,7 @@ impl Service {
             Err(Error::Cancelled) => {}
             Err(e) => {
                 let n = slot.idx.read().unwrap().as_ref().map_or(0, Index::count);
+                *slot.last_error.lock().unwrap() = e.to_string();
                 self.set_index_status(slot, "error", n, &e.to_string(), loc);
             }
         }
@@ -1387,6 +1398,15 @@ impl Service {
         use apfs_win::watch::Change;
         use std::sync::mpsc::RecvTimeoutError;
         let filter = apfs_win::walk::Filter::new(&live.opts);
+        // `live` shows in the diagnostics for as long as this worker runs
+        struct LiveFlag(Arc<Slot>);
+        impl Drop for LiveFlag {
+            fn drop(&mut self) {
+                self.0.live.store(false, Ordering::Relaxed);
+            }
+        }
+        slot.live.store(true, Ordering::Relaxed);
+        let _flag = LiveFlag(slot.clone());
         let (mut dirty, mut last_save, mut last_status) = (false, Instant::now(), Instant::now());
         let mut shown = 0usize;
         loop {
@@ -1627,6 +1647,48 @@ impl Service {
     pub fn index_has(&self, location: &str, path: &str) -> bool {
         let slot = self.inner.indexes.lock().unwrap().get(location).cloned();
         slot.is_some_and(|s| s.idx.read().unwrap().as_ref().is_some_and(|i| i.find(path).is_some_and(|id| id != 0)))
+    }
+
+    /// Everything worth pasting into a bug report: versions, memory, and per index the item count, size in memory,
+    /// last scan (how long, when), last error and whether live updates are running.
+    pub fn diagnostics(&self) -> Value {
+        let labels: HashMap<String, String> = self.list_locations().into_iter().map(|l| (l.id, l.label)).collect();
+        let mut keys: Vec<(String, Arc<Slot>)> = self.inner.indexes.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0));
+        let indexes: Vec<Value> = keys
+            .into_iter()
+            .map(|(loc, slot)| {
+                let st = slot.status.lock().unwrap().clone();
+                let (items, mem, dead, uuid) = slot.idx.read().unwrap().as_ref().map_or((0, 0, 0, String::new()), |i| (i.count(), i.memory_bytes(), i.dead_count(), i.uuid.clone()));
+                let file = self.index_file(&uuid);
+                let md = std::fs::metadata(&file).ok();
+                json!({
+                    "location": loc,
+                    "label": labels.get(&loc).cloned().unwrap_or_else(|| loc.clone()),
+                    "state": st.state,
+                    "items": items,
+                    "memory_bytes": mem,
+                    "dead_items": dead,
+                    "scan_ms": slot.scan_ms.load(Ordering::Relaxed),
+                    "scanned_at": slot.scanned_at.load(Ordering::Relaxed),
+                    "last_error": slot.last_error.lock().unwrap().clone(),
+                    "live_updates": slot.live.load(Ordering::Relaxed),
+                    "file_bytes": md.as_ref().map_or(0, |m| m.len()),
+                })
+            })
+            .collect();
+        #[cfg(windows)]
+        let (admin, working_set) = (apfs_win::is_admin(), apfs_win::working_set_bytes());
+        #[cfg(not(windows))]
+        let (admin, working_set) = (false, 0u64);
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "admin": admin,
+            "data_dir": self.inner.dir.to_string_lossy(),
+            "working_set_bytes": working_set,
+            "index_enabled": self.index_enabled(),
+            "indexes": indexes,
+        })
     }
 
     pub fn index_status(&self) -> Vec<IndexStatus> {

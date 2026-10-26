@@ -113,5 +113,67 @@ if (!QUICK) {
     const on = !$('#swAuto').classList.contains('on');
     try { await call('set_autostart', { enabled: on }); $('#swAuto').classList.toggle('on', on); } catch (e) { fail(e); }
   };
-  $('#btnAppear').addEventListener('click', () => syncAppControls());
 }
+
+/* ---------- the Settings dialog: tabs, General defaults, About / diagnostics ---------- */
+const setTabs = ['general', 'index', 'app', 'look', 'about'];
+function showTab(t) {
+  S.setTab = setTabs.includes(t) ? t : 'general';
+  $$('#setTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === S.setTab));
+  $$('.setbody section').forEach(s => s.classList.toggle('on', s.dataset.p === S.setTab));
+  if (S.setTab === 'about') loadAbout();
+}
+$$('#setTabs button').forEach(b => b.onclick = () => showTab(b.dataset.t));
+function openSettings(tab) {
+  syncIxControls(); syncQuickSwitches(); syncGeneral(); syncAppControls();
+  showTab(tab || S.setTab || 'general');
+  $('#ovSettings').classList.add('show');
+  clearInterval(openSettings.t); // the About page follows the scans while it is open
+  openSettings.t = setInterval(() => { if (!$('#ovSettings').classList.contains('show')) clearInterval(openSettings.t); else if (S.setTab === 'about') loadAbout(); }, 2000);
+}
+if (!QUICK) $('#btnAppear').onclick = e => { e.stopPropagation(); openSettings(); };
+
+/* General: where the search box starts, how many results to show */
+function syncGeneral() {
+  const sr = S.settings.search || {};
+  $('#setScope').value = sr.default_scope || 'disk';
+  $('#setLimit').value = String(sr.limit || RES_LIMIT);
+}
+function saveSearchSettings(patch) {
+  S.settings = { ...S.settings, search: { ...(S.settings.search || {}), ...patch } };
+  return call('set_settings', { settings: S.settings }).catch(fail);
+}
+$('#setScope').onchange = e => saveSearchSettings({ default_scope: e.target.value });
+$('#setLimit').onchange = e => { RES_LIMIT = +e.target.value; saveSearchSettings({ limit: RES_LIMIT }); if (S.q) runSearch(); };
+
+/* About: versions, memory, one line per search index, and the same as text for a bug report */
+const fmtMB = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : Math.round(b / 1048576).toLocaleString() + ' MB';
+const fmtWhen = s => s ? new Date(s * 1000).toLocaleString() : 'not yet';
+const fmtSecs = ms => ms ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' s' : '—';
+async function loadAbout() {
+  let d;
+  try { d = S.diag = await call('diagnostics'); } catch (e) { return; }
+  $('#abVersion').textContent = `Block ${d.version}` + (d.admin ? ' · running as Administrator' : '');
+  $('#abAdmin').style.display = d.admin ? 'none' : '';
+  $('#abDir').textContent = d.data_dir;
+  $('#abMem').textContent = `Block is using ${fmtMB(d.working_set_bytes)} of memory`;
+  $('#abIdx').innerHTML = d.indexes.length ? d.indexes.map(i => `<table class="diag"><tr><td><b>${esc(i.label)}</b></td><td>${esc(i.state)} · ${i.items.toLocaleString()} items · ${fmtMB(i.memory_bytes)} in memory</td></tr>
+    <tr><td></td><td>last scan ${fmtSecs(i.scan_ms)}, ${esc(fmtWhen(i.scanned_at))} · live updates ${i.live_updates ? 'on' : 'off'}${i.dead_items ? ` · ${i.dead_items.toLocaleString()} removed items waiting to be cleaned` : ''}</td></tr>
+    ${i.last_error ? `<tr><td></td><td class="bad">${esc(i.last_error)}</td></tr>` : ''}</table>`).join('') : '<div style="color:var(--muted)">No search index is running.</div>';
+}
+$('#abAdmin').onclick = () => call('relaunch_admin').catch(fail);
+$('#abOpen').onclick = () => call('open_data_folder').catch(fail);
+$('#abCopy').onclick = async () => {
+  await loadAbout();
+  const d = S.diag; if (!d) return;
+  const lines = [
+    `Block ${d.version}, administrator: ${d.admin ? 'yes' : 'no'}, memory ${fmtMB(d.working_set_bytes)}`,
+    `data folder: ${d.data_dir}`,
+    `indexing enabled: ${d.index_enabled}`,
+    ...d.indexes.map(i => `index ${i.label} [${i.location}]: ${i.state}, ${i.items} items, ${fmtMB(i.memory_bytes)} in memory, file ${fmtMB(i.file_bytes)}, last scan ${fmtSecs(i.scan_ms)} at ${fmtWhen(i.scanned_at)}, live updates ${i.live_updates ? 'on' : 'off'}, ${i.dead_items} dead` + (i.last_error ? `, ERROR: ${i.last_error}` : '')),
+    ...S.locs.map(l => `location ${l.id}: ${l.label}, ${l.kind}${l.connected ? ', connected' : ''}${l.free != null ? ', free ' + fmtMB(l.free) : ''}`),
+    `settings: ${JSON.stringify({ index: S.settings.index, search: S.settings.search, app: S.settings.app, quick: S.settings.quick })}`,
+    `hotkey: ${appPrefs.hotkey || 'none'}${appPrefs.hotkey_error ? ' (' + appPrefs.hotkey_error + ')' : ''}, close to tray: ${appPrefs.close_to_tray}, start with Windows: ${appPrefs.autostart}`,
+  ];
+  try { await navigator.clipboard.writeText(lines.join('\n')); toast('Diagnostics copied'); } catch (e) { toast('Could not copy: ' + errText(e)); }
+};

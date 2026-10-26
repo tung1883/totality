@@ -4,6 +4,10 @@ A Windows app that reads and writes Mac-formatted (APFS) disks by itself: no VM,
 delete and sync between PC folders and APFS disks with a drag-and-drop UI. WinFsp (a drive letter) is optional
 and not built into this version yet.
 
+It is also a fast file-name search over **every PC drive and every connected Mac disk**: an always-current index, a
+global hotkey that opens a small search window from any program, and a local query endpoint (command line and a
+Flow Launcher plugin). See "Search everything" below.
+
 Scope: unencrypted, snapshot-free, single-checkpoint APFS volumes. Anything else (encrypted, sealed,
 snapshotted, Fusion, very large containers) is detected and refused with a plain message; nothing is written.
 
@@ -12,11 +16,14 @@ snapshotted, Fusion, very large containers) is detected and refused with a plain
 | Path | What |
 |---|---|
 | `crates/apfs-core` | On-disk format: checksums, name hash, B-trees, space manager, volume, filesystem, undo journal, `Session` (progress, cancel, verify) |
+| `crates/apfs-index` | The file-name index and query engine (flat arrays, substring scan, sorting, live updates) |
 | `crates/apfs-sync` | Two-way sync planner + executor (state file is JSON, compatible with the Python tool) |
-| `crates/apfs-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection. No shell is ever spawned |
-| `crates/apfs-service` | Framework-independent app logic (locations, transfers, delete/trash, sync, settings) |
-| `crates/apfs-cli` | `disks`, `inspect`, `ls`, `get`, `put`, `rm` |
+| `crates/apfs-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection, the PC drive walk and change watcher, the named pipe, autostart. No shell is ever spawned |
+| `crates/apfs-service` | Framework-independent app logic (locations, transfers, delete/trash, sync, settings, search indexes, the query endpoint API) |
+| `crates/apfs-cli` | `disks`, `inspect`, `ls`, `get`, `put`, `rm`, `search` (also `search --pipe` against a running Block) |
 | `app/src-tauri`, `app/ui` | Tauri 2 shell + the HTML/JS UI (design from `../apfs-reader/mockup/gui-mockup.html`) |
+| `integrations/flow-launcher` | Flow Launcher plugin (Python, standard library only) |
+| `tools/package.ps1` | Builds the portable bundle `dist\Block` and `dist\Block.zip` |
 | `tools/diff_py.py` | Differential test against the Python reference (byte-identical images) |
 | `../apfs-reader/legacy-python` | The Python reference implementation; kept runnable |
 
@@ -32,7 +39,9 @@ cargo test --release           # needs disk images, see below
 ```
 
 The app needs `WebView2Loader.dll` next to `Block.exe` (the build puts it in `target/release`) and the
-WebView2 runtime (present on current Windows 10/11 with Edge).
+WebView2 runtime (present on current Windows 10/11 with Edge). `.\tools\package.ps1` builds both programs and
+collects `Block.exe`, `WebView2Loader.dll`, `apfs-cli.exe`, `integrations\` and this README into `dist\Block` and
+`dist\Block.zip` (close Block first: "file in use").
 
 ## Tests
 
@@ -42,6 +51,14 @@ ever write to temp copies. Generate images with `legacy-python/dev_oracle.py mk`
 * `cargo test --release` : unit, node round-trip on every image, crash/recovery at every commit write, session
   (verify, cancel), sync (ported planner tests + end-to-end), service (all transfer directions), edge cases, fuzz.
 * `python tools/diff_py.py D:/VM/d_default.img` : Python and Rust produce byte-identical images for the same puts/removes.
+* `cargo test --release --workspace --exclude apfs-app` : the whole workspace without the app (GNU `ld` cannot link
+  the app's test binary). Search tests need no images: walking and watching temp folders, the query endpoint on a real
+  test pipe, live updates, diagnostics.
+* `python integrations/flow-launcher/test_main.py` : the plugin (a live test runs only while Block is running).
+* Performance guards, slow, so `#[ignore]`d (run them after touching the index or the walk):
+
+      cargo test --release -p apfs-index -- --ignored search_1m --nocapture     1M names, median must stay < 50 ms
+      cargo test --release -p apfs-win -- --ignored walk_100k --nocapture       100k files walked (items per second printed)
 
 ## CLI
 
@@ -53,21 +70,53 @@ apfs-cli get --image X.img /folder/file local-copy
 apfs-cli put --image X.img local-folder /dest        (writes the image)
 apfs-cli rm  --image X.img /folder/file              (writes the image)
 apfs-cli search --image X.img report ext:pdf         (indexes the volume, prints matches)
+apfs-cli search --pipe report ext:pdf                (asks a RUNNING Block: all PC drives and Mac disks)
 ```
 
 Writing to a physical disk (`--disk`) additionally requires `--i-have-a-backup`.
 
-## Search from anywhere
+## Search everything
 
-Block keeps running in the tray when you close its window (switch in Appearance > Background). **Ctrl+Alt+Space**
-(changeable there) opens a small search window over whatever you are doing: type, Up/Down to choose, **Enter** opens
-the item, **Ctrl+Enter** shows it in Block, **Shift+Enter** shows it in Explorer, **Ctrl+C** copies its path,
-**Alt+Enter** shows its properties, **Esc** closes. The same window opens from the command line while Block runs:
-`Block.exe --search report ext:pdf`. `Block.exe --background` starts hidden in the tray, which is what "Start with
-Windows" (same panel) sets up for your account; it never asks for administrator rights, so the NTFS fast scan stays a
-manual "Restart as Administrator".
+Block indexes the file names of your fixed PC drives at start (**no administrator rights needed**; USB drives can be
+switched on in Settings) and of every connected Mac disk, and keeps the index current while it runs.
 
-## Other programs: query endpoint, CLI, Flow Launcher
+* **Scope.** The scope button next to the search box cycles `This folder`, `This disk`, `PC drives`, `Everywhere`
+  (Settings > General sets where it starts and how many results to show, up to 5000; the status line says how many
+  matched in all). The saved index of a drive is searchable at once while it rescans in the background.
+* **Results.** Click a column header to sort by name, folder, date or size (again to reverse, a third time for relevance).
+  The list is virtual: thousands of rows scroll smoothly.
+* **Always current.** New, renamed, changed and deleted files show up within about a second (a change watcher per
+  drive). Changes made while Block was closed are found by the rescan at start. A walked drive takes about 30-45 s for
+  2.4 million files; without administrator rights that is as fast as it gets (a faster NTFS-only scan is not built yet).
+* **Settings** (gear button): General (search defaults, Quick access), Search index (drives, rescan, folders to skip,
+  hidden/system files), Background (hotkey, tray, start with Windows), Appearance, About (versions, memory, one line per
+  index, *Copy diagnostics* for a bug report, *Restart as Administrator*, the data folder).
+
+### Search syntax
+
+| Write | Matches |
+|---|---|
+| `report invoice` | names containing both words (any order, any case; accents are kept: `café` is not `cafe`) |
+| `"annual report"` | the exact phrase |
+| `img_*.jpg`, `no?es` | `*` any run of characters, `?` one character |
+| `ext:pdf`, `ext:jpg,png` | extension (several with commas) |
+| `size:>10mb`, `size:<1kb`, `size:=0` | size (`b kb mb gb tb`; files only) |
+| `date:2026-05-05`, `date:>2026-01-01`, `date:<=2025-12` | modification date (day, month or year) |
+| `folder:` / `file:` | only folders / only files |
+
+Terms combine with AND. Everything else from the plan (regex, `path:`, case/whole-word modifiers, `attrib:`, content search,
+saved searches) is not built yet.
+
+### From anywhere: hotkey, tray, quick window
+
+Block keeps running in the tray when you close its window (Settings > Background). **Ctrl+Alt+Space** (changeable
+there) opens a small search window over whatever you are doing: type, Up/Down to choose, **Enter** opens the item,
+**Ctrl+Enter** shows it in Block, **Shift+Enter** shows it in Explorer, **Ctrl+C** copies its path, **Alt+Enter** shows its
+properties, **Esc** closes. The tray icon's menu has Search, Open Block, Rescan indexes and Quit. The same window opens
+from the command line while Block runs: `Block.exe --search report ext:pdf`. `Block.exe --background` starts hidden in the
+tray, which is what "Start with Windows" sets up for your account; it never asks for administrator rights.
+
+### Other programs: query endpoint, CLI, Flow Launcher
 
 While Block runs it answers searches on a local named pipe (`\\.\pipe\block-search-v1`, your Windows user only). From a console:
 
@@ -77,16 +126,6 @@ While Block runs it answers searches on a local named pipe (`\\.\pipe\block-sear
 The request format (search, status, open, reveal, show, showitem) is documented at the top of
 `crates/apfs-service/src/api.rs`. `integrations/flow-launcher/` is a Flow Launcher plugin built on it (copy the folder to
 `%APPDATA%\FlowLauncher\Plugins\Block`; see its README).
-
-## Search PC drives
-
-Block indexes the file names of your fixed PC drives at start (no admin needed) and of every connected Mac disk. The
-search box scope button cycles `This folder`, `This disk`, `PC drives`, `Everywhere`. The saved index of a drive is
-searchable immediately while it rescans in the background. The Appearance panel (palette button) lists the drives to
-index, a Rescan button each, folders to skip and a hidden/system-files switch. Click a column header of the results
-to sort by name, folder, date or size (click again to reverse, a third time for relevance); the list shows up to 5000
-results and says how many matched in all. While Block runs, new, renamed, changed and deleted files show up in the
-results within about a second; changes made while it was closed are found by the rescan at start.
 
 ## Safety model
 
@@ -99,6 +138,9 @@ results within about a second; changes made while it was closed are found by the
 * Mac disks open read-only; enabling read/write asks whether you have a backup.
 
 ## Known limits
+
+Search: no NTFS fast scan (needs administrator rights, not built), no regex / path / modifier syntax, no folder sizes, no
+content search, results capped at 5000. `PORT-NOTES.md` lists what was never run.
 
 Not supported yet: files compressed by macOS (decmpfs), extended attributes/resource forks, rename, hard links,
 clones/shared extents on delete (refused), symlinks (skipped), more than one volume per container (first only),
