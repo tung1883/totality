@@ -12,6 +12,10 @@ struct App {
     svc: Service,
 }
 
+/// the named-pipe query endpoint; dropping it stops it
+#[cfg(windows)]
+struct QueryEndpoint(#[allow(dead_code)] apfs_win::pipe::PipeServer);
+
 type St<'a> = State<'a, App>;
 
 #[tauri::command(async)]
@@ -257,6 +261,10 @@ fn main() {
                 }
             }
             appshell::setup(app, &launch)?;
+            #[cfg(windows)]
+            if let Some(server) = appshell::start_query_endpoint(app.handle(), app.state::<App>().svc.clone()) {
+                app.manage(QueryEndpoint(server)); // kept alive for the whole run
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

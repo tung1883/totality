@@ -274,9 +274,22 @@ pub fn hide_quick_window(app: AppHandle) {
 /// Open a search hit in the main window (its folder, item selected) and bring that window forward.
 #[tauri::command]
 pub fn show_in_main(app: AppHandle, hit: Value) {
-    hide_quick(&app);
-    show_main(&app);
+    reveal_in_main(&app, hit);
+}
+
+pub fn reveal_in_main(app: &AppHandle, hit: Value) {
+    hide_quick(app);
+    show_main(app);
     let _ = app.emit_to("main", "main:reveal", hit);
+}
+
+/// Start the query endpoint (named pipe) for other programs: see `apfs-service/src/api.rs`.
+#[cfg(windows)]
+pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<apfs_win::pipe::PipeServer> {
+    use apfs_service::api::{Api, Hooks, PIPE_NAME};
+    let (a1, a2) = (app.clone(), app.clone());
+    let api = std::sync::Arc::new(Api::new(svc, Hooks { show_quick: Box::new(move |q| show_quick(&a1, q)), show_item: Box::new(move |hit| reveal_in_main(&a2, hit)) }));
+    apfs_win::pipe::serve(PIPE_NAME, std::sync::Arc::new(move |req| api.handle(req))).ok()
 }
 
 /// Register a new global hotkey (`Ctrl+Alt+Space`-style text). The error says why it could not be.

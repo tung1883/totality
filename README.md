@@ -67,6 +67,17 @@ the item, **Ctrl+Enter** shows it in Block, **Shift+Enter** shows it in Explorer
 Windows" (same panel) sets up for your account; it never asks for administrator rights, so the NTFS fast scan stays a
 manual "Restart as Administrator".
 
+## Other programs: query endpoint, CLI, Flow Launcher
+
+While Block runs it answers searches on a local named pipe (`\\.\pipe\block-search-v1`, your Windows user only). From a console:
+
+    apfs-cli search --pipe --limit 20 report ext:pdf        one path per line; exit 0 found, 1 none, 2 Block not running
+    apfs-cli search --pipe --json --scope pc --sort size --desc iso
+
+The request format (search, status, open, reveal, show, showitem) is documented at the top of
+`crates/apfs-service/src/api.rs`. `integrations/flow-launcher/` is a Flow Launcher plugin built on it (copy the folder to
+`%APPDATA%\FlowLauncher\Plugins\Block`; see its README).
+
 ## Search PC drives
 
 Block indexes the file names of your fixed PC drives at start (no admin needed) and of every connected Mac disk. The

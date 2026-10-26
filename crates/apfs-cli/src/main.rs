@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod pipe_search;
+
 use apfs_core::btree::{BTree, SKey};
 use apfs_core::checksum::check_cksum;
 use apfs_core::check::walk_tree;
@@ -18,6 +21,8 @@ const USAGE: &str = "usage:
   apfs-cli put <source> LOCAL [DEST_FOLDER] [--now NS]   (WRITES; on a disk also needs --i-have-a-backup)
   apfs-cli rm  <source> VOLUME_PATH [--now NS]           (WRITES; same rule)
   apfs-cli search <source> QUERY...                  index the volume and search it (words, \"phrase\", ext:, size:, date:, folder:, file:)
+  apfs-cli search --pipe [--json] [--limit N] [--scope everywhere|pc|mac] [--sort name|path|size|date|ext] [--desc] QUERY...
+                                                   ask a RUNNING Block (all PC drives and Mac disks it indexes); exit 0 results, 1 none, 2 Block not running
 <source> is --image PATH or --disk N [--partition P]; disks need an elevated shell.";
 
 fn main() {
@@ -38,6 +43,10 @@ fn run() -> Result<()> {
         usage();
     }
     let cmd = args.remove(0);
+    #[cfg(windows)]
+    if cmd == "search" && args.iter().any(|a| a == "--pipe") {
+        std::process::exit(pipe_search::run(&args));
+    }
     let (mut image, mut disk, mut part, mut now, mut backup) = (None, None, 2u32, None, false);
     let mut rest = Vec::new();
     let mut it = args.into_iter();

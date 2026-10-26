@@ -71,6 +71,7 @@ dependencies = [
  "apfs-core",
  "apfs-index",
  "apfs-win",
+ "serde_json",
 ]
 
 [[package]]

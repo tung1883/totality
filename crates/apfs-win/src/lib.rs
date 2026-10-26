@@ -7,6 +7,7 @@
 
 pub mod autostart;
 pub mod locks;
+pub mod pipe;
 pub mod places;
 pub mod shell;
 pub mod walk;

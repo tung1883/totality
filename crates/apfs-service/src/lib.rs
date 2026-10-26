@@ -3,6 +3,7 @@
 //!
 //! Contract (JSON in/out): see `PLAN-rust-port.md` section 10. Errors cross the boundary as
 //! `{kind, message}`; progress as `job:update` events; USB changes as `locations:changed`.
+pub mod api;
 pub mod cmdline;
 
 use apfs_core::common::{self, clean_rel, join, Entry};
@@ -1620,6 +1621,12 @@ impl Service {
                 svc.set_index_status(&slot, "ready", n, "", &loc);
             }
         });
+    }
+
+    /// Is there an item at `path` in the index of `location`? (what the query endpoint checks before it opens anything)
+    pub fn index_has(&self, location: &str, path: &str) -> bool {
+        let slot = self.inner.indexes.lock().unwrap().get(location).cloned();
+        slot.is_some_and(|s| s.idx.read().unwrap().as_ref().is_some_and(|i| i.find(path).is_some_and(|id| id != 0)))
     }
 
     pub fn index_status(&self) -> Vec<IndexStatus> {
