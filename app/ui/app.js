@@ -208,7 +208,6 @@ function renderTree() {
     const ls = S.locs.filter(l => l.kind === kind);
     if (!ls.length && kind === 'pc') return;
     rows.push({ h: title });
-    if (!ls.length) rows.push({ note: 'No Mac-formatted disk found. Plug one in, or open an image.' });
     ls.forEach(l => {
       const open = S.expanded.has(l.id) && (l.kind === 'pc' || l.connected);
       rows.push({ rm: l.id.startsWith('img:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: l.kind === 'pc' || l.connected, open, icon: diskIc(l.kind), free: l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened'), kind: l.kind, dim: l.kind === 'apfs' && !l.connected });
@@ -699,7 +698,7 @@ function drawJob(j) {
 function summarize() {
   const all = [...S.jobs.values()], act = all.filter(j => !finishedPhase(j.phase));
   const tot = act.reduce((a, j) => a + j.bytes_total, 0), dn = act.reduce((a, j) => a + Math.min(j.bytes_done, j.bytes_total), 0);
-  $('#tsummary').textContent = act.length ? `${act.length} active · ${tot ? Math.round(100 * dn / tot) : 0}%` : (all.length ? 'all done' : 'No transfers — drag items onto a folder, or Copy then Paste');
+  $('#tsummary').textContent = act.length ? `${act.length} active · ${tot ? Math.round(100 * dn / tot) : 0}%` : (all.length ? 'all done' : 'No transfers');
   $('#ttitle').textContent = 'Transfers' + (all.length ? ` (${all.length})` : '');
   $('#journalPill').textContent = act.some(j => j.to_apfs) ? 'Undo journal: armed' : 'Undo journal: clean';
   $('#stNote').textContent = act.some(j => j.to_apfs) ? 'Do not unplug the disk' : 'Write verification is on';
