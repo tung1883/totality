@@ -77,13 +77,17 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
         return Err("That process cannot be ended from here.".into());
     }
     unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        let h = OpenProcess(PROCESS_TERMINATE | 0x0010_0000, 0, pid); // 0x100000 = SYNCHRONIZE
         if h.is_null() {
             let e = GetLastError();
             return Err(if e == 5 { "Windows refused (access denied). Restart Block as Administrator to end this one.".into() } else { format!("could not open the process (error {e})") });
         }
         let ok = TerminateProcess(h, 1) != 0;
         let e = GetLastError();
+        if ok {
+            // return only once it is really gone, so the next in-use check no longer lists it
+            windows_sys::Win32::System::Threading::WaitForSingleObject(h, 3000);
+        }
         CloseHandle(h);
         if ok {
             Ok(())
@@ -191,4 +195,29 @@ pub fn processes_in_folders(dirs: &[PathBuf]) -> Vec<Proc> {
         CloseHandle(snap);
     }
     out
+}
+
+/// Move items to the Recycle Bin (permanent only where Windows has no bin for the drive).
+pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+    if paths.is_empty() {
+        return Ok(());
+    }
+    // pFrom is a list of NUL-terminated paths ending with an extra NUL
+    let mut from: Vec<u16> = Vec::new();
+    for p in paths {
+        from.extend(wide(p));
+    }
+    from.push(0);
+    unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+        let rc = SHFileOperationW(&mut op);
+        if rc != 0 || op.fAnyOperationsAborted != 0 {
+            return Err(format!("could not move to the Recycle Bin (error {rc:#x}); something may still be using it"));
+        }
+    }
+    Ok(())
 }

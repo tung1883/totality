@@ -707,20 +707,28 @@ impl Service {
         }
     }
 
-    /// Delete. PC: permanent. APFS: a copy of every file is kept in the disk-trash folder first.
+    /// Delete. PC: to the Recycle Bin. APFS: a copy of every file is kept in the disk-trash folder first.
     pub fn delete(&self, location: &str, path: &str, names: &[String]) -> SResult<()> {
         match parse_loc(location)? {
             Loc::Pc(drive) => {
                 let dir = Self::pc_path(&drive, path)?;
-                for n in names {
-                    let p = dir.join(n);
-                    if std::fs::symlink_metadata(&p)?.is_dir() {
-                        std::fs::remove_dir_all(&p)?;
-                    } else {
-                        std::fs::remove_file(&p)?;
-                    }
+                #[cfg(windows)]
+                {
+                    let paths: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
+                    apfs_win::locks::recycle(&paths).map_err(|m| ServiceError::new("Io", m))
                 }
-                Ok(())
+                #[cfg(not(windows))]
+                {
+                    for n in names {
+                        let p = dir.join(n);
+                        if std::fs::symlink_metadata(&p)?.is_dir() {
+                            std::fs::remove_dir_all(&p)?;
+                        } else {
+                            std::fs::remove_file(&p)?;
+                        }
+                    }
+                    Ok(())
+                }
             }
             _ => {
                 let vol = self.vol(location)?;

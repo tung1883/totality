@@ -428,7 +428,7 @@ function fullPath(name) {
 /* Explorer-style menu: items depend on what is selected (nothing = the folder background). For PC files the
    shell's own entries (Send to, 7-Zip, Git, Share...) are read from Windows and drawn at the bottom. The menu opens
    complete: the shell entries are fetched when the selection changes, so the right-click usually finds them ready. */
-const inUseHtml = users => users.length ? '<div class="lbl">In use by</div>' + users.map(u => `<div class="inuse" data-k="${u.pid}" data-kn="${esc(u.name)}" title="End this program so the file is released"><span>${esc(u.name)} <span class="kb">PID ${u.pid}</span></span><span class="endtask">End task</span></div>`).join('') + '<hr>' : '';
+const inUseHtml = users => users.length ? (endTask.list = users, '<div class="lbl">In use by</div>') + (users.length > 1 ? '<div class="inuse" data-k="all" data-kn="all" title="End every program listed below"><span>All of these</span><span class="endtask">End all</span></div>' : '') + users.map(u => `<div class="inuse" data-k="${u.pid}" data-kn="${esc(u.name)}" title="End this program so the file is released"><span>${esc(u.name)} <span class="kb">PID ${u.pid}</span></span><span class="endtask">End task</span></div>`).join('') + '<hr>' : '';
 function usersFetch() {
   const key = shellKey(), now = Date.now();
   if (!usersFetch.p || usersFetch.key !== key || now - usersFetch.t > 4000) { // locks change: never trust an old answer for long
@@ -502,7 +502,7 @@ async function ctxMenu(x, y) {
       return;
     }
     const k = e.target.closest('div[data-k]');
-    if (k) { m.style.display = 'none'; endTask(+k.dataset.k, k.dataset.kn); return; }
+    if (k) { m.style.display = 'none'; endTask(k.dataset.k === 'all' ? 'all' : +k.dataset.k, k.dataset.kn); return; }
     const d = e.target.closest('div[data-a],div[data-c]'); if (!d || d.classList.contains('dis')) return;
     m.style.display = 'none';
     if (d.dataset.c) runShell(+d.dataset.c); else acts[d.dataset.a]?.();
@@ -521,8 +521,14 @@ const shellRow = i => i.sep ? '<hr>' : i.sub && i.sub.length
   : i.expand ? `<div class="hs" data-x="${i.expand}"><div class="hh"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span><span class="kb">▸</span></div><div class="subctx"><div class="dis sub-note">Loading…</div></div></div>`
   : `<div data-c="${i.id}" class="${i.disabled ? 'dis' : ''}"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span></div>`;
 function endTask(pid, name) {
-  confirmDlg(`End “${name}”?`, 'The program closes right away. Anything unsaved in it is lost.', 'End task', async () => {
-    try { await call('kill_process', { pid }); toast(`Ended ${name}`); } catch (e) { fail(e); }
+  const all = pid === 'all', list = all ? (endTask.list || []) : [{ pid, name }];
+  if (!list.length) return;
+  const title = all ? `End ${list.length} programs?` : `End “${name}”?`;
+  confirmDlg(title, 'The program closes right away. Anything unsaved in it is lost.', 'End task', async () => {
+    let done = 0;
+    for (const u of list) { try { await call('kill_process', { pid: u.pid }); done++; } catch (e) { fail(e); } }
+    usersFetch.p = null; // the in-use answer is stale now
+    if (done) toast(all ? `Ended ${done} programs` : `Ended ${name}`);
   });
 }
 async function runShell(id) {
@@ -741,7 +747,7 @@ function askDelete() {
   const apfs = isApfs(S.view.loc), names = [...S.sel];
   if (apfs && S.rw === 'ro') { toast('Mac disks are read-only'); return; }
   confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?',
-    apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'This permanently deletes the selected items from the PC.', 'Delete', async () => {
+    apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
       try { await call('delete', { location: S.view.loc, path: pstr(S.view.path), names }); } catch (e) { return fail(e); }
       S.sel.clear(); await refreshAll(); toast('Deleted');
     });
