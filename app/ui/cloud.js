@@ -109,7 +109,7 @@ async function clCheckAll(names) {
       const st = CL.status[a.name];
       if (!names && st && !st.busy && Date.now() - st.at < 300000) continue;
       CL.status[a.name] = { busy: true, at: Date.now() }; clDraw();
-      try { const r = await call('cloud_test', { name: a.name }); CL.status[a.name] = { ...r, at: Date.now() }; } catch (e) { CL.status[a.name] = { ok: false, error: errText(e), at: Date.now() }; }
+      try { const r = await call('cloud_test', { name: a.name, fresh: !!names }); CL.status[a.name] = { ...r, at: Date.now() }; } catch (e) { CL.status[a.name] = { ok: false, error: errText(e), at: Date.now() }; }
       clDraw(); if (CL.sheet?.mode === 'acct') clSheet();
     }
   } finally { CL.checking = false; }

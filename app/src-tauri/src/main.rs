@@ -104,8 +104,13 @@ fn cloud_accounts(s: St) -> SResult<Value> {
 }
 
 #[tauri::command(async)]
-fn cloud_test(s: St, name: String) -> SResult<Value> {
-    s.svc.cloud_test(&name)
+fn cloud_test(s: St, name: String, fresh: Option<bool>) -> SResult<Value> {
+    s.svc.cloud_test(&name, fresh.unwrap_or(false))
+}
+
+#[tauri::command]
+fn cloud_refresh(s: St, location: String) {
+    s.svc.cloud_refresh(&location)
 }
 
 #[tauri::command(async)]
@@ -369,6 +374,7 @@ fn main() {
             cloud_providers,
             cloud_accounts,
             cloud_test,
+            cloud_refresh,
             cloud_add,
             cloud_encrypt,
             cloud_authorize,

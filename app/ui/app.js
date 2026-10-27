@@ -43,7 +43,10 @@ const S = {
 };
 const loc = id => S.locs.find(l => l.id === id);
 const locLabel = (id, path) => (loc(id)?.label || id) + (path.length ? ' › ' + path.join(' › ') : '');
+/* a cloud account's logo (cloud.js), or a plain drive icon until that file has loaded */
+const cloudIc = l => typeof clLogo === 'function' ? clLogo(l.provider || 'crypt', 'xs') : diskIc('cloud');
 const isApfs = id => loc(id)?.kind === 'apfs';
+const isCloudLoc = id => loc(id)?.kind === 'cloud';
 
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('show'), 3200); }
 const errText = e => (e && e.message) ? e.message : String(e);
@@ -69,7 +72,7 @@ async function refreshLocations() {
 
 async function ensureConnected(id) {
   const l = loc(id);
-  if (!l || l.kind === 'pc' || l.connected) return true;
+  if (!l || l.kind === 'pc' || l.kind === 'cloud' || l.connected) return true;
   try {
     const msg = await call('connect', { location: id, writable: S.rw === 'rw' });
     if (msg) toast(msg);
@@ -286,11 +289,12 @@ function renderTree() {
   const rows = [];
   const section = (title, kind) => {
     const ls = S.locs.filter(l => l.kind === kind);
-    if (!ls.length && kind === 'pc') return;
+    if (!ls.length && (kind === 'pc' || kind === 'cloud')) return;
     rows.push({ h: title });
     ls.forEach(l => {
-      const open = S.expanded.has(l.id) && (l.kind === 'pc' || l.connected);
-      rows.push({ rm: l.id.startsWith('img:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: l.kind === 'pc' || l.connected, open, icon: diskIc(l.kind), free: l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened'), kind: l.kind, dim: l.kind === 'apfs' && !l.connected });
+      const live = l.kind === 'pc' || l.kind === 'cloud' || l.connected;
+      const open = S.expanded.has(l.id) && live;
+      rows.push({ rm: l.id.startsWith('img:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: live, open, icon: l.kind === 'cloud' ? cloudIc(l) : diskIc(l.kind), free: l.kind === 'cloud' ? '' : l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened'), kind: l.kind, dim: l.kind === 'apfs' && !l.connected });
       if (open) { loadKids(l.id, []); treeRows(l.id, [], 1, rows); }
     });
     if (kind === 'apfs') rows.push({ addImg: true });
@@ -306,7 +310,7 @@ function renderTree() {
       if (open) { loadKids(q.location, q.path); treeRows(q.location, q.path, 1, rows); }
     });
   }
-  section('This PC', 'pc'); section('Mac-formatted disks', 'apfs');
+  section('This PC', 'pc'); section('Mac-formatted disks', 'apfs'); section('Cloud', 'cloud');
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
      <span class="car">${r.hasKids ? (r.open ? '▾' : '▸') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
@@ -348,7 +352,8 @@ const canThumb = e => !e.is_dir && e.size > 0 && e.size <= THUMB_MAX && IMG_EXT.
 /* 'img' = decode in the webview, 'shell' = ask Windows, 'icon' = file-type icon only, null = folder / no extension */
 const thumbKind = e => e.is_dir || !extOf(e.name) ? null : canThumb(e) ? 'img' : (SHELL_EXT.has(extOf(e.name)) && e.size > 0 && e.size <= SHELL_MAX) ? 'shell' : 'icon';
 const thumbUrl = new Map(), thumbBad = new Set(), iconUrl = new Map(), iconWait = new Map();
-const thumbKey = (l, dir, e) => `${l}|${dir}|${e.name}|${e.mtime}|${e.size}`;
+/* the 2 marks cloud keys made after previews worked there: an earlier build cached "no thumbnail" for every cloud picture */
+const thumbKey = (l, dir, e) => `${l.startsWith('cloud:') ? '2|' : ''}${l}|${dir}|${e.name}|${e.mtime}|${e.size}`;
 let idbP = null;
 const idb = () => idbP || (idbP = new Promise(res => { try { const r = indexedDB.open('block-thumbs', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } }));
 async function idbGet(k) { const d = await idb(); return d ? new Promise(res => { try { const q = d.transaction('t').objectStore('t').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } }) : null; }
@@ -635,8 +640,10 @@ async function openSel(withDlg = false) {
   const files = sel.filter(e => !e.is_dir);
   if (!files.length) return;
   if (files.length > 8) { toast('Select fewer files to open at once'); return; }
+  if (!withDlg && files.length === 1 && window.quickLook?.(files[0].name)) return;
   for (const f of files) {
-    if (!isPc(S.view.loc)) toast(`Opening ${f.name}… (a read-only copy; changes are not saved to the disk)`);
+    if (isCloudLoc(S.view.loc)) toast(`Downloading ${f.name}… (a copy; changes are not uploaded)`);
+    else if (!isPc(S.view.loc)) toast(`Opening ${f.name}… (a read-only copy; changes are not saved to the disk)`);
     try { await call('open_item', { location: S.view.loc, path: pstr(S.view.path), name: f.name, with: withDlg }); } catch (e) { fail(e); }
   }
 }
@@ -652,7 +659,7 @@ async function revealSel() {
 /* rename (PC only: the Mac-disk writer has no rename yet) */
 function openRename() {
   const sel = selEntries(); if (sel.length !== 1) { toast('Select one item to rename'); return; }
-  if (!isPc(S.view.loc)) { toast('Renaming on Mac disks is not supported yet.'); return; }
+  if (!isPc(S.view.loc) && !isCloudLoc(S.view.loc)) { toast('Renaming on Mac disks is not supported yet.'); return; }
   const n = sel[0].name; $('#renName').value = n; $('#renNote').textContent = ''; $('#ovRename').classList.add('show');
   setTimeout(() => { const i = $('#renName'); i.focus(); const dot = sel[0].is_dir ? -1 : n.lastIndexOf('.'); i.setSelectionRange(0, dot > 0 ? dot : n.length); }, 30);
 }
@@ -702,6 +709,7 @@ document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if ((e.ctrlKey || e.metaKey) && e.key === 'c') doCopy();
   if ((e.ctrlKey || e.metaKey) && e.key === 'v') doPaste();
+  if (e.key === ' ' && S.sel.size === 1 && !S.results && isCloudLoc(S.view.loc) && !document.querySelector('.overlay.show')) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
   if (e.key === 'Delete') askDelete();
   if (e.key === 'F5') refreshAll();
   if (S.results) return;
@@ -788,6 +796,7 @@ $('#thead').onclick = e => { if (e.target.closest('#btnClear')) return; const l 
 $('#btnClear').onclick = e => { e.stopPropagation(); [...S.jobs.values()].filter(j => finishedPhase(j.phase)).forEach(j => { document.getElementById('job' + j.id)?.remove(); S.jobs.delete(j.id); }); summarize(); };
 
 async function refreshAll() {
+  if (isCloudLoc(S.view.loc)) await call('cloud_refresh', { location: S.view.loc }).catch(() => { });
   S.kids.clear();
   S.locs = await call('list_locations');
   await loadDir(); renderAll();
@@ -835,10 +844,10 @@ function confirmDlg(title, body, yes, cb) {
 }
 function askDelete() {
   if (!S.sel.size) { toast('Select something first'); return; }
-  const apfs = isApfs(S.view.loc), names = [...S.sel];
+  const apfs = isApfs(S.view.loc), cloud = isCloudLoc(S.view.loc), names = [...S.sel];
   if (apfs && S.rw === 'ro') { toast('Mac disks are read-only'); return; }
   confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?',
-    apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
+    cloud ? 'The selected items are moved to a .block-trash folder in this cloud account, so you can still get them back from there.' : apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
       try { await call('delete', { location: S.view.loc, path: pstr(S.view.path), names }); } catch (e) { return fail(e); }
       S.sel.clear(); await refreshAll(); toast('Deleted');
     });
@@ -1026,6 +1035,10 @@ async function autoOpenDisks(show) {
   try { S.info = await call('app_info'); } catch (e) { }
   $('#adminPill').style.display = S.info.admin ? '' : 'none'; mountUi();
   $$('#rwToggle button').forEach(b => b.classList.toggle('on', b.dataset.v === S.rw));
+  await T.event.listen('cloud:listing', e => {
+    const d = e.payload || {};
+    if (S.view.loc === d.location && pstr(S.view.path) === (d.path || '')) loadDir().then(renderAll);
+  });
   await T.event.listen('job:update', e => {
     const j = e.payload; drawJob(j);
     if (finishedPhase(j.phase)) { if (j.phase === 'done') toast('Done: ' + j.title); else if (j.phase === 'failed') toast(j.message); }

@@ -55,13 +55,16 @@ pub type SResult<T> = std::result::Result<T, ServiceError>;
 pub struct Location {
     pub id: String,
     pub label: String,
-    /// "pc" or "apfs"
+    /// "pc", "apfs" or "cloud"
     pub kind: String,
     pub free: Option<u64>,
     pub total: Option<u64>,
     pub connected: bool,
     pub writable: bool,
     pub needs_admin: bool,
+    /// rclone backend of a cloud account (`mega`, `drive`...)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -225,6 +228,8 @@ enum Loc {
     Pc(String),
     Disk(u32, u32),
     Image(String),
+    /// an rclone account, `cloud:<remote>:`
+    Cloud,
 }
 
 fn parse_loc(id: &str) -> SResult<Loc> {
@@ -240,11 +245,18 @@ fn parse_loc(id: &str) -> SResult<Loc> {
     if let Some(p) = id.strip_prefix("img:") {
         return Ok(Loc::Image(p.to_string()));
     }
+    if id.starts_with(block_cloud::PREFIX) && id.len() > block_cloud::PREFIX.len() {
+        return Ok(Loc::Cloud);
+    }
     Err(ServiceError::new("Apfs", format!("unknown location {id}")))
 }
 
+fn is_cloud(id: &str) -> bool {
+    id.starts_with(block_cloud::PREFIX)
+}
+
 fn is_apfs(id: &str) -> bool {
-    !id.starts_with("pc:")
+    !id.starts_with("pc:") && !is_cloud(id)
 }
 
 // -- index sources -------------------------------------------------------------------------------------
@@ -516,6 +528,17 @@ struct Inner {
     cloud_auth: Mutex<Option<CancelToken>>,
     /// `rclone config providers`, read once
     cloud_providers: Mutex<Option<Value>>,
+    /// accounts shown as disks: (remote name, label, provider type); cleared whenever accounts change
+    cloud_disks: Mutex<Option<Vec<(String, String, String)>>>,
+    /// background `rclone rcd` that keeps cloud logins open between folder views
+    cloud_daemon: Mutex<Option<Arc<block_cloud::Daemon>>>,
+    cloud_daemon_failed: std::sync::atomic::AtomicBool,
+    /// accounts were already logged in once in the background since the last change
+    cloud_warmed: std::sync::atomic::AtomicBool,
+    /// recent folder listings of cloud accounts, keyed `location \0 path`
+    cloud_ls: Mutex<HashMap<String, (Instant, Vec<ListedEntry>)>>,
+    /// listing keys being re-read in the background right now
+    cloud_ls_busy: Mutex<HashSet<String>>,
     emit: EmitFn,
 }
 
@@ -542,6 +565,12 @@ impl Service {
                 next_job: AtomicU64::new(1),
                 cloud_auth: Mutex::new(None),
                 cloud_providers: Mutex::new(None),
+                cloud_disks: Mutex::new(None),
+                cloud_daemon: Mutex::new(None),
+                cloud_daemon_failed: std::sync::atomic::AtomicBool::new(false),
+                cloud_warmed: std::sync::atomic::AtomicBool::new(false),
+                cloud_ls: Mutex::new(HashMap::new()),
+                cloud_ls_busy: Mutex::new(HashSet::new()),
                 emit,
             }),
         }
@@ -588,6 +617,7 @@ impl Service {
                     connected: true,
                     writable: true,
                     needs_admin: false,
+                    provider: None,
                 });
             }
             let admin = block_win::is_admin();
@@ -602,7 +632,156 @@ impl Service {
             let name = Path::new(img).file_name().map_or(img.clone(), |n| n.to_string_lossy().into_owned());
             out.push(self.apfs_location(format!("img:{img}"), format!("{name} (image)"), false));
         }
+        for (name, label, kind) in self.cloud_disks() {
+            out.push(Location { id: format!("{}{name}:", block_cloud::PREFIX), label, kind: "cloud".into(), provider: Some(kind), free: None, total: None, connected: true, writable: true, needs_admin: false });
+        }
         out
+    }
+
+    /// Cloud accounts as disks. Read from rclone once, then served from memory until an account changes.
+    fn cloud_disks(&self) -> Vec<(String, String, String)> {
+        if let Some(v) = self.inner.cloud_disks.lock().unwrap().clone() {
+            return v;
+        }
+        let Ok(rc) = self.rclone() else { return Vec::new() };
+        let Ok(dump) = rc.config_dump() else { return Vec::new() };
+        let cfg = self.get_settings();
+        let mut v: Vec<(String, String, String)> = dump
+            .iter()
+            .map(|(n, o)| {
+                let kind = o.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+                let label = cfg.pointer(&format!("/cloud/labels/{n}")).and_then(Value::as_str).unwrap_or(n).to_string();
+                (n.clone(), label, kind)
+            })
+            .collect();
+        // an encrypted folder wears the logo of the account it sits on
+        let types: HashMap<String, String> = v.iter().map(|(n, _, k)| (n.clone(), k.clone())).collect();
+        for (n, _, k) in v.iter_mut() {
+            if k == "crypt" {
+                let parent = dump.get(n.as_str()).and_then(|o| o.get("remote")).and_then(Value::as_str).and_then(|r| r.split(':').next());
+                if let Some(t) = parent.and_then(|p| types.get(p)) {
+                    *k = t.clone();
+                }
+            }
+        }
+        v.sort_by_key(|(n, ..)| n.to_lowercase());
+        *self.inner.cloud_disks.lock().unwrap() = Some(v.clone());
+        self.cloud_warm(&v);
+        v
+    }
+
+    /// Logs in to every account once in the background (one after the other, MEGA rate-limits logins), so the first
+    /// click on an account finds the session open instead of waiting for the login.
+    fn cloud_warm(&self, accounts: &[(String, String, String)]) {
+        if accounts.is_empty() || self.inner.cloud_warmed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // MEGA limits how fast it accepts logins, so its accounts go one after another; every other provider logs in side by side
+        let (slow, fast): (Vec<_>, Vec<_>) = accounts.iter().map(|(n, _, k)| (n.clone(), k.clone())).partition(|(_, k)| k == "mega");
+        let warm = |svc: Service, names: Vec<String>| {
+            std::thread::spawn(move || {
+                for n in names {
+                    let t = Instant::now();
+                    let r = svc.cloud_list_now(&format!("{}{n}:", block_cloud::PREFIX), "");
+                    svc.dlog(&format!("cloud: warmed {n} in {} ms ({})", t.elapsed().as_millis(), if r.is_ok() { "ok" } else { "failed" }));
+                }
+            });
+        };
+        if !slow.is_empty() {
+            warm(self.clone(), slow.into_iter().map(|(n, _)| n).collect());
+        }
+        for (n, _) in fast {
+            warm(self.clone(), vec![n]);
+        }
+    }
+
+    /// Accounts were added, removed or re-signed: forget what was cached and restart the background rclone
+    /// (it reads its configuration once).
+    fn cloud_changed(&self) {
+        *self.inner.cloud_disks.lock().unwrap() = None;
+        *self.inner.cloud_daemon.lock().unwrap() = None;
+        self.inner.cloud_daemon_failed.store(false, Ordering::SeqCst);
+        self.inner.cloud_warmed.store(false, Ordering::SeqCst);
+        self.inner.cloud_ls.lock().unwrap().clear();
+        self.emit("locations:changed", json!({"reason": "cloud"}));
+    }
+
+    /// The running background rclone, started on first use. None when it cannot start (browsing then runs
+    /// rclone per folder, which is slower but works).
+    fn cloud_daemon(&self, rc: &block_cloud::Rclone) -> Option<Arc<block_cloud::Daemon>> {
+        if self.inner.cloud_daemon_failed.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut g = self.inner.cloud_daemon.lock().unwrap();
+        if let Some(d) = g.as_ref().filter(|d| d.alive()) {
+            return Some(d.clone());
+        }
+        *g = None;
+        match block_cloud::Daemon::start(rc, &self.inner.dir.join("cloud").join("rcd.pid")) {
+            Ok(d) => {
+                let d = Arc::new(d);
+                *g = Some(d.clone());
+                self.dlog("cloud: background rclone started");
+                Some(d)
+            }
+            Err(e) => {
+                self.inner.cloud_daemon_failed.store(true, Ordering::SeqCst);
+                self.dlog(&format!("cloud: background rclone failed ({e}); using one process per request"));
+                None
+            }
+        }
+    }
+
+    fn cloud_remote(&self, location: &str) -> SResult<block_cloud::CloudRemote> {
+        let rc = self.rclone()?;
+        let d = self.cloud_daemon(&rc);
+        Ok(block_cloud::CloudRemote::new(rc.with_daemon(d), location))
+    }
+
+    /// Forget the cached listings of one account (after a change, or when the user refreshes).
+    pub fn cloud_refresh(&self, location: &str) {
+        let prefix = format!("{location}\0");
+        self.inner.cloud_ls.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    /// A folder of a cloud account. Read in the last half minute: from memory. Read within the last hour: the old
+    /// listing is returned at once and re-read in the background (the UI is told if it changed). Otherwise read now.
+    fn cloud_list(&self, location: &str, path: &str) -> SResult<Vec<ListedEntry>> {
+        let path = clean_rel(path)?;
+        let key = format!("{location}\0{path}");
+        let hit = self.inner.cloud_ls.lock().unwrap().get(&key).map(|(at, v)| (at.elapsed().as_secs(), v.clone()));
+        match hit {
+            Some((age, v)) if age < 30 => return Ok(v),
+            Some((age, v)) if age < 3600 => {
+                if self.inner.cloud_ls_busy.lock().unwrap().insert(key.clone()) {
+                    let (svc, loc, p, old) = (self.clone(), location.to_string(), path.clone(), v.clone());
+                    std::thread::spawn(move || {
+                        if let Ok(fresh) = svc.cloud_list_now(&loc, &p) {
+                            let same = |a: &[ListedEntry], b: &[ListedEntry]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.name == y.name && x.size == y.size && x.mtime == y.mtime && x.is_dir == y.is_dir);
+                            if !same(&fresh, &old) {
+                                svc.emit("cloud:listing", json!({"location": loc, "path": p}));
+                            }
+                        }
+                        svc.inner.cloud_ls_busy.lock().unwrap().remove(&key);
+                    });
+                }
+                return Ok(v);
+            }
+            _ => {}
+        }
+        self.cloud_list_now(location, &path)
+    }
+
+    /// Reads a folder from the account and remembers it.
+    fn cloud_list_now(&self, location: &str, path: &str) -> SResult<Vec<ListedEntry>> {
+        let key = format!("{location}\0{path}");
+        let v: Vec<ListedEntry> = self.cloud_remote(location)?.list(path)?.into_iter().map(|e| ListedEntry { name: e.name, is_dir: e.is_dir, size: e.size, mtime: e.mtime }).collect();
+        let mut g = self.inner.cloud_ls.lock().unwrap();
+        if g.len() > 400 {
+            g.clear();
+        }
+        g.insert(key, (Instant::now(), v.clone()));
+        Ok(v)
     }
 
     /// Standard user folders and cloud sync folders (MEGA, OneDrive...), as a drive location plus folder path.
@@ -643,7 +822,7 @@ impl Service {
                 writable = true; // busy with a transfer: certainly connected
             }
         }
-        Location { id, label, kind: "apfs".into(), free, total, connected, writable, needs_admin }
+        Location { id, label, kind: "apfs".into(), free, total, connected, writable, needs_admin, provider: None }
     }
 
     /// Register a disk image file as a location (remembered between runs, like a plugged-in disk).
@@ -677,7 +856,7 @@ impl Service {
         self.disconnect(id)?;
         let trash = self.trash_dir();
         let (vol, restored): (Box<dyn Vol>, usize) = match parse_loc(id)? {
-            Loc::Pc(_) => return Err(ServiceError::new("Apfs", "PC drives need no connection")),
+            Loc::Pc(_) | Loc::Cloud => return Err(ServiceError::new("Apfs", "This location needs no connection")),
             Loc::Image(p) => {
                 let dev = FileDevice::open(&p, writable)?;
                 let (s, n) = Session::open(dev, format!("{p}.undo"), writable, trash)?;
@@ -742,6 +921,7 @@ impl Service {
                 }
                 v
             }
+            Loc::Cloud => self.cloud_list(location, path)?,
             _ => {
                 let vol = self.vol(location)?;
                 let mut vol = vol.lock().unwrap();
@@ -761,6 +941,17 @@ impl Service {
                     return Err(ServiceError::new("Unsupported", "file is too large for a preview"));
                 }
                 Ok(std::fs::read(p)?)
+            }
+            Loc::Cloud => {
+                let rel = clean_rel(path)?;
+                let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
+                // the folder listing (usually cached) tells the size, so a big file is refused before any download
+                let size = self.cloud_list(location, dir)?.into_iter().find(|e| !e.is_dir && common::key(&e.name) == common::key(name)).map(|e| e.size);
+                match size {
+                    None => Err(ServiceError::new("Io", "file not found")),
+                    Some(n) if n > max => Err(ServiceError::new("Unsupported", "file is too large for a preview")),
+                    Some(_) => Ok(self.cloud_remote(location)?.read(&rel, max)?),
+                }
             }
             _ => {
                 let vol = self.vol(location)?;
@@ -869,6 +1060,17 @@ impl Service {
                 }
                 Ok(std::fs::rename(dir.join(old), dir.join(new))?)
             }
+            Loc::Cloud => {
+                let rc = self.cloud_remote(location)?;
+                let base = clean_rel(path)?;
+                let key = common::key(new).to_lowercase();
+                if !old.eq_ignore_ascii_case(new) && rc.list(&base)?.iter().any(|e| common::key(&e.name).to_lowercase() == key) {
+                    return Err(ServiceError::new("Io", "An item with that name already exists."));
+                }
+                let r = rc.rename(&join(&base, old), &join(&base, new));
+                self.cloud_refresh(location);
+                Ok(r?)
+            }
             _ => Err(ServiceError::new("Unsupported", "Renaming on Mac disks is not supported yet.")),
         }
     }
@@ -895,6 +1097,24 @@ impl Service {
                 let dir = Self::pc_path(&d, path)?;
                 for n in names {
                     walk(&dir.join(n), &mut files, &mut folders, &mut bytes);
+                }
+            }
+            Loc::Cloud => {
+                let rc = self.cloud_remote(location)?;
+                let base = clean_rel(path)?;
+                let listing = rc.list(&base)?;
+                for n in names {
+                    let key = common::key(n);
+                    let Some(e) = listing.iter().find(|e| common::key(&e.name) == key) else { continue };
+                    if e.is_dir {
+                        folders += 1;
+                        let (count, b) = rc.size(&join(&base, n))?;
+                        files += count;
+                        bytes += b;
+                    } else {
+                        files += 1;
+                        bytes += e.size;
+                    }
                 }
             }
             _ => {
@@ -1030,6 +1250,12 @@ impl Service {
         }
         match parse_loc(location)? {
             Loc::Pc(drive) => Ok(std::fs::create_dir(Self::pc_path(&drive, path)?.join(name))?),
+            Loc::Cloud => {
+                let mut rc = self.cloud_remote(location)?;
+                let r = rc.mkdir(&join(&clean_rel(path)?, name));
+                self.cloud_refresh(location);
+                Ok(r?)
+            }
             _ => {
                 let vol = self.vol(location)?;
                 let mut vol = vol.lock().unwrap();
@@ -1065,6 +1291,13 @@ impl Service {
                     Ok(())
                 }
             }
+            Loc::Cloud => {
+                // kept in a dated folder of the same account, so a mistaken delete can be undone from the cloud
+                let rc = self.cloud_remote(location)?;
+                let r = rc.move_to_trash(&clean_rel(path)?, names, &format!(".block-trash/{}", block_sync::stamp_now()));
+                self.cloud_refresh(location);
+                Ok(r?)
+            }
             _ => {
                 let vol = self.vol(location)?;
                 let mut vol = vol.lock().unwrap();
@@ -1097,7 +1330,8 @@ impl Service {
         let existing: HashSet<String> = match self.list_dir(&dst.location, &dst.path) {
             Ok(v) => v.into_iter().map(|e| common::key(&e.name).to_lowercase()).collect(),
             Err(e) if is_apfs(&dst.location) && e.message.starts_with("no such") => HashSet::new(),
-            Err(e) if !is_apfs(&dst.location) && e.kind == "Io" => HashSet::new(),
+            Err(e) if !is_apfs(&dst.location) && !is_cloud(&dst.location) && e.kind == "Io" => HashSet::new(),
+            Err(e) if is_cloud(&dst.location) && is_missing_dir(&e.message) => HashSet::new(),
             Err(e) => return Err(e),
         };
         Ok(names.iter().filter(|n| existing.contains(&common::key(n).to_lowercase())).cloned().collect())
@@ -1153,6 +1387,8 @@ impl Service {
                 }
             }
             svc.inner.jobs.lock().unwrap().remove(&id);
+            svc.cloud_refresh(&req.dst.location);
+            svc.cloud_refresh(&req.src.location);
             svc.emit("job:update", json!(fin));
             svc.emit("locations:changed", json!({"reason": "transfer"}));
         });
@@ -1201,11 +1437,13 @@ impl Service {
 
     fn run_transfer_inner(&self, req: &TransferReq, cancel: &CancelToken, progress: &dyn Progress) -> SResult<()> {
         let policy = req.policy.as_deref().unwrap_or("replace");
+        self.cloud_refresh(&req.dst.location);
         let dst_existing: HashSet<String> = match self.list_dir(&req.dst.location, &req.dst.path) {
             Ok(v) => v.into_iter().map(|e| common::key(&e.name).to_lowercase()).collect(),
             // a destination folder that does not exist yet is created by the transfer
             Err(e) if is_apfs(&req.dst.location) && e.message.starts_with("no such") => HashSet::new(),
-            Err(e) if !is_apfs(&req.dst.location) && e.kind == "Io" => HashSet::new(),
+            Err(e) if !is_apfs(&req.dst.location) && !is_cloud(&req.dst.location) && e.kind == "Io" => HashSet::new(),
+            Err(e) if is_cloud(&req.dst.location) && is_missing_dir(&e.message) => HashSet::new(),
             Err(e) => return Err(e),
         };
         // top-level plan: (source name, destination name)
@@ -1257,6 +1495,20 @@ impl Service {
     }
 
     fn push_from_pc(&self, root: &Path, top: &[(String, String)], dst_loc: &str, dst_rel: &str, progress: &dyn Progress, cancel: &CancelToken) -> SResult<()> {
+        if is_cloud(dst_loc) {
+            let mut rc = self.cloud_remote(dst_loc)?;
+            let mut pairs = Vec::new();
+            for (s, d) in top {
+                for (local, arc) in expand_local(root, std::slice::from_ref(s))? {
+                    if !root.join(&local).is_file() {
+                        continue; // rclone copies files; their folders are created on the way
+                    }
+                    let arc = if arc == *s { d.clone() } else { format!("{d}{}", &arc[s.len()..]) };
+                    pairs.push((local, arc));
+                }
+            }
+            return Ok(rc.push(root, &pairs, dst_rel, progress, cancel)?);
+        }
         let vol = self.vol(dst_loc)?;
         let mut vol = vol.lock().unwrap();
         if !vol.writable() {
@@ -1277,6 +1529,31 @@ impl Service {
     }
 
     fn pull_to_pc(&self, src_loc: &str, src_rel: &str, top: &[(String, String)], droot: &Path, progress: &dyn Progress, cancel: &CancelToken) -> SResult<()> {
+        if is_cloud(src_loc) {
+            let mut rc = self.cloud_remote(src_loc)?;
+            let listing = rc.list(src_rel)?;
+            let mut names = Vec::new();
+            let mut rename = BTreeMap::new();
+            for (s, d) in top {
+                let key = common::key(s);
+                let is_dir = listing.iter().any(|e| common::key(&e.name) == key && e.is_dir);
+                if !is_dir {
+                    names.push(s.clone());
+                    if s != d {
+                        rename.insert(s.clone(), d.clone());
+                    }
+                    continue;
+                }
+                for e in rc.tree(&join(src_rel, s))?.values().filter(|e| !e.is_dir()) {
+                    let full = join(s, &e.name);
+                    if s != d {
+                        rename.insert(full.clone(), join(d, &e.name));
+                    }
+                    names.push(full);
+                }
+            }
+            return Ok(rc.pull(&names, droot, src_rel, &rename, progress, cancel)?);
+        }
         let vol = self.vol(src_loc)?;
         let mut vol = vol.lock().unwrap();
         let mut names = Vec::new();
@@ -1333,6 +1610,7 @@ impl Service {
     /// Downloads rclone into the data folder (the user asked for it in the Sync dialog).
     pub fn cloud_install(&self) -> SResult<()> {
         block_cloud::install(&self.inner.dir.join("cloud"))?;
+        self.cloud_changed();
         Ok(())
     }
 
@@ -1367,8 +1645,11 @@ impl Service {
     }
 
     /// Logs in and reads the storage usage. Failures come back as `{ok: false, error}` so the UI can show them inline.
-    pub fn cloud_test(&self, name: &str) -> SResult<Value> {
-        Ok(match self.rclone()?.about(name) {
+    pub fn cloud_test(&self, name: &str, fresh: bool) -> SResult<Value> {
+        let rc = self.rclone()?;
+        // `fresh` logs in from scratch (the Test button); the status check on the tiles reuses the open session
+        let r = if fresh { rc.about_fresh(name) } else { rc.with_daemon(self.cloud_daemon(&self.rclone()?)).about(name) };
+        Ok(match r {
             Ok(q) => json!({"ok": true, "used": q.used, "total": q.total}),
             Err(e) => json!({"ok": false, "error": e.to_string()}),
         })
@@ -1400,6 +1681,7 @@ impl Service {
             rc.config_delete(&name)?;
         }
         rc.config_create(&name, kind, &p)?;
+        self.cloud_changed();
         let q = match rc.about(&name) {
             Ok(q) => q,
             Err(e) => {
@@ -1422,6 +1704,7 @@ impl Service {
             }
             crypt = json!(cname);
         }
+        self.cloud_changed();
         Ok(json!({"name": name, "used": q.used, "total": q.total, "crypt": crypt}))
     }
 
@@ -1438,6 +1721,7 @@ impl Service {
             i += 1;
         }
         rc.create_crypt(&n, parent, folder, password, salt)?;
+        self.cloud_changed();
         Ok(n)
     }
 
@@ -1475,6 +1759,7 @@ impl Service {
             });
             self.set_settings(cfg)?;
         }
+        self.cloud_changed();
         Ok(gone)
     }
 
@@ -1496,14 +1781,16 @@ impl Service {
         } else {
             cfg["cloud"]["labels"][name] = json!(label);
         }
-        self.set_settings(cfg)
+        self.set_settings(cfg)?;
+        self.cloud_changed();
+        Ok(())
     }
 
     /// What a sync would do, as grouped lists of relative paths.
     pub fn sync_preview(&self, p: &SyncPair, force: bool) -> SResult<Value> {
         let pair = self.pair_of(p)?;
         let (plan, _, _) = if p.location.starts_with(block_cloud::PREFIX) {
-            let mut cloud = block_cloud::CloudRemote::new(self.rclone()?, &p.location);
+            let mut cloud = self.cloud_remote(&p.location)?;
             block_sync::plan(&mut cloud, &pair, force)?
         } else {
             let vol = self.vol(&p.location)?;
@@ -1517,7 +1804,7 @@ impl Service {
         let pair = self.pair_of(p)?;
         let is_cloud = p.location.starts_with(block_cloud::PREFIX);
         let vol = if is_cloud { None } else { Some(self.vol(&p.location)?) };
-        let mut cloud = if is_cloud { Some(block_cloud::CloudRemote::new(self.rclone()?, &p.location)) } else { None };
+        let mut cloud = if is_cloud { Some(self.cloud_remote(&p.location)?) } else { None };
         let id = self.inner.next_job.fetch_add(1, Ordering::SeqCst);
         let cancel = CancelToken::new();
         self.inner.jobs.lock().unwrap().insert(id, cancel.clone());
@@ -1557,6 +1844,7 @@ impl Service {
                 }
             }
             svc.inner.jobs.lock().unwrap().remove(&id);
+            svc.cloud_refresh(&p_location);
             svc.emit("job:update", json!(fin));
             svc.emit("locations:changed", json!({"reason": "sync"}));
         });
@@ -2184,6 +2472,12 @@ fn menu_json(items: &[block_win::shell::MenuItem], top: bool) -> Vec<Value> {
         out.pop();
     }
     out
+}
+
+/// rclone's wording for a folder that does not exist (yet).
+fn is_missing_dir(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("directory not found") || m.contains("not found") || m.contains("doesn't exist") || m.contains("does not exist")
 }
 
 fn is_dir_in(vol: &mut dyn Vol, base: &str, name: &str) -> block_core::Result<bool> {
