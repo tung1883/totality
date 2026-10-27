@@ -94,18 +94,39 @@ switched on in Settings) and of every connected Mac disk, and keeps the index cu
 
 ### Search syntax
 
+The `?` button next to the search box shows this table. Terms combine with AND.
+
 | Write | Matches |
 |---|---|
-| `report invoice` | names containing both words (any order, any case; accents are kept: `café` is not `cafe`) |
-| `"annual report"` | the exact phrase |
-| `img_*.jpg`, `no?es` | `*` any run of characters, `?` one character |
+| `report invoice` | names containing both words, any order, any case; accents are ignored (`cafe` finds `Café`) |
+| `"annual report"` | the exact phrase (a quoted token is always text, never a keyword) |
+| `img_*.jpg`, `no?es` | `*` any run of characters, `?` one character; the whole name must fit |
 | `ext:pdf`, `ext:jpg,png` | extension (several with commas) |
-| `size:>10mb`, `size:<1kb`, `size:=0` | size (`b kb mb gb tb`; files only) |
-| `date:2026-05-05`, `date:>2026-01-01`, `date:<=2025-12` | modification date (day, month or year) |
-| `folder:` / `file:` | only folders / only files |
+| `size:>10mb`, `size:1mb..4gb`, `size:=0` | size (`b kb mb gb tb`); a folder's size is everything below it |
+| `date:2026-05-05`, `date:2026-05`, `date:>2026-01-01`, `date:2025-03..2025-06` | modification date: a day, month or year; ranges include both ends (`dm:` is the same) |
+| `len:>40`, `len:5..10` | length of the name in characters |
+| `folder:` / `file:` | only folders / only files (`folder:docs` also needs `docs` in the name) |
+| `attrib:h`, `attrib:hs`, `attrib:!r` | hidden, system, read-only, `d` folder; every letter must hold, `!` or `-` negates the next letter |
+| `parent:docs/work`, `infolder:docs` | items directly in that folder / anywhere below it (a drive such as `C:\Users\me` limits the search to that drive) |
+| `regex:^img_\d+`, `regex:"a b"` | a regular expression on the name (quote it if it has spaces); case-insensitive unless `case:` is on; a bad one shows its error |
+| `path:docs`, `docs/work`, `docs\work` | match the whole path; a term with a `/` or `\` in it is a path match automatically |
+| `case:Foo`, `ww:test`, `diacritics:café` | case-sensitive, whole word (letters, digits and `_` are word characters), accents must match |
+| `nocase:`, `noww:`, `noregex:`, `nopath:`, `nodiacritics:` | turn a modifier off again |
+| `content:"some text"` | text inside the files, see below |
 
-Terms combine with AND. Everything else from the plan (regex, `path:`, case/whole-word modifiers, `attrib:`, content search,
-saved searches) is not built yet.
+A modifier written on its own (`case: report .txt`) applies to every term after it; in front of a term (`case:Report`) it
+applies to that term only.
+
+**Looking inside files.** `content:text` (or the *In files* button, which turns the plain words of your search into the
+text to look for) opens the files the rest of the search leaves and reports the ones that contain the text,
+case-insensitively, while it reads: the status line shows the progress and matches appear as they are found. It
+understands UTF-8 and UTF-16 (with a BOM), skips files that look binary, and reads at most the first 64 MB of a file.
+Name the files with a word, `ext:`, `parent:`, `size:` or `date:` first: without any such condition it refuses to start
+on more than 5,000 files, with one on more than 100,000. A new search cancels the running one. The text itself is not
+indexed, so this is as fast as reading the files is.
+
+**Highlights, saved searches.** The matched part of each name is highlighted. The star button keeps saved searches (text,
+scope and sort) and the last 20 searches; both are stored in the settings file.
 
 ### From anywhere: hotkey, tray, quick window
 
@@ -139,8 +160,7 @@ The request format (search, status, open, reveal, show, showitem) is documented 
 
 ## Known limits
 
-Search: no NTFS fast scan (needs administrator rights, not built), no regex / path / modifier syntax, no folder sizes, no
-content search, results capped at 5000. `PORT-NOTES.md` lists what was never run.
+Search: no NTFS fast scan (needs administrator rights, not built); content search reads files (no text index), results capped at 5000. `PORT-NOTES.md` lists what was never run.
 
 Not supported yet: files compressed by macOS (decmpfs), extended attributes/resource forks, rename, hard links,
 clones/shared extents on delete (refused), symlinks (skipped), more than one volume per container (first only),

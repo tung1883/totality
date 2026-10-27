@@ -9,10 +9,22 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+mod query;
+pub use query::Query;
+#[cfg(test)]
+use query::days_from_civil;
+
 pub const ROOT: u32 = 0;
 const NONE: u32 = u32::MAX;
 const DIR: u8 = 1;
 const DEAD: u8 = 2;
+/// file attributes the index keeps (for `attrib:`)
+pub const ATTR_HIDDEN: u8 = 4;
+pub const ATTR_SYSTEM: u8 = 8;
+pub const ATTR_READONLY: u8 = 16;
+const ATTR_MASK: u8 = ATTR_HIDDEN | ATTR_SYSTEM | ATTR_READONLY;
+/// set on the root item of a saved index whose folders carry the total size of what is below them
+const AGG: u8 = 32;
 const MAGIC: &[u8; 8] = b"BLKIDX1\0";
 
 /// One entry of a folder, as the volume reports it.
@@ -87,6 +99,8 @@ impl SortSpec {
 pub struct SearchResult {
     pub total: usize,
     pub hits: Vec<Hit>,
+    /// the query text itself is wrong (a bad regular expression, size, date ...): nothing was searched
+    pub error: Option<String>,
 }
 
 /// Text after the last dot of a (folded) name; empty when there is none.
@@ -113,12 +127,25 @@ pub struct Index {
     /// folder are found without scanning the whole index, which keeps live updates cheap
     first_child: Vec<u32>,
     next_sib: Vec<u32>,
+    /// folders hold the total size of the files below them (see `compute_folder_sizes`) and live updates keep it so
+    agg: bool,
     /// folded name -> id of the children of big folders touched by live updates (see `insert`); dropped by
     /// `drop_child_cache`, never saved
     child_cache: HashMap<u32, HashMap<String, u32>>,
 }
 
-fn fold(s: &str) -> String {
+/// A name the way it is matched: normalised, no case, no accents (`cafe` finds `Café`).
+pub(crate) fn fold(s: &str) -> String {
+    let f = fold_name(s, true);
+    if f.is_ascii() {
+        f
+    } else {
+        f.chars().filter(|&c| !query::is_mark(c)).collect()
+    }
+}
+
+/// Folded, but with the accents kept (for `diacritics:`).
+pub(crate) fn fold_keep(s: &str) -> String {
     fold_name(s, true)
 }
 
@@ -130,9 +157,14 @@ impl Index {
     }
 
     fn push(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64) -> u32 {
+        self.push_a(parent, name, is_dir, size, mtime, 0)
+    }
+
+    fn push_a(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64, attrs: u8) -> u32 {
         let id = self.parent.len() as u32;
         self.parent.push(parent);
-        self.flags.push(if is_dir { DIR } else { 0 });
+        self.flags.push((if is_dir { DIR } else { 0 }) | (attrs & ATTR_MASK));
+        let size = if is_dir && self.agg { 0 } else { size }; // a new folder is empty: what goes in adds to it
         self.size.push(size);
         self.mtime.push(mtime);
         self.name_off.push(self.names.len() as u32);
@@ -155,12 +187,65 @@ impl Index {
         if parent != NONE {
             self.next_sib[id as usize] = self.first_child[parent as usize];
             self.first_child[parent as usize] = id;
+            if self.agg && size > 0 {
+                self.bubble(parent, size, 0);
+            }
         }
         id
     }
 
     pub fn add(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64) -> u32 {
         self.push(parent, name, is_dir, size, mtime)
+    }
+
+    /// [`add`](Self::add) with file attributes ([`ATTR_HIDDEN`] | [`ATTR_SYSTEM`] | [`ATTR_READONLY`]).
+    pub fn add_attrs(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64, attrs: u8) -> u32 {
+        self.push_a(parent, name, is_dir, size, mtime, attrs)
+    }
+
+    /// Add `add` and take away `sub` bytes on every folder from `p` up (at most 64 levels).
+    fn bubble(&mut self, mut p: u32, add: u64, sub: u64) {
+        let mut depth = 0;
+        while p != NONE && depth < 64 {
+            let s = &mut self.size[p as usize];
+            *s = s.saturating_add(add).saturating_sub(sub);
+            p = self.parent[p as usize];
+            depth += 1;
+        }
+    }
+
+    /// Give every folder the total size of the files below it, in one pass from the last item to the first
+    /// (children always have higher ids than their folder). Live updates keep the totals current afterwards.
+    pub fn compute_folder_sizes(&mut self) {
+        for i in 0..self.parent.len() {
+            if self.flags[i] & DIR != 0 {
+                self.size[i] = 0;
+            }
+        }
+        for i in (1..self.parent.len()).rev() {
+            if self.alive(i) {
+                let p = self.parent[i] as usize;
+                self.size[p] = self.size[p].saturating_add(self.size[i]);
+            }
+        }
+        self.agg = true;
+    }
+
+    /// Do folders carry the total size of what is below them?
+    pub fn has_folder_sizes(&self) -> bool {
+        self.agg
+    }
+
+    pub fn set_attrs(&mut self, id: u32, attrs: u8) {
+        if id != ROOT {
+            let f = &mut self.flags[id as usize];
+            *f = (*f & !ATTR_MASK) | (attrs & ATTR_MASK);
+        }
+    }
+
+    /// The attribute bits of an item.
+    pub fn attrs(&self, id: u32) -> u8 {
+        self.flags[id as usize] & ATTR_MASK
     }
 
     /// Bytes the index holds in memory (arrays and name blobs, by capacity; the lookup tables of live updates included).
@@ -251,7 +336,7 @@ impl Index {
             if p == NONE {
                 continue;
             }
-            map[i] = self.push(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i]);
+            map[i] = self.push_a(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i], frag.flags[i]);
         }
     }
 
@@ -299,6 +384,9 @@ impl Index {
         if id == ROOT || !self.alive(id as usize) {
             return;
         }
+        if self.agg {
+            self.bubble(self.parent[id as usize], 0, self.size[id as usize]);
+        }
         let mut stack = vec![id];
         while let Some(i) = stack.pop() {
             self.flags[i as usize] |= DEAD;
@@ -317,14 +405,20 @@ impl Index {
     /// Add one item below `parent` (which must exist). A name already present in that folder is not duplicated:
     /// its metadata is refreshed instead and its id returned.
     pub fn insert(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64) -> u32 {
+        self.insert_attrs(parent, name, is_dir, size, mtime, 0)
+    }
+
+    /// [`insert`](Self::insert) with file attributes (an existing item gets them too).
+    pub fn insert_attrs(&mut self, parent: u32, name: &str, is_dir: bool, size: u64, mtime: i64, attrs: u8) -> u32 {
         if let Some(c) = self.child_cached(parent, name) {
             if self.is_dir(c) == is_dir {
                 self.set_meta(c, size, mtime);
+                self.set_attrs(c, attrs);
                 return c;
             }
             self.remove(c); // a file replaced by a folder of the same name (or the reverse)
         }
-        self.push(parent, name, is_dir, size, mtime)
+        self.push_a(parent, name, is_dir, size, mtime, attrs)
     }
 
     /// Like [`child`](Self::child), but a folder with many children gets a name lookup table on first use, so a
@@ -386,10 +480,11 @@ impl Index {
             map[i] = match same {
                 Some(c) => {
                     self.set_meta(c, frag.size[i], frag.mtime[i]);
+                    self.set_attrs(c, frag.flags[i]);
                     c
                 }
                 None => {
-                    let id = self.push(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i]);
+                    let id = self.push_a(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i], frag.flags[i]);
                     known.get_mut(&p).expect("just inserted").insert(f, id);
                     id
                 }
@@ -398,10 +493,19 @@ impl Index {
     }
 
     pub fn set_meta(&mut self, id: u32, size: u64, mtime: i64) {
-        if id != ROOT {
-            self.size[id as usize] = size;
-            self.mtime[id as usize] = mtime;
+        if id == ROOT {
+            return;
         }
+        let i = id as usize;
+        self.mtime[i] = mtime;
+        if self.agg {
+            if self.flags[i] & DIR != 0 {
+                return; // a folder's size is the total of what is in it, not something to set
+            }
+            let old = self.size[i];
+            self.bubble(self.parent[i], size.saturating_sub(old), old.saturating_sub(size));
+        }
+        self.size[i] = size;
     }
 
     /// Size and modification time of an item.
@@ -429,15 +533,15 @@ impl Index {
         while let Some((old, new)) = map.pop() {
             let kids: Vec<u32> = self.children(old).collect();
             for c in kids.into_iter().rev() {
-                let nid = frag.push(new, self.name(c), self.is_dir(c), self.size[c as usize], self.mtime[c as usize]);
+                let nid = frag.push_a(new, self.name(c), self.is_dir(c), if self.is_dir(c) { 0 } else { self.size[c as usize] }, self.mtime[c as usize], self.flags[c as usize]);
                 if self.is_dir(c) {
                     map.push((c, nid));
                 }
             }
         }
-        let (is_dir, size, mtime) = (self.is_dir(id), self.size[id as usize], self.mtime[id as usize]);
+        let (is_dir, size, mtime, attrs) = (self.is_dir(id), if self.is_dir(id) { 0 } else { self.size[id as usize] }, self.mtime[id as usize], self.attrs(id));
         self.remove(id);
-        let new_id = self.insert(new_parent, new_name, is_dir, size, mtime);
+        let new_id = self.insert_attrs(new_parent, new_name, is_dir, size, mtime, attrs);
         self.graft(new_id, &frag);
         Some(new_id)
     }
@@ -462,9 +566,11 @@ impl Index {
             }
             let p = remap[self.parent[i] as usize];
             if p != NONE {
-                remap[i] = n.push(p, self.name(i as u32), self.is_dir(i as u32), self.size[i], self.mtime[i]);
+                remap[i] = n.push_a(p, self.name(i as u32), self.is_dir(i as u32), self.size[i], self.mtime[i], self.flags[i]);
             }
         }
+        n.size[0] = self.size[0]; // the root's total too
+        n.agg = self.agg; // the copied folder sizes are already totals
         *self = n;
     }
 
@@ -476,6 +582,9 @@ impl Index {
 
     /// All matches counted, the first `limit` of them in `sort` order.
     pub fn search_sorted(&self, q: &Query, sort: SortSpec, limit: usize) -> SearchResult {
+        if let Some(e) = q.error() {
+            return SearchResult { error: Some(e.to_string()), ..Default::default() };
+        }
         if q.is_empty() {
             return SearchResult::default();
         }
@@ -483,7 +592,7 @@ impl Index {
         let total = found.len();
         let keep = limit.min(total);
         if keep == 0 {
-            return SearchResult { total, hits: Vec::new() };
+            return SearchResult { total, hits: Vec::new(), error: None };
         }
         let desc = sort.desc;
         let order = |o: Ordering, a: &(u64, u32), b: &(u64, u32)| (if desc { o.reverse() } else { o }).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1));
@@ -531,92 +640,7 @@ impl Index {
                 rank,
             })
             .collect();
-        SearchResult { total, hits }
-    }
-
-    /// Every item matching `q` as `(rank, id)`. With `fast`, one substring scan over the whole folded-name blob
-    /// finds the candidates of the longest word; otherwise every item is tested (also used to cross-check).
-    fn collect(&self, q: &Query, fast: bool) -> Vec<(u64, u32)> {
-        let mut buf: Vec<char> = Vec::new();
-        let mut found: Vec<(u64, u32)> = Vec::new();
-        let driver = q.terms.iter().filter_map(|t| if let Term::Sub(s) = t { Some(s) } else { None }).filter(|s| !s.is_empty() && !s.contains('\0')).max_by_key(|s| s.len());
-        match driver {
-            Some(word) if fast => {
-                // names are separated by NUL in the blob, so a hit can never straddle two names
-                let finder = memchr::memmem::Finder::new(word.as_bytes());
-                let blob = self.folded.as_bytes();
-                let mut last = usize::MAX;
-                for off in finder.find_iter(blob) {
-                    let i = self.fold_off.partition_point(|&o| o as usize <= off) - 1;
-                    if i == last || i == 0 {
-                        continue;
-                    }
-                    last = i;
-                    if let Some(rank) = self.test(i, q, &mut buf) {
-                        found.push((rank, i as u32));
-                    }
-                }
-            }
-            _ => {
-                for i in 1..self.parent.len() {
-                    if let Some(rank) = self.test(i, q, &mut buf) {
-                        found.push((rank, i as u32));
-                    }
-                }
-            }
-        }
-        found
-    }
-
-    /// The rank of item `i` if it satisfies every part of the query.
-    fn test(&self, i: usize, q: &Query, buf: &mut Vec<char>) -> Option<u64> {
-        if !self.alive(i) {
-            return None;
-        }
-        let dir = self.flags[i] & DIR != 0;
-        if q.only_dirs == Some(true) && !dir || q.only_dirs == Some(false) && dir {
-            return None;
-        }
-        if !q.size.is_empty() && (dir || !q.size.iter().all(|&(c, v)| c.test(self.size[i] as i128, v as i128))) {
-            return None;
-        }
-        if !q.date.iter().all(|r| self.mtime[i] >= r.0 && self.mtime[i] < r.1) {
-            return None;
-        }
-        let f = self.folded_name(i);
-        if !q.ext.is_empty() && !q.ext.iter().any(|e| f.ends_with(e.as_str())) {
-            return None;
-        }
-        let mut quality = 3u64;
-        for (n, t) in q.terms.iter().enumerate() {
-            match t {
-                Term::Sub(s) => {
-                    let pos = f.find(s.as_str())?;
-                    if n == 0 {
-                        quality = if f.len() == s.len() {
-                            0
-                        } else if pos == 0 {
-                            1
-                        } else if !f[..pos].chars().next_back().is_some_and(char::is_alphanumeric) {
-                            2
-                        } else {
-                            3
-                        };
-                    }
-                }
-                Term::Glob(g) => {
-                    buf.clear();
-                    buf.extend(f.chars());
-                    if !glob(g, buf) {
-                        return None;
-                    }
-                    if n == 0 {
-                        quality = 3;
-                    }
-                }
-            }
-        }
-        Some(quality << 40 | (dir as u64) << 32 | f.len().min(u32::MAX as usize) as u64)
+        SearchResult { total, hits, error: None }
     }
 
     // -- saving ----------------------------------------------------------------------------------------
@@ -641,7 +665,7 @@ impl Index {
             for &old in &keep {
                 let p = if old == 0 { NONE } else { remap[self.parent[old] as usize] };
                 w.write_all(&p.to_le_bytes())?;
-                w.write_all(&[self.flags[old] & DIR])?;
+                w.write_all(&[(self.flags[old] & (DIR | ATTR_MASK)) | if old == 0 && self.agg { AGG } else { 0 }])?;
                 w.write_all(&self.size[old].to_le_bytes())?;
                 w.write_all(&self.mtime[old].to_le_bytes())?;
                 let n = self.name(old as u32).as_bytes();
@@ -668,6 +692,7 @@ impl Index {
         r.read_exact(&mut ub)?;
         let n = rd_u32(&mut r)? as usize;
         let mut idx = Index { uuid: String::from_utf8(ub).map_err(|_| bad())?, xid, built_at, ..Default::default() };
+        let mut saved_agg = false;
         for i in 0..n {
             let parent = rd_u32(&mut r)?;
             let mut fl = [0u8; 1];
@@ -681,8 +706,12 @@ impl Index {
             if (i == 0) != (parent == NONE) || (i > 0 && parent as usize >= i) {
                 return Err(bad());
             }
-            idx.push(parent, &name, fl[0] & DIR != 0, size, mtime);
+            idx.push_a(parent, &name, fl[0] & DIR != 0, size, mtime, fl[0]);
+            if i == 0 {
+                saved_agg = fl[0] & AGG != 0;
+            }
         }
+        idx.agg = saved_agg; // set after loading: the saved folder sizes are totals already
         if n == 0 {
             return Err(bad());
         }
@@ -704,194 +733,6 @@ fn rd_u64(r: &mut impl Read) -> io::Result<u64> {
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
-// -- query ------------------------------------------------------------------------------------------------
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cmp {
-    Lt,
-    Le,
-    Eq,
-    Ge,
-    Gt,
-}
-
-impl Cmp {
-    fn test(self, a: i128, b: i128) -> bool {
-        match self {
-            Cmp::Lt => a < b,
-            Cmp::Le => a <= b,
-            Cmp::Eq => a == b,
-            Cmp::Ge => a >= b,
-            Cmp::Gt => a > b,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-enum Term {
-    Sub(String),
-    Glob(Vec<char>),
-}
-
-/// A parsed search: words (all must match), `*`/`?` wildcards, "quoted phrases", and filters
-/// `ext:jpg,png` `size:>10mb` `date:>2026-01-01` `folder:` `file:`.
-#[derive(Clone, Debug, Default)]
-pub struct Query {
-    terms: Vec<Term>,
-    /// folded suffixes like ".jpg"
-    ext: Vec<String>,
-    size: Vec<(Cmp, u64)>,
-    /// accepted [from, to) seconds
-    date: Vec<(i64, i64)>,
-    only_dirs: Option<bool>,
-}
-
-impl Query {
-    pub fn parse(s: &str) -> Query {
-        let mut q = Query::default();
-        let (mut toks, mut cur, mut quoted, mut had_quote) = (Vec::<(String, bool)>::new(), String::new(), false, false);
-        for c in s.chars() {
-            match c {
-                '"' => {
-                    quoted = !quoted;
-                    had_quote = true;
-                }
-                c if c.is_whitespace() && !quoted => {
-                    if !cur.is_empty() {
-                        toks.push((std::mem::take(&mut cur), had_quote));
-                    }
-                    had_quote = false;
-                }
-                c => cur.push(c),
-            }
-        }
-        if !cur.is_empty() {
-            toks.push((cur, had_quote));
-        }
-        for (t, quoted) in toks {
-            let low = t.to_lowercase();
-            if !quoted {
-                if low == "folder:" {
-                    q.only_dirs = Some(true);
-                    continue;
-                }
-                if low == "file:" {
-                    q.only_dirs = Some(false);
-                    continue;
-                }
-                if let Some(v) = low.strip_prefix("ext:") {
-                    for e in v.split(',').map(|e| e.trim().trim_start_matches('.')).filter(|e| !e.is_empty()) {
-                        q.ext.push(format!(".{}", fold(e)));
-                    }
-                    continue;
-                }
-                if let Some(v) = low.strip_prefix("size:") {
-                    if let Some(f) = parse_size(v) {
-                        q.size.push(f);
-                    }
-                    continue;
-                }
-                if let Some(v) = low.strip_prefix("date:") {
-                    if let Some(r) = parse_date(v) {
-                        q.date.push(r);
-                    }
-                    continue;
-                }
-            }
-            let f = fold(&t);
-            if !quoted && f.contains(['*', '?']) {
-                q.terms.push(Term::Glob(f.chars().collect()));
-            } else {
-                q.terms.push(Term::Sub(f));
-            }
-        }
-        q
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.terms.is_empty() && self.ext.is_empty() && self.size.is_empty() && self.date.is_empty() && self.only_dirs.is_none()
-    }
-}
-
-fn parse_op(v: &str) -> (Cmp, &str) {
-    for (p, c) in [(">=", Cmp::Ge), ("<=", Cmp::Le), (">", Cmp::Gt), ("<", Cmp::Lt), ("=", Cmp::Eq)] {
-        if let Some(r) = v.strip_prefix(p) {
-            return (c, r);
-        }
-    }
-    (Cmp::Eq, v)
-}
-
-fn parse_size(v: &str) -> Option<(Cmp, u64)> {
-    let (c, r) = parse_op(v);
-    let r = r.trim();
-    let end = r.find(|ch: char| !(ch.is_ascii_digit() || ch == '.')).unwrap_or(r.len());
-    let n: f64 = r[..end].parse().ok()?;
-    let mul: f64 = match r[end..].trim() {
-        "" | "b" => 1.0,
-        "k" | "kb" => 1024.0,
-        "m" | "mb" => 1024.0 * 1024.0,
-        "g" | "gb" => 1024.0 * 1024.0 * 1024.0,
-        "t" | "tb" => 1024.0f64.powi(4),
-        _ => return None,
-    };
-    Some((c, (n * mul) as u64))
-}
-
-/// Days since 1970-01-01 of a civil date (proleptic Gregorian).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-fn parse_date(v: &str) -> Option<(i64, i64)> {
-    let (c, r) = parse_op(v);
-    let mut it = r.trim().split('-');
-    let y: i64 = it.next()?.parse().ok()?;
-    let m: i64 = it.next().map_or(Some(1), |s| s.parse().ok())?;
-    let d: i64 = it.next().map_or(Some(1), |s| s.parse().ok())?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let start = days_from_civil(y, m, d) * 86400;
-    let end = start + 86400;
-    Some(match c {
-        Cmp::Gt => (end, i64::MAX),
-        Cmp::Ge => (start, i64::MAX),
-        Cmp::Lt => (i64::MIN, start),
-        Cmp::Le => (i64::MIN, end),
-        Cmp::Eq => (start, end),
-    })
-}
-
-/// `*` any run, `?` one char; whole-string match.
-fn glob(p: &[char], s: &[char]) -> bool {
-    let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
-    while si < s.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) && p[pi] != '*' {
-            pi += 1;
-            si += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            pi += 1;
-            mark = si;
-        } else if let Some(st) = star {
-            pi = st + 1;
-            mark += 1;
-            si = mark;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 #[cfg(test)]

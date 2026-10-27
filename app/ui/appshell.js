@@ -177,3 +177,75 @@ $('#abCopy').onclick = async () => {
   ];
   try { await navigator.clipboard.writeText(lines.join('\n')); toast('Diagnostics copied'); } catch (e) { toast('Could not copy: ' + errText(e)); }
 };
+
+/* ---------- search helpers: syntax help, "in files" toggle, saved and recent searches ---------- */
+const FILTER_WORD = /^(ext|size|date|dm|len|attrib|parent|infolder|folder|file|path|case|nocase|ww|noww|regex|noregex|nopath|diacritics|nodiacritics):/i;
+/* With "In files" on, the plain words become the text to look for inside the files; filters stay filters. */
+function effQuery(raw) {
+  if (!S.contentOn || /(^|\s)content:\S/i.test(raw)) return raw;
+  const toks = raw.match(/(?:[^\s"]+|"[^"]*")+/g) || [], keep = [], words = [];
+  for (const t of toks) (t.startsWith('"') || !FILTER_WORD.test(t) ? words : keep).push(t.replace(/"/g, ''));
+  return (keep.join(' ') + ` content:"${words.join(' ').replace(/"/g, '')}"`).trim();
+}
+function placePop(el, anchor) {
+  const r = anchor.getBoundingClientRect();
+  el.style.left = Math.max(8, Math.min(r.right - el.offsetWidth, innerWidth - el.offsetWidth - 8)) + 'px';
+  el.style.top = (r.bottom + 6) + 'px';
+}
+function togglePop(id, anchor, build) {
+  const el = $('#' + id), open = el.classList.contains('show');
+  $$('.spop').forEach(p => p.classList.remove('show'));
+  if (open) return;
+  if (build) build(el);
+  el.classList.add('show'); placePop(el, anchor);
+}
+$('#btnHelp').onclick = e => { e.stopPropagation(); togglePop('helpPop', $('#btnHelp')); };
+$('#btnContent').onclick = () => { S.contentOn = !S.contentOn; $('#btnContent').classList.toggle('on', S.contentOn); if (S.q) runSearch(); };
+document.addEventListener('mousedown', e => { if (!e.target.closest('.spop, #btnHelp, #btnStar')) $$('.spop').forEach(p => p.classList.remove('show')); });
+
+const savedList = () => (S.settings.search && S.settings.search.saved) || [];
+const recentList = () => (S.settings.search && S.settings.search.recent) || [];
+function applySaved(s) {
+  $$('.spop').forEach(p => p.classList.remove('show'));
+  $('#search').value = s.query;
+  if (s.scope) S.sMode = s.scope;
+  if (s.sort) S.sort = s.sort;
+  syncScope(); onSearchInput(); $('#search').focus();
+}
+function buildSaved(el) {
+  const row = (kind, i, name, query) => `<div class="sr" data-k="${kind}" data-i="${i}"><span class="t">${esc(name)}</span>${name !== query ? `<span class="d">${esc(query)}</span>` : ''}<span class="x" data-x title="Remove">×</span></div>`;
+  const saved = savedList(), recent = recentList();
+  el.innerHTML = `<h5>Saved searches</h5>${saved.length ? saved.map((s, i) => row('s', i, s.name, s.query)).join('') : '<div class="none">Nothing saved yet.</div>'}
+    <div class="act" id="spSave">★ Save the current search</div>
+    <h5 style="margin-top:10px">Recent</h5>${recent.length ? recent.map((q, i) => row('r', i, q, q)).join('') : '<div class="none">Searches you make show up here.</div>'}
+    ${recent.length ? '<div class="act" id="spClear">Clear recent searches</div>' : ''}`;
+  el.onclick = e => {
+    e.stopPropagation();
+    if (e.target.id === 'spSave') {
+      const q = S.q.trim(); if (!q) { toast('Type a search first'); return; }
+      const so = sortOf(), s = { name: q.length > 40 ? q.slice(0, 40) + '…' : q, query: S.q, scope: S.sMode, sort: { key: so.key, desc: so.desc } };
+      saveSearchSettings({ saved: [s, ...savedList().filter(x => !(x.query === s.query && x.scope === s.scope))] }).then(() => { buildSaved(el); placePop(el, $('#btnStar')); toast('Search saved'); });
+      return;
+    }
+    if (e.target.id === 'spClear') { saveSearchSettings({ recent: [] }).then(() => { buildSaved(el); placePop(el, $('#btnStar')); }); return; }
+    const r = e.target.closest('.sr'); if (!r) return;
+    const i = +r.dataset.i, saved = r.dataset.k === 's';
+    if (e.target.dataset.x !== undefined) {
+      const list = (saved ? savedList() : recentList()).filter((_, j) => j !== i);
+      saveSearchSettings(saved ? { saved: list } : { recent: list }).then(() => { buildSaved(el); placePop(el, $('#btnStar')); });
+    } else if (saved) applySaved(savedList()[i]);
+    else applySaved({ query: recentList()[i] });
+  };
+}
+$('#btnStar').onclick = e => { e.stopPropagation(); togglePop('savedPop', $('#btnStar'), buildSaved); };
+/* a search is remembered once it has settled for a moment (and has an answer): the last 20, newest first */
+function noteRecent(q) {
+  clearTimeout(noteRecent.t);
+  noteRecent.t = setTimeout(() => {
+    q = q.trim();
+    if (q.length < 2 || q !== S.q.trim() || S.err || !(S.results && S.results.length || S.contentProg)) return;
+    const list = [q, ...recentList().filter(x => x !== q)].slice(0, 20);
+    if (list[0] === recentList()[0] && list.length === recentList().length) return;
+    saveSearchSettings({ recent: list });
+  }, 1500);
+}

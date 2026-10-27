@@ -500,3 +500,189 @@ fn diagnostics_describe_the_indexes() {
     drop(svc);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Search syntax end to end on a walked folder: attributes, folder sizes (also live), highlighting, errors, drive paths.
+#[cfg(windows)]
+#[test]
+fn search_syntax_attributes_folder_sizes_and_highlight() {
+    let dir = std::env::temp_dir().join(format!("apfs-syntax-{}", std::process::id()));
+    let root = dir.join("tree");
+    std::fs::create_dir_all(root.join("docs/deep")).unwrap();
+    write(&root.join("docs/Report-2026.txt"), &[b'x'; 300]);
+    write(&root.join("docs/deep/notes.md"), &[b'y'; 50]);
+    write(&root.join("docs/secret.cfg"), b"s");
+    let _ = std::process::Command::new("attrib").arg("+h").arg(root.join("docs/secret.cfg")).status();
+    let svc = Service::new(dir.join("app"), Arc::new(|_, _| {}));
+    svc.register_dir_index("dir:s", root.clone());
+    svc.start_index("dir:s", false);
+    let page = |q: &str| svc.search_page(Some("dir:s"), q, "rank", false, 100);
+    let names = |q: &str| -> Vec<String> {
+        let mut v: Vec<String> = page(q).hits.into_iter().map(|h| h.name).collect();
+        v.sort();
+        v
+    };
+    for _ in 0..100 {
+        if page("notes").total == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // attributes from the file system
+    assert_eq!(names("attrib:h"), ["secret.cfg"]);
+    assert_eq!(names("file: attrib:!h").len(), 2);
+    // highlight ranges follow the words
+    let h = &page("report 2026").hits[0];
+    assert_eq!((h.name.as_str(), h.ranges.clone()), ("Report-2026.txt", vec![[0, 6], [7, 11]]));
+    // errors come back as text, not as an empty result
+    let e = page("regex:(");
+    assert!(e.error.as_deref().is_some_and(|m| m.contains("regular expression")) && e.hits.is_empty(), "{e:?}");
+    // a path with a drive letter only applies to that drive
+    assert_eq!(page("parent:C:\\docs").total, 0, "dir:s is not drive C:");
+    assert_eq!(names("parent:docs"), ["Report-2026.txt", "deep", "secret.cfg"]);
+    // folder sizes: docs holds everything below it, sort and size: see them
+    let size_of = |q: &str| page(q).hits[0].size;
+    assert_eq!(size_of("docs folder: len:4"), 351);
+    assert_eq!(names("folder: size:>100"), ["docs"]);
+    // ... and they follow live changes
+    write(&root.join("docs/deep/more.bin"), &[0u8; 1000]);
+    for _ in 0..100 {
+        if size_of("docs folder: len:4") == 1351 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(size_of("docs folder: len:4"), 1351);
+    assert_eq!(size_of("deep folder:"), 1050);
+    std::fs::remove_file(root.join("docs/deep/more.bin")).unwrap();
+    for _ in 0..100 {
+        if size_of("docs folder: len:4") == 351 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(size_of("docs folder: len:4"), 351);
+    drop(svc);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Content search: text files, UTF-16, binary skipped, the 64 MB read cap, cancel.
+#[cfg(windows)]
+#[test]
+fn content_search_in_the_background() {
+    let dir = std::env::temp_dir().join(format!("apfs-content-{}", std::process::id()));
+    let root = dir.join("tree");
+    std::fs::create_dir_all(&root).unwrap();
+    write(&root.join("a.txt"), b"Say HeLLo to the world");
+    write(&root.join("b.txt"), b"nothing in here");
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("hello from utf-16 \u{e9}".encode_utf16().flat_map(|u| u.to_le_bytes())).collect();
+    write(&root.join("wide.txt"), &utf16);
+    write(&root.join("bin.dat"), b"hello\0\0\0 binary");
+    // the word at the start of a file bigger than the cap is found, the word beyond the cap is not
+    let pad = vec![b'.'; 65 * 1024 * 1024];
+    let mut early = b"hello at the start ".to_vec();
+    early.extend_from_slice(&pad);
+    write(&root.join("big-early.txt"), &early);
+    let mut late = pad.clone();
+    late.extend_from_slice(b" hello at the end");
+    write(&root.join("big-late.txt"), &late);
+
+    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let ev = events.clone();
+    let svc = Service::new(dir.join("app"), Arc::new(move |n, v| ev.lock().unwrap().push((n.to_string(), v))));
+    svc.register_dir_index("dir:c", root.clone());
+    svc.start_index("dir:c", false);
+    for _ in 0..100 {
+        if svc.search(Some("dir:c"), "big-late", 5).len() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let run = |q: &str| -> (Vec<String>, Value) {
+        events.lock().unwrap().clear();
+        let page = svc.search_page(Some("dir:c"), q, "rank", false, 100);
+        let Some(job) = page.content_job else { return (Vec::new(), serde_json::to_value(&page).unwrap()) };
+        let mut names = Vec::new();
+        for _ in 0..300 {
+            std::thread::sleep(Duration::from_millis(100));
+            let evs = events.lock().unwrap();
+            if let Some((_, last)) = evs.iter().rev().find(|(n, v)| n == "search:content" && v["job"] == job) {
+                if last["done"] == true {
+                    for (n, v) in evs.iter() {
+                        if n == "search:content" && v["job"] == job {
+                            for h in v["hits"].as_array().unwrap() {
+                                names.push(h["name"].as_str().unwrap().to_string());
+                            }
+                        }
+                    }
+                    names.sort();
+                    return (names, serde_json::to_value(&page).unwrap());
+                }
+            }
+        }
+        panic!("content search {q:?} did not finish");
+    };
+    // text, case-insensitive, UTF-16; the binary file and the word beyond 64 MB are not found
+    let (found, page) = run("content:hello ext:txt");
+    assert_eq!(found, ["a.txt", "big-early.txt", "wide.txt"]);
+    assert_eq!(page["total"], 5); // the five .txt candidates
+    assert!(page["hits"].as_array().unwrap().is_empty() && page["content_job"].is_u64());
+    // without ext:, every file is a candidate but the binary one is skipped
+    let (found, _) = run("content:hello");
+    assert_eq!(found, ["a.txt", "big-early.txt", "wide.txt"]);
+    // content and name words together, a quoted phrase with spaces, an accented letter
+    assert_eq!(run("a.txt content:\"hello to the\"").0, ["a.txt"]);
+    assert_eq!(run("content:\"utf-16 \u{e9}\"").0, ["wide.txt"]);
+    assert!(run("content:never-appears-anywhere").0.is_empty());
+    // the final event says it is done and how many files were looked into
+    let last = events.lock().unwrap().iter().rev().find(|(n, _)| n == "search:content").unwrap().1.clone();
+    assert_eq!((last["done"].clone(), last["scanned"].as_u64()), (Value::Bool(true), Some(6)));
+
+    // a broken query is an error, not a search
+    assert!(svc.search_page(Some("dir:c"), "content:x regex:(", "rank", false, 10).error.is_some());
+
+    // cancel: the job ends early and says so
+    events.lock().unwrap().clear();
+    let page = svc.search_page(Some("dir:c"), "content:zzz-no-such-text", "rank", false, 100);
+    let job = page.content_job.unwrap();
+    svc.cancel(job);
+    for _ in 0..100 {
+        if events.lock().unwrap().iter().any(|(n, v)| n == "search:content" && v["job"] == job && v["done"] == true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let done = events.lock().unwrap().iter().rev().find(|(n, v)| n == "search:content" && v["job"] == job && v["done"] == true).map(|(_, v)| v.clone()).expect("a done event after cancel");
+    assert_eq!(done["cancelled"], true);
+    drop(svc);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Too many files to look inside: refused with advice, nothing is read.
+#[cfg(windows)]
+#[test]
+fn content_search_refuses_too_many_candidates() {
+    let dir = std::env::temp_dir().join(format!("apfs-content-cap-{}", std::process::id()));
+    let root = dir.join("tree");
+    std::fs::create_dir_all(&root).unwrap();
+    for k in 0..5100 {
+        std::fs::write(root.join(format!("f{k}.txt")), b"").unwrap();
+    }
+    let svc = Service::new(dir.join("app"), Arc::new(|_, _| {}));
+    svc.register_dir_index("dir:cap", root.clone());
+    svc.start_index("dir:cap", false);
+    for _ in 0..200 {
+        if svc.search(Some("dir:cap"), "f5099", 5).len() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let bare = svc.search_page(Some("dir:cap"), "content:needle", "rank", false, 10);
+    assert!(bare.content_job.is_none() && bare.error.as_deref().is_some_and(|e| e.contains("too many") && e.contains("5100")), "{bare:?}");
+    // with a name condition the same files are fine (up to the larger limit)
+    let filtered = svc.search_page(Some("dir:cap"), "content:needle f1", "rank", false, 10);
+    assert!(filtered.error.is_none() && filtered.content_job.is_some(), "{filtered:?}");
+    svc.cancel(filtered.content_job.unwrap());
+    std::thread::sleep(Duration::from_millis(400));
+    drop(svc);
+    std::fs::remove_dir_all(&dir).ok();
+}

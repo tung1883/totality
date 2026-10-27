@@ -89,6 +89,7 @@ version = "0.1.0"
 dependencies = [
  "apfs-core",
  "memchr",
+ "regex",
 ]
 
 [[package]]

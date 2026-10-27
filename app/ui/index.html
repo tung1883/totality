@@ -151,6 +151,22 @@ html[data-mode=quick],html[data-mode=quick] body{background:transparent!importan
 .settings select.sel{width:auto;min-width:150px}
 .diag{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px;margin:2px 0 8px}.diag td:first-child{width:130px;overflow:hidden;text-overflow:ellipsis}.diag td{padding:3px 8px 3px 0;vertical-align:top;color:var(--muted)}.diag td:first-child{color:var(--text);white-space:nowrap}
 .diag .bad{color:var(--bad,#e66)}
+/* search helpers: syntax popover, saved and recent searches, highlighted matches */
+mark{background:color-mix(in srgb,var(--a2,#ffc66a) 45%,transparent);color:inherit;border-radius:3px;padding:0 1px}
+.empty.err{color:var(--bad,#e66)}
+#btnContent.on{background:var(--a3);color:#fff}
+.spop{position:fixed;z-index:80;display:none;background:var(--pop);color:var(--popt);backdrop-filter:blur(30px) saturate(150%);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);padding:10px 12px;max-height:70vh;overflow:auto;font-size:12.5px}
+.spop.show{display:block;animation:fade .12s}
+#helpPop{width:min(620px,92vw)}#savedPop{width:min(380px,92vw)}
+.spop h5{margin:2px 0 6px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:650}
+.spop table.syn{width:100%;border-collapse:collapse}.spop table.syn td{padding:3px 8px 3px 0;vertical-align:top}.spop table.syn td:last-child{color:var(--muted)}
+.spop code{background:var(--glass2);border-radius:5px;padding:0 5px;font-size:12px;white-space:nowrap}
+.spop table.syn td:first-child{width:56%}.spop table.syn td:last-child{overflow-wrap:anywhere}
+.spop .sr{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:8px;cursor:pointer}.spop .sr:hover{background:var(--glass3)}
+.spop .sr .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.spop .sr .d{color:var(--muted);font-size:11.5px}
+.spop .sr .x{color:var(--muted);padding:0 4px;border-radius:5px}.spop .sr .x:hover{background:var(--glass2);color:var(--text)}
+.spop .act{padding:6px 6px;border-radius:8px;cursor:pointer;color:var(--a3)}.spop .act:hover{background:var(--glass3)}
+.spop .none{color:var(--muted);padding:4px 6px}
 table.res tr.row td{height:32px;box-sizing:border-box;padding-top:0;padding-bottom:0;white-space:nowrap}
 tr.row{user-select:none;cursor:default}tr.row:hover td{background:var(--glass3)}
 tr.row.sel td{background:var(--sel);box-shadow:inset 0 1px 0 var(--stroke2),inset 0 -1px 0 var(--stroke2)}
@@ -251,7 +267,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="navbar">
     <button class="btn flat icon" id="back" title="Back" data-i="left"></button><button class="btn flat icon" id="fwd" title="Forward" data-i="right"></button><button class="btn flat icon" id="up" title="Up one folder" data-i="up"></button>
     <div class="addr" id="addr"></div>
-    <input class="search" id="search" placeholder="Search this folder" title="Ctrl+K"><button class="btn flat" id="scope" title="Where to search: this folder, this disk (instant, from the index), or all Mac disks"></button>
+    <input class="search" id="search" placeholder="Search this folder" title="Ctrl+K"><button class="btn flat" id="scope" title="Where to search: this folder, this disk (instant, from the index), or all Mac disks"></button><button class="btn flat" id="btnContent" title="Look for the words inside the files (not in their names). Add ext:, folder:, parent: ... to say which files">In files</button><button class="btn flat icon" id="btnStar" title="Saved and recent searches">&#9733;</button><button class="btn flat icon" id="btnHelp" title="Search syntax">?</button>
   </div>
   <div class="cmdbar">
     <button class="btn primary" id="btnNew"><span data-i="plus"></span>New folder</button><span class="vsep"></span>
@@ -323,6 +339,27 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   </div>
   <div class="foot"><button class="btn" id="apReset" title="Theme, glass, accent and Quick access go back to their defaults">Reset appearance</button><span class="spacer"></span><button class="btn primary" id="apDone">Done</button></div>
 </div></div>
+<div class="spop" id="helpPop">
+  <h5>Search syntax</h5>
+  <table class="syn">
+    <tr><td><code>report invoice</code></td><td>both words, any order</td></tr>
+    <tr><td><code>"annual report"</code></td><td>the exact phrase</td></tr>
+    <tr><td><code>img_*.jpg</code> <code>no?es</code></td><td><code>*</code> any characters, <code>?</code> one</td></tr>
+    <tr><td><code>ext:pdf,docx</code></td><td>extension</td></tr>
+    <tr><td><code>size:&gt;10mb</code> <code>size:1mb..4gb</code></td><td>size (folders: all they contain)</td></tr>
+    <tr><td><code>date:2026-05</code> <code>date:&gt;2026-01-01</code> <code>date:2025..2026</code></td><td>modified</td></tr>
+    <tr><td><code>len:&gt;40</code></td><td>name length</td></tr>
+    <tr><td><code>folder:</code> <code>file:</code></td><td>only folders / files</td></tr>
+    <tr><td><code>attrib:h</code> <code>attrib:!r</code></td><td>hidden, system, read-only, d folder</td></tr>
+    <tr><td><code>parent:docs/work</code> <code>infolder:docs</code></td><td>directly in / anywhere below</td></tr>
+    <tr><td><code>regex:^img_\d+</code></td><td>regular expression on the name</td></tr>
+    <tr><td><code>path:docs</code> <code>docs/work</code></td><td>match the whole path</td></tr>
+    <tr><td><code>case:Foo</code> <code>ww:test</code> <code>diacritics:caf&eacute;</code></td><td>case-sensitive, whole word, accents count</td></tr>
+    <tr><td><code>nocase:</code> <code>noww:</code> ...</td><td>a modifier alone applies to the terms after it; <code>no</code>&hellip; turns it off</td></tr>
+    <tr><td><code>content:"some text"</code></td><td>inside files (or the <em>In files</em> button)</td></tr>
+  </table>
+</div>
+<div class="spop" id="savedPop"></div>
 <div class="ghost" id="ghost"></div><div class="tip" id="tip"></div><div class="ctx" id="ctx"></div><div class="toast" id="toast"></div>
 
 

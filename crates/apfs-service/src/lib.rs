@@ -5,12 +5,14 @@
 //! `{kind, message}`; progress as `job:update` events; USB changes as `locations:changed`.
 pub mod api;
 pub mod cmdline;
+mod content;
 
 use apfs_core::common::{self, clean_rel, join, Entry};
 use apfs_core::device::{BlockDevice, FileDevice};
 use apfs_core::session::{expand_local, CancelToken, NoProgress, Phase, Progress, ProgressInfo, Session};
 use apfs_core::Error;
 use apfs_index::{Child, Index, Query, SortSpec};
+pub use content::decode_text;
 use apfs_sync::{Pair, Remote, RunOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -134,6 +136,8 @@ pub struct SearchHit {
     pub is_dir: bool,
     pub size: u64,
     pub mtime: i64,
+    /// character ranges `[from, to)` of `name` the words of the query matched (for highlighting)
+    pub ranges: Vec<[u32; 2]>,
 }
 
 /// A page of search results: how many items matched in all, and the first `limit` of them in the asked order.
@@ -141,6 +145,10 @@ pub struct SearchHit {
 pub struct SearchPage {
     pub total: usize,
     pub hits: Vec<SearchHit>,
+    /// the query text is wrong (a bad regular expression ...), or a content search would be too big: show this
+    pub error: Option<String>,
+    /// a `content:` search is running in the background under this job id (cancel it with `cancel`)
+    pub content_job: Option<u64>,
 }
 
 struct Slot {
@@ -395,7 +403,7 @@ fn upsert(idx: &mut Index, live: &LiveWatch, filter: &apfs_win::walk::Filter, re
     let (dir, name) = split_rel(rel);
     let Some(parent) = ensure_dir(idx, live, filter, dir, scans) else { return };
     let existed = idx.child_cached(parent, name).is_some_and(|c| idx.is_dir(c) == st.is_dir);
-    idx.insert(parent, name, st.is_dir, st.size, st.mtime);
+    idx.insert_attrs(parent, name, st.is_dir, st.size, st.mtime, st.attrs);
     if st.is_dir && st.enter && !existed {
         scans.push(rel.to_string());
     }
@@ -1363,7 +1371,8 @@ impl Service {
             }
         });
         match built {
-            Ok(i) => {
+            Ok(mut i) => {
+                i.compute_folder_sizes(); // folders carry the size of what is in them (size: and sorting see it)
                 // a scan that was replaced or switched off meanwhile must not touch the slot or the file
                 if slot.cancel.is_cancelled() {
                     return;
@@ -1704,9 +1713,14 @@ impl Service {
     }
 
     /// Like [`search`](Self::search), ordered by `sort` (`rank` | `name` | `path` | `size` | `date` | `ext`), with the
-    /// number of all matches. `limit` is capped at 10 000.
+    /// number of all matches and the character ranges of each name that the words matched. `limit` is capped at
+    /// 10 000. A `content:` query returns the candidate count and a `content_job`; its matches follow as
+    /// `search:content` events (see `content.rs`).
     pub fn search_page(&self, location: Option<&str>, query: &str, sort: &str, desc: bool, limit: usize) -> SearchPage {
         let q = Query::parse(query);
+        if let Some(e) = q.error() {
+            return SearchPage { total: 0, hits: Vec::new(), error: Some(e.to_string()), content_job: None };
+        }
         let spec = SortSpec::parse(sort, desc);
         let limit = limit.min(10_000);
         let slots: Vec<(String, Arc<Slot>)> = self
@@ -1721,8 +1735,12 @@ impl Service {
                 Some("@mac") => !k.starts_with("pc:"),
                 Some(l) => l == k.as_str(),
             })
+            .filter(|(k, _)| q.accepts_drive(k)) // `parent:C:\x` only applies to C:
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        if let Some(text) = q.content().map(String::from) {
+            return self.content_page(&q, &text, slots, spec);
+        }
         let mut total = 0;
         let mut all: Vec<(apfs_index::Hit, String)> = Vec::new();
         for (loc, slot) in slots {
@@ -1734,8 +1752,8 @@ impl Service {
         }
         all.sort_by(|a, b| spec.cmp_hits(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
         all.truncate(limit);
-        let hits = all.into_iter().map(|(h, location)| SearchHit { location, path: h.path, name: h.name, is_dir: h.is_dir, size: h.size, mtime: h.mtime }).collect();
-        SearchPage { total, hits }
+        let hits = all.into_iter().map(|(h, location)| SearchHit { location, ranges: q.highlight(&h.name).into_iter().map(|(a, b)| [a, b]).collect(), path: h.path, name: h.name, is_dir: h.is_dir, size: h.size, mtime: h.mtime }).collect();
+        SearchPage { total, hits, error: None, content_job: None }
     }
 
     // -- settings ------------------------------------------------------------------------------------

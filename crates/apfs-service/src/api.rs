@@ -131,6 +131,9 @@ impl Api {
 
     fn search(&self, r: &Value) -> Value {
         let q = r.get("q").and_then(Value::as_str).unwrap_or("");
+        if apfs_index::Query::parse(q).content().is_some() {
+            return err("content: searches run in Block's window (they read files in the background and stream results); use the name, ext:, size: ... parts here");
+        }
         let scope = match r.get("scope").and_then(Value::as_str).unwrap_or("everywhere") {
             "everywhere" | "all" | "" => None,
             "pc" => Some("@pc".to_string()),
@@ -141,6 +144,9 @@ impl Api {
         let desc = r.get("desc").and_then(Value::as_bool).unwrap_or(false);
         let limit = r.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 1000) as usize;
         let page = self.svc.search_page(scope.as_deref(), q, sort, desc, limit);
+        if let Some(e) = page.error {
+            return err(e);
+        }
         let labels: std::collections::HashMap<String, String> = self.svc.list_locations().into_iter().map(|l| (l.id, l.label)).collect();
         let hits: Vec<Value> = page
             .hits

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
+const ATTR_READONLY: u32 = 0x1;
 const ATTR_HIDDEN: u32 = 0x2;
 const ATTR_SYSTEM: u32 = 0x4;
 const ATTR_DIRECTORY: u32 = 0x10;
@@ -64,6 +65,7 @@ struct Entry {
     enter: bool,
     size: u64,
     mtime: i64,
+    attrs: u8,
 }
 
 struct Rules {
@@ -102,6 +104,11 @@ impl Rules {
     }
 }
 
+/// The attribute bits the index keeps (hidden, system, read-only) from Windows file attributes.
+fn index_attrs(a: u32) -> u8 {
+    (if a & ATTR_HIDDEN != 0 { apfs_index::ATTR_HIDDEN } else { 0 }) | (if a & ATTR_SYSTEM != 0 { apfs_index::ATTR_SYSTEM } else { 0 }) | (if a & ATTR_READONLY != 0 { apfs_index::ATTR_READONLY } else { 0 })
+}
+
 fn unix_secs(filetime: u64) -> i64 {
     // 100 ns ticks since 1601 -> seconds since 1970
     (filetime / 10_000_000) as i64 - 11_644_473_600
@@ -122,7 +129,7 @@ fn list(dir: &Path, rules: &Rules, at_root: bool) -> Option<Vec<Entry>> {
             continue;
         }
         let enter = is_dir && a & (ATTR_REPARSE | ATTR_RECALL_ON_OPEN | ATTR_RECALL_ON_DATA_ACCESS) == 0;
-        out.push(Entry { name, is_dir, enter, size: if is_dir { 0 } else { md.file_size() }, mtime: unix_secs(md.last_write_time()) });
+        out.push(Entry { name, is_dir, enter, size: if is_dir { 0 } else { md.file_size() }, mtime: unix_secs(md.last_write_time()), attrs: index_attrs(a) });
     }
     Some(out)
 }
@@ -133,6 +140,8 @@ pub struct Stat {
     pub is_dir: bool,
     pub size: u64,
     pub mtime: i64,
+    /// hidden / system / read-only bits as the index keeps them
+    pub attrs: u8,
     /// a real folder whose contents belong in the index (not a junction, symlink or cloud placeholder)
     pub enter: bool,
 }
@@ -146,7 +155,7 @@ pub fn stat(path: &Path, include_hidden: bool) -> Option<Stat> {
     }
     let is_dir = a & ATTR_DIRECTORY != 0;
     let enter = is_dir && a & (ATTR_REPARSE | ATTR_RECALL_ON_OPEN | ATTR_RECALL_ON_DATA_ACCESS) == 0;
-    Some(Stat { is_dir, size: if is_dir { 0 } else { md.file_size() }, mtime: unix_secs(md.last_write_time()), enter })
+    Some(Stat { is_dir, size: if is_dir { 0 } else { md.file_size() }, mtime: unix_secs(md.last_write_time()), attrs: index_attrs(a), enter })
 }
 
 /// The exclusion rules of a walk, for deciding whether a changed path belongs in the index at all.
@@ -222,7 +231,7 @@ pub fn walk(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(
                     if let Some(entries) = list(&dir, &rules, at_root) {
                         let mut ix = index.lock().unwrap();
                         for e in entries {
-                            let cid = ix.add(id, &e.name, e.is_dir, e.size, e.mtime);
+                            let cid = ix.add_attrs(id, &e.name, e.is_dir, e.size, e.mtime, e.attrs);
                             if e.enter {
                                 next.push((dir.join(&e.name), cid, false));
                             }

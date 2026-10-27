@@ -124,17 +124,30 @@ $('#search').oninput = onSearchInput;
 let RES_LIMIT = 5000; // Settings > General
 let ROW = 34; // measured from two rendered rows below: at 125% zoom the 2px spacing rounds, so the pitch is not exactly 34
 const sortOf = () => S.sort || (S.sort = { key: 'rank', desc: false });
+/* a content: search runs in the background: stop the one that is running (a new search or an empty box) */
+function stopContent() { if (S.contentJob) call('cancel', { job: S.contentJob }).catch(() => { }); S.contentJob = null; S.contentProg = null; }
 async function runSearch() {
-  const q = S.q;
-  if (!q.trim()) { S.results = null; S.total = 0; S.rs.clear(); renderList(); return; }
+  const raw = S.q;
+  stopContent();
+  if (!raw.trim()) { S.results = null; S.total = 0; S.err = null; S.rs.clear(); renderList(); return; }
   try {
     const sc = effScope(), so = sortOf();
-    const r = await call('search_page', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: q, sort: so.key, desc: so.desc, limit: RES_LIMIT });
-    if (q !== S.q) return;
-    S.results = r.hits; S.total = r.total; S.rs = new Set(r.hits.length ? [0] : []);
+    const r = await call('search_page', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: effQuery(raw), sort: so.key, desc: so.desc, limit: RES_LIMIT });
+    if (raw !== S.q) { if (r.content_job) call('cancel', { job: r.content_job }).catch(() => { }); return; }
+    S.err = r.error || null;
+    if (r.content_job) { S.contentJob = r.content_job; S.contentProg = { scanned: 0, total: r.total, matches: 0, done: false }; S.results = []; S.total = 0; S.rs = new Set(); }
+    else { S.results = r.hits; S.total = r.total; S.rs = new Set(r.hits.length ? [0] : []); }
   } catch (e) { return fail(e); }
   renderResults(true);
+  noteRecent(raw);
 }
+/* the name with the matched characters in <mark> (the server sends the ranges) */
+const hl = h => {
+  const r = h.ranges; if (!r || !r.length) return esc(h.name);
+  const cs = Array.from(h.name); let out = '', at = 0;
+  for (const [a, b] of r) { out += esc(cs.slice(at, a).join('')) + '<mark>' + esc(cs.slice(a, b).join('')) + '</mark>'; at = b; }
+  return out + esc(cs.slice(at).join(''));
+};
 $('#search').onkeydown = e => {
   if (e.key === 'Escape') { e.target.value = ''; onSearchInput(); e.target.blur(); }
   else if (S.results && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -161,6 +174,11 @@ function renderIndexChip() {
   el.classList.toggle('busy', st.state === 'building' || st.state === 'stale');
 }
 function updateResultsStatus() {
+  const cp = S.contentProg;
+  if (cp) {
+    $('#stItems').textContent = cp.done ? `${cp.matches.toLocaleString()} file${cp.matches === 1 ? '' : 's'} contain${cp.matches === 1 ? 's' : ''} it · looked inside ${cp.scanned.toLocaleString()}` : `Looking inside files… ${cp.scanned.toLocaleString()} of ${cp.total.toLocaleString()} · ${cp.matches.toLocaleString()} found`;
+    return;
+  }
   const n = S.results ? S.results.length : 0, t = S.total || n;
   $('#stItems').textContent = `${t.toLocaleString()} result${t === 1 ? '' : 's'}` + (n < t ? ` · showing the first ${n.toLocaleString()}` : '') + (S.rs.size > 1 ? ` · ${S.rs.size} selected` : '');
 }
@@ -183,7 +201,7 @@ function drawResults(top) {
   let html = sp(first * ROW);
   for (let i = first; i < last; i++) {
     const h = hs[i], w = where(h);
-    html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${esc(h.name)}</span></td><td class="w" title="${esc(w)}">${esc(w)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir ? '' : fmt(h.size)}</td></tr>`;
+    html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${hl(h)}</span></td><td class="w" title="${esc(w)}">${esc(w)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir && !h.size ? '' : fmt(h.size)}</td></tr>`;
   }
   tb.innerHTML = html + sp((hs.length - last) * ROW);
   const rows = tb.querySelectorAll('tr.row');
@@ -197,7 +215,10 @@ function renderResults(reset) {
   const hs = S.results, all = multiScope(), L = $('#list'), prev = reset ? 0 : L.scrollTop;
   const st = S.idx.get(S.view.loc);
   let empty = '';
-  if (!hs.length) {
+  const cp = S.contentProg;
+  if (S.err) empty = `<div class="empty err">${esc(S.err)}</div>`;
+  else if (!hs.length && cp) empty = `<div class="empty">${cp.done ? 'No file contains that text.' : `Looking inside ${cp.total.toLocaleString()} files…`}</div>`;
+  else if (!hs.length) {
     const busy = [...S.idx.values()].filter(x => (x.state === 'building' || x.state === 'stale') && (all ? effScope() === 'all' || x.location.startsWith('pc:') : x === st));
     const files = busy.reduce((a, x) => a + (x.count || 0), 0).toLocaleString();
     empty = `<div class="empty">${!all && !st ? 'This disk has no search index yet.' : !all && busy.length ? `Still indexing this disk (${files} files so far). Results appear as soon as it finishes.` : all && busy.length ? `Still indexing ${busy.length} drive${busy.length > 1 ? 's' : ''} (${files} files so far). Results appear as soon as they finish.` : 'No matches.'}</div>`;
@@ -981,6 +1002,14 @@ async function autoOpenDisks(show) {
   await T.event.listen('job:update', e => {
     const j = e.payload; drawJob(j);
     if (finishedPhase(j.phase)) { if (j.phase === 'done') toast('Done: ' + j.title); else if (j.phase === 'failed') toast(j.message); }
+  });
+  /* matches of a content: search arrive while the files are being read */
+  await T.event.listen('search:content', e => {
+    const p = e.payload; if (p.job !== S.contentJob) return;
+    S.contentProg = { scanned: p.scanned, total: p.total, matches: p.matches, done: !!p.done };
+    if (p.hits && p.hits.length) { S.results = (S.results || []).concat(p.hits); S.total = S.results.length; if (!S.rs.size) S.rs = new Set([0]); }
+    if (p.done) S.contentJob = null;
+    renderResults(false);
   });
   await T.event.listen('index:update', e => {
     const st = e.payload;
