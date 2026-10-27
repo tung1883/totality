@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/block-index", "crates/block-sync", "crates/block-service", "crates/block-win", "crates/block-core", "crates/block-cli", "app/src-tauri"]
+members = ["crates/block-index", "crates/block-sync", "crates/block-cloud", "crates/block-service", "crates/block-win", "crates/block-core", "crates/block-cli", "app/src-tauri"]
 
 [profile.release]
 debug = 0

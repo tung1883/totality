@@ -84,6 +84,61 @@ fn sync_preview(s: St, pair: SyncPair, force: bool) -> SResult<Value> {
 }
 
 #[tauri::command(async)]
+fn cloud_info(s: St) -> Value {
+    s.svc.cloud_info()
+}
+
+#[tauri::command(async)]
+fn cloud_install(s: St) -> SResult<()> {
+    s.svc.cloud_install()
+}
+
+#[tauri::command(async)]
+fn cloud_providers(s: St) -> SResult<Value> {
+    s.svc.cloud_providers()
+}
+
+#[tauri::command(async)]
+fn cloud_accounts(s: St) -> SResult<Value> {
+    s.svc.cloud_accounts()
+}
+
+#[tauri::command(async)]
+fn cloud_test(s: St, name: String) -> SResult<Value> {
+    s.svc.cloud_test(&name)
+}
+
+#[tauri::command(async)]
+fn cloud_add(s: St, kind: String, name: Option<String>, params: Value, token: Option<String>, enc: Option<Value>, replace: Option<bool>) -> SResult<Value> {
+    s.svc.cloud_add(&kind, name.as_deref(), &params, token.as_deref(), enc.as_ref(), replace.unwrap_or(false))
+}
+
+#[tauri::command(async)]
+fn cloud_encrypt(s: St, parent: String, folder: String, password: String, salt: String) -> SResult<String> {
+    s.svc.cloud_encrypt(&parent, &folder, &password, &salt)
+}
+
+#[tauri::command(async)]
+fn cloud_authorize(s: St, kind: String) -> SResult<String> {
+    s.svc.cloud_authorize(&kind)
+}
+
+#[tauri::command]
+fn cloud_authorize_cancel(s: St) {
+    s.svc.cloud_authorize_cancel()
+}
+
+#[tauri::command(async)]
+fn cloud_remove(s: St, name: String) -> SResult<Vec<String>> {
+    s.svc.cloud_remove(&name)
+}
+
+#[tauri::command(async)]
+fn cloud_set_label(s: St, name: String, label: String) -> SResult<()> {
+    s.svc.cloud_set_label(&name, &label)
+}
+
+#[tauri::command(async)]
 fn sync_run(s: St, pair: SyncPair, force: bool) -> SResult<u64> {
     s.svc.sync_run(&pair, force)
 }
@@ -186,6 +241,11 @@ fn open_data_folder(s: St) -> SResult<()> {
 #[tauri::command]
 fn index_status(s: St) -> Vec<IndexStatus> {
     s.svc.index_status()
+}
+
+#[tauri::command(async)]
+fn set_index_live(s: St, location: String, on: bool) -> SResult<()> {
+    s.svc.set_index_live(&location, on)
 }
 
 #[tauri::command]
@@ -305,6 +365,17 @@ fn main() {
             cancel,
             sync_preview,
             sync_run,
+            cloud_info,
+            cloud_providers,
+            cloud_accounts,
+            cloud_test,
+            cloud_add,
+            cloud_encrypt,
+            cloud_authorize,
+            cloud_authorize_cancel,
+            cloud_remove,
+            cloud_set_label,
+            cloud_install,
             search,
             search_page,
             read_bytes,
@@ -324,6 +395,7 @@ fn main() {
             diagnostics,
             open_data_folder,
             rebuild_index,
+            set_index_live,
             sync_pc_indexes,
             index_drives,
             get_settings,

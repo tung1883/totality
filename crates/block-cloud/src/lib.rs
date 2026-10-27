@@ -1,0 +1,608 @@
+//! Cloud storage (MEGA, Google Drive, Dropbox, ... anything rclone knows) as the remote side of a sync.
+//!
+//! Block does not speak the providers' protocols: it drives `rclone.exe`, which owns login, encryption,
+//! retries and rate limits. A cloud folder is addressed as an rclone path (`mega:`, `gdrive:backup`).
+use block_core::common::{clean_rel, ignored, join, key, Entry};
+use block_core::session::{CancelToken, NoProgress, Phase, Progress, ProgressInfo};
+use block_core::{Error, Result};
+use block_sync::Remote;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Prefix of a cloud location id: `cloud:<rclone remote>`, e.g. `cloud:mega:`.
+pub const PREFIX: &str = "cloud:";
+
+#[derive(Clone, Debug)]
+pub struct Rclone {
+    exe: PathBuf,
+}
+
+fn command(exe: &Path) -> Command {
+    let mut c = Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
+/// Drops rclone's `2026/10/27 23:03:45 NOTICE: ` prefix from a log line.
+fn tidy(line: &str) -> &str {
+    let l = line.trim();
+    let l = l.split_once(' ').filter(|(d, _)| d.len() == 10 && d.as_bytes()[4] == b'/').map_or(l, |(_, r)| r);
+    let l = l.split_once(' ').filter(|(t, _)| t.len() == 8 && t.as_bytes()[2] == b':').map_or(l, |(_, r)| r);
+    for lvl in ["NOTICE: ", "CRITICAL: ", "ERROR : ", "ERROR: ", "Failed to create file system for "] {
+        if let Some(r) = l.strip_prefix(lvl) {
+            return r.trim();
+        }
+    }
+    l
+}
+
+fn fail(what: &str, stderr: &str) -> Error {
+    let msg = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output");
+    Error::apfs(format!("rclone {what} failed: {}", tidy(msg)))
+}
+
+/// Storage used and total of an account, when the provider reports them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Quota {
+    pub used: Option<u64>,
+    pub total: Option<u64>,
+}
+
+fn parse_about(out: &[u8]) -> Quota {
+    let v: Value = serde_json::from_slice(out).unwrap_or(Value::Null);
+    Quota { used: v.get("used").and_then(Value::as_u64), total: v.get("total").and_then(Value::as_u64) }
+}
+
+/// The token JSON between rclone authorize's `--->` and `<---End paste` markers.
+fn parse_token(out: &str) -> Option<String> {
+    let mut lines = out.lines().skip_while(|l| !l.contains("--->"));
+    lines.next()?;
+    let tok: Vec<&str> = lines.take_while(|l| !l.contains("<---")).collect();
+    let tok = tok.join("").trim().to_string();
+    (tok.starts_with('{') && serde_json::from_str::<Value>(&tok).is_ok()).then_some(tok)
+}
+
+/// Remote names go on the command line and into `name:` paths: keep them plain.
+fn check_name(n: &str) -> Result<()> {
+    let ok = !n.is_empty()
+        && n.len() <= 64
+        && n.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if ok { Ok(()) } else { Err(Error::apfs("account names use letters, digits, '-', '_' and '.' only")) }
+}
+
+fn clean_folder(f: &str) -> Result<String> {
+    let parts: Vec<&str> = f.split(['/', '\\']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() || parts.iter().any(|p| *p == "." || *p == "..") {
+        return Err(Error::apfs("enter a folder name inside the account"));
+    }
+    Ok(parts.join("/"))
+}
+
+impl Rclone {
+    /// `configured` (settings), then next to Block.exe (also `rclone\`), then PATH.
+    pub fn find(configured: Option<&str>) -> Option<Rclone> {
+        let mut cands: Vec<PathBuf> = Vec::new();
+        if let Some(p) = configured.filter(|p| !p.trim().is_empty()) {
+            cands.push(p.trim().into());
+        }
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            cands.push(dir.join("rclone.exe"));
+            cands.push(dir.join("rclone").join("rclone.exe"));
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            cands.extend(std::env::split_paths(&path).map(|d| d.join("rclone.exe")));
+        }
+        cands.into_iter().find(|p| p.is_file()).map(|exe| Rclone { exe })
+    }
+
+    pub fn exe(&self) -> &Path {
+        &self.exe
+    }
+
+    fn capture(&self, what: &str, args: &[OsString]) -> Result<Vec<u8>> {
+        let out = command(&self.exe).args(args).stdin(Stdio::null()).output()?;
+        if !out.status.success() {
+            return Err(fail(what, &String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(out.stdout)
+    }
+
+    pub fn version(&self) -> Result<String> {
+        let out = self.capture("version", &["version".into()])?;
+        Ok(String::from_utf8_lossy(&out).lines().next().unwrap_or("").trim().to_string())
+    }
+
+    /// Configured remotes as `name:`.
+    pub fn remotes(&self) -> Result<Vec<String>> {
+        let out = self.capture("listremotes", &["listremotes".into()])?;
+        Ok(String::from_utf8_lossy(&out).lines().map(str::trim).filter(|l| l.ends_with(':')).map(String::from).collect())
+    }
+
+    /// Provider type of each remote (`mega`, `drive`, `dropbox`...), from `rclone config dump`.
+    pub fn remote_types(&self) -> BTreeMap<String, String> {
+        let Ok(out) = self.capture("config dump", &["config".into(), "dump".into()]) else { return BTreeMap::new() };
+        let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&out) else { return BTreeMap::new() };
+        m.into_iter().filter_map(|(k, v)| Some((format!("{k}:"), v.get("type")?.as_str()?.to_string()))).collect()
+    }
+
+    /// Every backend rclone knows with its options (`rclone config providers`), as rclone prints it.
+    pub fn providers(&self) -> Result<Value> {
+        let out = self.capture("config providers", &["config".into(), "providers".into()])?;
+        serde_json::from_slice(&out).map_err(|e| Error::apfs(format!("rclone config providers: {e}")))
+    }
+
+    /// All configured remotes with their options (`rclone config dump`): `{name: {type, ...}}`.
+    pub fn config_dump(&self) -> Result<serde_json::Map<String, Value>> {
+        let out = self.capture("config dump", &["config".into(), "dump".into()])?;
+        match serde_json::from_slice::<Value>(&out) {
+            Ok(Value::Object(m)) => Ok(m),
+            _ => Err(Error::apfs("rclone config dump gave no remotes")),
+        }
+    }
+
+    /// Creates (or replaces) a remote without asking anything. Password options are obscured by rclone.
+    /// Values travel on the command line, so they show in the process list while rclone runs.
+    pub fn config_create(&self, name: &str, kind: &str, params: &[(String, String)]) -> Result<()> {
+        check_name(name)?;
+        let mut args: Vec<OsString> = ["config", "create", "--non-interactive", "--obscure", "--", name, kind].map(Into::into).into();
+        for (k, v) in params.iter().filter(|(_, v)| !v.is_empty()) {
+            args.push(k.into());
+            args.push(v.into());
+        }
+        self.capture("config create", &args)?;
+        Ok(())
+    }
+
+    pub fn config_delete(&self, name: &str) -> Result<()> {
+        check_name(name)?;
+        self.capture("config delete", &["config".into(), "delete".into(), "--".into(), name.into()])?;
+        Ok(())
+    }
+
+    /// Adds an encrypted view of `parent:folder` (file names and contents).
+    pub fn create_crypt(&self, name: &str, parent: &str, folder: &str, password: &str, salt: &str) -> Result<()> {
+        let folder = clean_folder(folder)?;
+        if password.is_empty() {
+            return Err(Error::apfs("an encryption password is required"));
+        }
+        let mut p = vec![
+            ("remote".to_string(), format!("{}:{folder}", parent.trim_end_matches(':'))),
+            ("filename_encryption".into(), "standard".into()),
+            ("directory_name_encryption".into(), "true".into()),
+            ("password".into(), password.into()),
+        ];
+        if !salt.is_empty() {
+            p.push(("password2".into(), salt.into()));
+        }
+        self.config_create(name, "crypt", &p)?;
+        // the folder has to exist before the first sync lists it
+        if let Err(e) = self.capture("mkdir", &["mkdir".into(), "--".into(), format!("{name}:").into()]) {
+            let _ = self.config_delete(name);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Used and total bytes of an account (`rclone about`). Also the login test: when the backend cannot
+    /// report usage, a one-level listing is tried so a bad password still shows up.
+    pub fn about(&self, remote: &str) -> Result<Quota> {
+        let name = format!("{}:", remote.trim_end_matches(':'));
+        match self.capture("about", &["about".into(), "--json".into(), "--retries".into(), "1".into(), "--low-level-retries".into(), "1".into(), "--contimeout".into(), "20s".into(), "--timeout".into(), "60s".into(), "--".into(), (&name).into()]) {
+            Ok(out) => Ok(parse_about(&out)),
+            Err(_) => {
+                self.capture("lsd", &["lsd".into(), "--max-depth".into(), "1".into(), "--retries".into(), "1".into(), "--low-level-retries".into(), "1".into(), "--contimeout".into(), "20s".into(), "--timeout".into(), "60s".into(), "--".into(), (&name).into()])?;
+                Ok(Quota::default())
+            }
+        }
+    }
+
+    /// Browser sign-in for OAuth providers (`rclone authorize`): rclone opens the browser, waits for the
+    /// redirect on localhost and prints the token, which this returns. Gives up after five minutes or on cancel.
+    pub fn authorize(&self, kind: &str, cancel: &CancelToken) -> Result<String> {
+        cancel.check()?;
+        check_name(kind)?;
+        let mut child = command(&self.exe)
+            .args(["authorize", "--", kind])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stdout = child.stdout.take().ok_or_else(|| Error::apfs("rclone gave no output"))?;
+        let stderr = child.stderr.take().ok_or_else(|| Error::apfs("rclone gave no output"))?;
+        let child = Arc::new(Mutex::new(child));
+        let done = AtomicBool::new(false);
+        let (mut out, mut err) = (String::new(), String::new());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let t0 = std::time::Instant::now();
+                while !done.load(Ordering::SeqCst) {
+                    if cancel.is_cancelled() || t0.elapsed() > std::time::Duration::from_secs(300) {
+                        let _ = child.lock().unwrap().kill();
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            });
+            let e = s.spawn(|| {
+                let mut s = String::new();
+                for l in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+                    s.push_str(&l);
+                    s.push('\n');
+                }
+                s
+            });
+            for l in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
+                out.push_str(&l);
+                out.push('\n');
+            }
+            err = e.join().unwrap_or_default();
+            done.store(true, Ordering::SeqCst);
+        });
+        let status = child.lock().unwrap().wait()?;
+        cancel.check()?;
+        match parse_token(&out) {
+            Some(t) if status.success() => Ok(t),
+            _ => Err(fail("authorize", &err)),
+        }
+    }
+
+    /// Runs a transfer command, turning rclone's JSON stats into progress. Kills it on cancel.
+    fn transfer(&self, what: &str, args: Vec<OsString>, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        cancel.check()?;
+        progress.update(&ProgressInfo { phase: Phase::Preparing, bytes_done: 0, bytes_total: 0, files_done: 0, files_total: 0, current: "" });
+        let mut child = command(&self.exe)
+            .args(["--use-json-log", "--stats", "500ms", "--stats-log-level", "NOTICE"])
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stderr = child.stderr.take().ok_or_else(|| Error::apfs("rclone gave no output"))?;
+        let child = Arc::new(Mutex::new(child));
+        let done = AtomicBool::new(false);
+        let errors = Mutex::new(Vec::<String>::new());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    if cancel.is_cancelled() {
+                        let _ = child.lock().unwrap().kill();
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            });
+            for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    if !line.trim().is_empty() {
+                        errors.lock().unwrap().push(line);
+                    }
+                    continue;
+                };
+                if let Some(st) = v.get("stats") {
+                    let n = |k: &str| st.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    let cur = st.pointer("/transferring/0/name").and_then(Value::as_str).unwrap_or("");
+                    progress.update(&ProgressInfo {
+                        phase: Phase::Copying,
+                        bytes_done: n("bytes"),
+                        bytes_total: n("totalBytes"),
+                        files_done: n("transfers") as u32,
+                        files_total: n("totalTransfers") as u32,
+                        current: cur,
+                    });
+                } else if matches!(v.get("level").and_then(Value::as_str), Some("error" | "critical" | "fatal")) {
+                    if let Some(m) = v.get("msg").and_then(Value::as_str) {
+                        errors.lock().unwrap().push(m.to_string());
+                    }
+                }
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        let status = child.lock().unwrap().wait()?;
+        cancel.check()?;
+        if !status.success() {
+            return Err(fail(what, &errors.lock().unwrap().join("\n")));
+        }
+        Ok(())
+    }
+}
+
+const INSTALL_PS: &str = r#"
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$dir = $env:BLOCK_RCLONE_DIR
+$ver = ((Invoke-WebRequest 'https://downloads.rclone.org/version.txt' -UseBasicParsing).Content -split '\s+')[1].Trim()
+if ($ver -notmatch '^v\d+\.\d+\.\d+$') { throw "unexpected rclone version: $ver" }
+$name = "rclone-$ver-windows-amd64.zip"
+$base = "https://downloads.rclone.org/$ver"
+New-Item -ItemType Directory -Force $dir | Out-Null
+$tmp = Join-Path $dir 'download'
+if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+New-Item -ItemType Directory $tmp | Out-Null
+$zip = Join-Path $tmp $name
+Invoke-WebRequest "$base/$name" -OutFile $zip -UseBasicParsing
+$sumsFile = Join-Path $tmp 'SHA256SUMS'
+Invoke-WebRequest "$base/SHA256SUMS" -OutFile $sumsFile -UseBasicParsing
+$line = Get-Content $sumsFile | Where-Object { $_ -match ('\s' + [regex]::Escape($name) + '$') } | Select-Object -First 1
+$want = if ($line) { ($line -split '\s+')[0] } else { $null }
+if (-not $want) { throw "no checksum listed for $name" }
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$fs = [System.IO.File]::OpenRead($zip)
+try { $got = [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '') } finally { $fs.Dispose() }
+if ($got -ne $want.ToUpper()) { throw "checksum mismatch for $name" }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $tmp 'x'))
+$exe = Get-ChildItem (Join-Path $tmp 'x') -Recurse -Filter rclone.exe | Select-Object -First 1
+Copy-Item $exe.FullName (Join-Path $dir 'rclone.exe') -Force
+Remove-Item $tmp -Recurse -Force
+"#;
+
+/// Downloads rclone from downloads.rclone.org into `dir` (version from `version.txt`, zip checked against the
+/// SHA256SUMS published next to it) and returns it. Uses Windows PowerShell, so no extra dependencies.
+pub fn install(dir: &Path) -> Result<Rclone> {
+    std::fs::create_dir_all(dir)?;
+    // a script file avoids the quoting rules of `-Command` (embedded quotes and newlines)
+    let script = dir.join("install.ps1");
+    std::fs::write(&script, INSTALL_PS)?;
+    let out = command(Path::new("powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .env("BLOCK_RCLONE_DIR", dir)
+        .env_remove("PSModulePath") // a PowerShell 7 parent leaves paths that break Windows PowerShell's modules
+        .stdin(Stdio::null())
+        .output()?;
+    let _ = std::fs::remove_file(&script);
+    if !out.status.success() {
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        let text: String = text.lines().filter(|l| !l.trim().is_empty()).take(4).collect::<Vec<_>>().join(" | ");
+        return Err(Error::apfs(format!("rclone download failed: {text}")));
+    }
+    let rc = Rclone { exe: dir.join("rclone.exe") };
+    rc.version()?;
+    Ok(rc)
+}
+
+/// One rclone remote (plus optional base folder) acting as the other side of a sync.
+pub struct CloudRemote {
+    rc: Rclone,
+    /// `name:` or `name:folder`
+    remote: String,
+}
+
+fn os(s: impl Into<OsString>) -> OsString {
+    s.into()
+}
+
+/// Temp list file for `--files-from-raw`; removed on drop.
+struct ListFile(PathBuf);
+
+impl ListFile {
+    fn new(names: &[&str]) -> Result<ListFile> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let p = std::env::temp_dir().join(format!("block-cloud-{}-{}.txt", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::write(&p, names.join("\n"))?;
+        Ok(ListFile(p))
+    }
+}
+
+impl Drop for ListFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl CloudRemote {
+    /// `location` is a location id (`cloud:mega:`) or a bare rclone path.
+    pub fn new(rc: Rclone, location: &str) -> CloudRemote {
+        CloudRemote { rc, remote: location.strip_prefix(PREFIX).unwrap_or(location).to_string() }
+    }
+
+    fn path(&self, rel: &str) -> String {
+        match (self.remote.ends_with(':') || self.remote.ends_with('/'), rel.is_empty()) {
+            (_, true) => self.remote.clone(),
+            (true, false) => format!("{}{rel}", self.remote),
+            (false, false) => format!("{}/{rel}", self.remote),
+        }
+    }
+
+    fn is_dir(&self, rel: &str) -> Result<Option<bool>> {
+        let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let out = self.rc.capture("lsjson", &[os("lsjson"), os("--no-mimetype"), os(self.path(parent))])?;
+        let v: Value = serde_json::from_slice(&out).map_err(|e| Error::apfs(format!("rclone lsjson: {e}")))?;
+        Ok(v.as_array().and_then(|a| a.iter().find(|e| e["Name"] == name)).map(|e| e["IsDir"].as_bool().unwrap_or(false)))
+    }
+}
+
+/// `2024-05-01T10:11:12.123456789+07:00` -> unix seconds.
+pub fn parse_time(s: &str) -> Option<i64> {
+    let (date, rest) = s.split_once('T')?;
+    let mut d = date.splitn(3, '-').map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let tpos = rest.find(['Z', '+', '-']).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(tpos);
+    let mut t = clock.splitn(3, ':');
+    let h = t.next()?.parse::<i64>().ok()?;
+    let mi = t.next()?.parse::<i64>().ok()?;
+    let sec = t.next()?.split('.').next()?.parse::<i64>().ok()?;
+    let off = match zone.as_bytes().first() {
+        Some(b'+' | b'-') => {
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            let (oh, om) = zone[1..].split_once(':')?;
+            sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
+        }
+        _ => 0,
+    };
+    // days-from-civil (Howard Hinnant)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86400 + h * 3600 + mi * 60 + sec - off)
+}
+
+/// Splits `names` into those that keep their name (batchable) and those renamed on the way.
+fn rename_split(names: &[(String, String)]) -> (Vec<&str>, Vec<&(String, String)>) {
+    let same = names.iter().filter(|(a, b)| a == b).map(|(a, _)| a.as_str()).collect();
+    let diff = names.iter().filter(|(a, b)| a != b).collect();
+    (same, diff)
+}
+
+impl Remote for CloudRemote {
+    fn tree(&mut self, rel: &str) -> Result<BTreeMap<String, Entry>> {
+        let base = clean_rel(rel)?;
+        let out = self.rc.capture("lsjson", &[os("lsjson"), os("-R"), os("--fast-list"), os("--no-mimetype"), os(self.path(&base))])?;
+        let v: Value = serde_json::from_slice(&out).map_err(|e| Error::apfs(format!("rclone lsjson: {e}")))?;
+        let mut res = BTreeMap::new();
+        for e in v.as_array().ok_or_else(|| Error::apfs("rclone lsjson: unexpected output"))? {
+            let Some(path) = e["Path"].as_str() else { continue };
+            if ignored(path) {
+                continue;
+            }
+            let is_dir = e["IsDir"].as_bool().unwrap_or(false);
+            let size = if is_dir { 0 } else { e["Size"].as_i64().unwrap_or(0).max(0) as u64 };
+            let mtime = e["ModTime"].as_str().and_then(parse_time).unwrap_or(0);
+            res.insert(key(path), Entry { kind: if is_dir { 'd' } else { 'f' }, size, mtime, name: path.to_string() });
+        }
+        Ok(res)
+    }
+
+    fn mkdir(&mut self, rel: &str) -> Result<()> {
+        let rel = clean_rel(rel)?;
+        if rel.is_empty() {
+            return Ok(());
+        }
+        self.rc.capture("mkdir", &[os("mkdir"), os(self.path(&rel))]).map(|_| ())
+    }
+
+    fn push(&mut self, local_root: &Path, names: &[(String, String)], dest: &str, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        let dest = clean_rel(dest)?;
+        let (same, diff) = rename_split(names);
+        if !same.is_empty() {
+            let list = ListFile::new(&same)?;
+            let args = vec![os("copy"), os("--ignore-times"), os("--files-from-raw"), list.0.clone().into(), local_root.into(), os(self.path(&dest))];
+            self.rc.transfer("copy", args, progress, cancel)?;
+        }
+        for (local, remote) in diff {
+            let args = vec![os("copyto"), os("--ignore-times"), local_root.join(local).into(), os(self.path(&join(&dest, remote)))];
+            self.rc.transfer("copyto", args, progress, cancel)?;
+        }
+        Ok(())
+    }
+
+    fn pull(&mut self, names: &[String], local_root: &Path, src_rel: &str, rename: &BTreeMap<String, String>, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        let src = clean_rel(src_rel)?;
+        std::fs::create_dir_all(local_root)?;
+        let to: Vec<(String, String)> = names.iter().map(|n| (n.clone(), rename.get(n).unwrap_or(n).clone())).collect();
+        let (same, diff) = rename_split(&to);
+        if !same.is_empty() {
+            let list = ListFile::new(&same)?;
+            let args = vec![os("copy"), os("--ignore-times"), os("--files-from-raw"), list.0.clone().into(), os(self.path(&src)), local_root.into()];
+            self.rc.transfer("copy", args, progress, cancel)?;
+        }
+        for (remote, local) in diff {
+            if let Some(p) = local_root.join(local).parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            let args = vec![os("copyto"), os("--ignore-times"), os(self.path(&join(&src, remote))), local_root.join(local).into()];
+            self.rc.transfer("copyto", args, progress, cancel)?;
+        }
+        Ok(())
+    }
+
+    /// The planner only asks for empty folders; `rmdir` refuses a non-empty one.
+    fn delete(&mut self, names: &[String], base: &str) -> Result<()> {
+        let base = clean_rel(base)?;
+        for n in names {
+            let rel = join(&base, n);
+            match self.is_dir(&rel)? {
+                Some(true) => self.rc.capture("rmdir", &[os("rmdir"), os(self.path(&rel))])?,
+                Some(false) => self.rc.capture("deletefile", &[os("deletefile"), os(self.path(&rel))])?,
+                None => continue,
+            };
+        }
+        Ok(())
+    }
+
+    fn trash(&mut self, names: &[String], base: &str, trash_rel: &str) -> Result<()> {
+        let (base, trash) = (clean_rel(base)?, clean_rel(trash_rel)?);
+        let list = ListFile::new(&names.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let args = vec![os("move"), os("--ignore-times"), os("--files-from-raw"), list.0.clone().into(), os(self.path(&base)), os(self.path(&trash))];
+        self.rc.transfer("move", args, &NoProgress, &CancelToken::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tidy_log_lines() {
+        assert_eq!(tidy("2026/10/27 23:03:45 NOTICE: Failed to lsd with 2 errors"), "Failed to lsd with 2 errors");
+        assert_eq!(tidy("2026/10/27 22:09:06 CRITICAL: Failed to create file system for \"mega:x\": couldn't login"), "Failed to create file system for \"mega:x\": couldn't login");
+        assert_eq!(tidy("plain message"), "plain message");
+    }
+
+    #[test]
+    fn token_between_markers() {
+        let out = "2026/10/27 NOTICE: Make sure your Redirect URL is set\nPaste the following into your remote machine --->\n{\"access_token\":\"a\",\"expiry\":\"2026\"}\n<---End paste\n";
+        assert_eq!(parse_token(out).as_deref(), Some("{\"access_token\":\"a\",\"expiry\":\"2026\"}"));
+        assert_eq!(parse_token("Paste ---> \nnot json\n<---End paste"), None);
+        assert_eq!(parse_token("nothing here"), None);
+    }
+
+    #[test]
+    fn about_output() {
+        assert_eq!(parse_about(br#"{"total":100,"used":40,"free":60}"#), Quota { used: Some(40), total: Some(100) });
+        assert_eq!(parse_about(br#"{"used":7}"#), Quota { used: Some(7), total: None });
+        assert_eq!(parse_about(b"garbage"), Quota::default());
+    }
+
+    #[test]
+    fn account_names_and_folders() {
+        assert!(check_name("work-drive").is_ok() && check_name("mega2").is_ok());
+        for bad in ["", "-x", ".x", "a b", "a:b", "a/b", "é"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+        assert_eq!(clean_folder(" /Backup\\private/ ").unwrap(), "Backup/private");
+        assert!(clean_folder("").is_err() && clean_folder("a/../b").is_err());
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_time("2024-05-01T10:11:12.123456789Z"), Some(1_714_558_272));
+        assert_eq!(parse_time("2024-05-01T17:11:12+07:00"), Some(1_714_558_272));
+        assert_eq!(parse_time("2024-05-01T03:11:12-07:00"), Some(1_714_558_272));
+        assert_eq!(parse_time("2000-02-29T00:00:00Z"), Some(951_782_400));
+        assert_eq!(parse_time("garbage"), None);
+    }
+
+    #[test]
+    fn paths() {
+        let rc = Rclone { exe: "rclone.exe".into() };
+        let c = CloudRemote::new(rc.clone(), "cloud:mega:");
+        assert_eq!((c.path(""), c.path("a/b")), ("mega:".into(), "mega:a/b".into()));
+        let c = CloudRemote::new(rc, "gd:backup");
+        assert_eq!((c.path(""), c.path("a")), ("gd:backup".into(), "gd:backup/a".into()));
+    }
+
+    #[test]
+    fn split() {
+        let n = vec![("a".to_string(), "a".to_string()), ("b".to_string(), "c".to_string())];
+        let (same, diff) = rename_split(&n);
+        assert_eq!(same, vec!["a"]);
+        assert_eq!(diff.len(), 1);
+    }
+}

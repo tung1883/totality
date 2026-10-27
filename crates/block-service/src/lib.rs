@@ -512,6 +512,10 @@ struct Inner {
     /// folders registered as extra index locations (`dir:<name>`), used by tests
     dir_roots: Mutex<HashMap<String, PathBuf>>,
     next_job: AtomicU64,
+    /// cancel handle of a browser sign-in in progress (`cloud_authorize`)
+    cloud_auth: Mutex<Option<CancelToken>>,
+    /// `rclone config providers`, read once
+    cloud_providers: Mutex<Option<Value>>,
     emit: EmitFn,
 }
 
@@ -536,6 +540,8 @@ impl Service {
                 indexes: Mutex::new(HashMap::new()),
                 dir_roots: Mutex::new(HashMap::new()),
                 next_job: AtomicU64::new(1),
+                cloud_auth: Mutex::new(None),
+                cloud_providers: Mutex::new(None),
                 emit,
             }),
         }
@@ -1303,35 +1309,238 @@ impl Service {
         Ok(Pair::new(&p.local, &p.remote, self.inner.dir.join("sync").join(format!("{h:016x}.json")))?)
     }
 
+    // -- cloud (rclone) ------------------------------------------------------------------------------
+    fn rclone(&self) -> SResult<block_cloud::Rclone> {
+        let cfg = self.get_settings();
+        let managed = self.inner.dir.join("cloud").join("rclone.exe");
+        let path = cfg.pointer("/cloud/rclone").and_then(Value::as_str).map(String::from).or_else(|| managed.is_file().then(|| managed.to_string_lossy().into_owned()));
+        block_cloud::Rclone::find(path.as_deref()).ok_or_else(|| ServiceError::new("Apfs", "rclone.exe not found. Install it (winget install Rclone.Rclone), put it next to Block.exe, or set its path in Settings."))
+    }
+
+    /// rclone state for the UI: whether it was found and which accounts are configured.
+    pub fn cloud_info(&self) -> Value {
+        let Ok(rc) = self.rclone() else { return json!({"found": false, "remotes": []}) };
+        let types = rc.remote_types();
+        match rc.remotes() {
+            Ok(r) => {
+                let remotes: Vec<Value> = r.iter().map(|n| json!({"id": format!("{}{n}", block_cloud::PREFIX), "name": n, "type": types.get(n).cloned().unwrap_or_default()})).collect();
+                json!({"found": true, "path": rc.exe().to_string_lossy(), "version": rc.version().unwrap_or_default(), "remotes": remotes})
+            }
+            Err(e) => json!({"found": true, "path": rc.exe().to_string_lossy(), "remotes": [], "error": e.to_string()}),
+        }
+    }
+
+    /// Downloads rclone into the data folder (the user asked for it in the Sync dialog).
+    pub fn cloud_install(&self) -> SResult<()> {
+        block_cloud::install(&self.inner.dir.join("cloud"))?;
+        Ok(())
+    }
+
+    /// Every backend rclone supports with its options, for the add-account form.
+    pub fn cloud_providers(&self) -> SResult<Value> {
+        if let Some(v) = self.inner.cloud_providers.lock().unwrap().clone() {
+            return Ok(v);
+        }
+        let v = self.rclone()?.providers()?;
+        *self.inner.cloud_providers.lock().unwrap() = Some(v.clone());
+        Ok(v)
+    }
+
+    /// Configured accounts: `{name, label, type, parent, folder}`; encrypted folders carry their parent account.
+    pub fn cloud_accounts(&self) -> SResult<Value> {
+        let rc = self.rclone()?;
+        let cfg = self.get_settings();
+        let list: Vec<Value> = rc
+            .config_dump()?
+            .iter()
+            .map(|(name, o)| {
+                let kind = o.get("type").and_then(Value::as_str).unwrap_or("");
+                let (parent, folder) = match (kind, o.get("remote").and_then(Value::as_str)) {
+                    ("crypt", Some(r)) => r.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default(),
+                    _ => Default::default(),
+                };
+                let label = cfg.pointer(&format!("/cloud/labels/{name}")).and_then(Value::as_str).unwrap_or(name);
+                json!({"name": name, "label": label, "type": kind, "parent": parent, "folder": folder})
+            })
+            .collect();
+        Ok(Value::Array(list))
+    }
+
+    /// Logs in and reads the storage usage. Failures come back as `{ok: false, error}` so the UI can show them inline.
+    pub fn cloud_test(&self, name: &str) -> SResult<Value> {
+        Ok(match self.rclone()?.about(name) {
+            Ok(q) => json!({"ok": true, "used": q.used, "total": q.total}),
+            Err(e) => json!({"ok": false, "error": e.to_string()}),
+        })
+    }
+
+    /// Adds an account and checks the login. A failed login removes it again, so a wrong password is never kept.
+    /// `token` comes from `cloud_authorize` for browser sign-in providers; `enc` (`{folder, password, salt}`) adds an
+    /// encrypted folder on top, which is then the account to sync with.
+    pub fn cloud_add(&self, kind: &str, name: Option<&str>, params: &Value, token: Option<&str>, enc: Option<&Value>, replace: bool) -> SResult<Value> {
+        let rc = self.rclone()?;
+        let existing = rc.config_dump()?;
+        let uniq = |base: &str| {
+            let mut n = base.to_string();
+            let mut i = 2;
+            while existing.contains_key(&n) {
+                n = format!("{base}-{i}");
+                i += 1;
+            }
+            n
+        };
+        let wanted = name.filter(|n| !n.trim().is_empty()).unwrap_or(kind);
+        // `replace` signs in again to an account that already exists (its old login did not work)
+        let name = if replace && existing.contains_key(wanted) { wanted.to_string() } else { uniq(wanted) };
+        let mut p: Vec<(String, String)> = params.as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
+        if let Some(t) = token {
+            p.push(("token".into(), t.into()));
+        }
+        if replace && existing.contains_key(&name) {
+            rc.config_delete(&name)?;
+        }
+        rc.config_create(&name, kind, &p)?;
+        let q = match rc.about(&name) {
+            Ok(q) => q,
+            Err(e) => {
+                if !replace {
+                    let _ = rc.config_delete(&name);
+                }
+                return Err(e.into());
+            }
+        };
+        let mut crypt = Value::Null;
+        if let Some(e) = enc {
+            let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
+            let cname = uniq(&format!("{name}-private"));
+            let folder = if s("folder").is_empty() { "Encrypted" } else { s("folder") };
+            if let Err(e) = rc.create_crypt(&cname, &name, folder, s("password"), s("salt")) {
+                if !replace {
+                    let _ = rc.config_delete(&name);
+                }
+                return Err(e.into());
+            }
+            crypt = json!(cname);
+        }
+        Ok(json!({"name": name, "used": q.used, "total": q.total, "crypt": crypt}))
+    }
+
+    /// Adds an encrypted folder to an account that already exists.
+    pub fn cloud_encrypt(&self, parent: &str, folder: &str, password: &str, salt: &str) -> SResult<String> {
+        let rc = self.rclone()?;
+        let existing = rc.config_dump()?;
+        if !existing.contains_key(parent) {
+            return Err(ServiceError::new("Apfs", format!("no cloud account named {parent}")));
+        }
+        let (mut n, mut i) = (format!("{parent}-private"), 2);
+        while existing.contains_key(&n) {
+            n = format!("{parent}-private-{i}");
+            i += 1;
+        }
+        rc.create_crypt(&n, parent, folder, password, salt)?;
+        Ok(n)
+    }
+
+    /// Browser sign-in for OAuth providers. Blocks until the user finishes in the browser; `cloud_authorize_cancel` aborts it.
+    pub fn cloud_authorize(&self, kind: &str) -> SResult<String> {
+        let rc = self.rclone()?;
+        let cancel = CancelToken::new();
+        *self.inner.cloud_auth.lock().unwrap() = Some(cancel.clone());
+        let r = rc.authorize(kind, &cancel);
+        *self.inner.cloud_auth.lock().unwrap() = None;
+        Ok(r?)
+    }
+
+    pub fn cloud_authorize_cancel(&self) {
+        if let Some(c) = self.inner.cloud_auth.lock().unwrap().as_ref() {
+            c.cancel();
+        }
+    }
+
+    /// Removes an account and the encrypted folders that sit on it. Cloud files stay untouched.
+    pub fn cloud_remove(&self, name: &str) -> SResult<Vec<String>> {
+        let rc = self.rclone()?;
+        let dump = rc.config_dump()?;
+        let prefix = format!("{name}:");
+        let is_child = |o: &Value| o.get("type").and_then(Value::as_str) == Some("crypt") && o.get("remote").and_then(Value::as_str).is_some_and(|r| r.starts_with(&prefix));
+        let mut gone: Vec<String> = dump.iter().filter(|(_, o)| is_child(o)).map(|(n, _)| n.clone()).collect();
+        gone.push(name.to_string());
+        for n in &gone {
+            rc.config_delete(n)?;
+        }
+        let mut cfg = self.get_settings();
+        if let Some(l) = cfg.pointer_mut("/cloud/labels").and_then(Value::as_object_mut) {
+            gone.iter().for_each(|n| {
+                l.remove(n);
+            });
+            self.set_settings(cfg)?;
+        }
+        Ok(gone)
+    }
+
+    /// Display name only; the rclone remote keeps its name because encrypted folders refer to it.
+    pub fn cloud_set_label(&self, name: &str, label: &str) -> SResult<()> {
+        let mut cfg = self.get_settings();
+        if !cfg.is_object() {
+            cfg = json!({});
+        }
+        if !cfg["cloud"].is_object() {
+            cfg["cloud"] = json!({});
+        }
+        if !cfg["cloud"]["labels"].is_object() {
+            cfg["cloud"]["labels"] = json!({});
+        }
+        let label = label.trim();
+        if label.is_empty() || label == name {
+            cfg["cloud"]["labels"].as_object_mut().map(|m| m.remove(name));
+        } else {
+            cfg["cloud"]["labels"][name] = json!(label);
+        }
+        self.set_settings(cfg)
+    }
+
     /// What a sync would do, as grouped lists of relative paths.
     pub fn sync_preview(&self, p: &SyncPair, force: bool) -> SResult<Value> {
         let pair = self.pair_of(p)?;
-        let vol = self.vol(&p.location)?;
-        let mut vol = vol.lock().unwrap();
-        let (plan, _, _) = block_sync::plan(vol.remote(), &pair, force)?;
+        let (plan, _, _) = if p.location.starts_with(block_cloud::PREFIX) {
+            let mut cloud = block_cloud::CloudRemote::new(self.rclone()?, &p.location);
+            block_sync::plan(&mut cloud, &pair, force)?
+        } else {
+            let vol = self.vol(&p.location)?;
+            let mut vol = vol.lock().unwrap();
+            block_sync::plan(vol.remote(), &pair, force)?
+        };
         Ok(json!({"plan": plan, "counts": plan.counts(), "empty": plan.is_empty()}))
     }
 
     pub fn sync_run(&self, p: &SyncPair, force: bool) -> SResult<u64> {
         let pair = self.pair_of(p)?;
-        let vol = self.vol(&p.location)?;
+        let is_cloud = p.location.starts_with(block_cloud::PREFIX);
+        let vol = if is_cloud { None } else { Some(self.vol(&p.location)?) };
+        let mut cloud = if is_cloud { Some(block_cloud::CloudRemote::new(self.rclone()?, &p.location)) } else { None };
         let id = self.inner.next_job.fetch_add(1, Ordering::SeqCst);
         let cancel = CancelToken::new();
         self.inner.jobs.lock().unwrap().insert(id, cancel.clone());
-        let base = JobUpdate { id, title: "Sync".into(), from_loc: String::new(), from_path: p.local.clone(), to_loc: p.location.clone(), to_path: p.remote.clone(), to_apfs: true, phase: "preparing".into(), ..Default::default() };
+        let (to_loc, to_path) = if is_cloud { (String::new(), join(p.location.trim_start_matches(block_cloud::PREFIX), &p.remote)) } else { (p.location.clone(), p.remote.clone()) };
+        let base = JobUpdate { id, title: "Sync".into(), from_loc: String::new(), from_path: p.local.clone(), to_loc, to_path, to_apfs: !is_cloud, phase: "preparing".into(), ..Default::default() };
         self.emit("job:update", json!(base));
         let svc = self.clone();
         let (p_location, p_remote) = (p.location.clone(), p.remote.clone());
         std::thread::spawn(move || {
             let last = Mutex::new(base.clone());
             let res: SResult<()> = (|| {
-                let mut vol = vol.lock().unwrap();
+                let sink = svc.progress_sink(&base, &last);
+                let mut log = |_: &str| {};
+                if let Some(cloud) = cloud.as_mut() {
+                    let (plan, l, r) = block_sync::plan(cloud, &pair, force)?;
+                    block_sync::run(cloud, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
+                    return Ok(());
+                }
+                let mut vol = vol.as_ref().unwrap().lock().unwrap();
                 if !vol.writable() {
                     return Err(Error::ReadOnly.into());
                 }
                 let (plan, l, r) = block_sync::plan(vol.remote(), &pair, force)?;
-                let sink = svc.progress_sink(&base, &last);
-                let mut log = |_: &str| {};
                 block_sync::run(vol.remote(), &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
                 drop(vol);
                 svc.index_refresh(&p_location, vec![p_remote.clone()]);
@@ -1357,6 +1566,40 @@ impl Service {
     // -- search index --------------------------------------------------------------------------------
     fn index_enabled(&self) -> bool {
         self.get_settings().get("index_enabled").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    /// Live updates are on unless the drive is listed in `index.live_off`.
+    fn live_enabled(&self, loc: &str) -> bool {
+        let st = self.get_settings();
+        !st.pointer("/index/live_off").and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(loc)))
+    }
+
+    /// Switch live updates of one index on or off. Off stops the watcher at once; on rescans the drive,
+    /// because changes made while it was off are unknown.
+    pub fn set_index_live(&self, loc: &str, on: bool) -> SResult<()> {
+        if !self.inner.indexes.lock().unwrap().contains_key(loc) {
+            return Err(ServiceError::new("Apfs", format!("no search index for {loc}")));
+        }
+        let mut st = self.get_settings();
+        let mut off: Vec<String> = st.pointer("/index/live_off").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        off.retain(|l| l != loc);
+        if !on {
+            off.push(loc.to_string());
+        }
+        if !st.is_object() {
+            st = json!({});
+        }
+        let idx = st.as_object_mut().unwrap().entry("index").or_insert_with(|| json!({}));
+        if let Some(o) = idx.as_object_mut() {
+            o.insert("live_off".into(), json!(off));
+        }
+        self.set_settings(st)?;
+        if on {
+            self.rescan(loc);
+        } else if let Some(slot) = self.inner.indexes.lock().unwrap().get(loc) {
+            slot.epoch.fetch_add(1, Ordering::SeqCst); // the live worker sees a newer epoch and exits
+        }
+        Ok(())
     }
 
     fn index_file(&self, uuid: &str) -> PathBuf {
@@ -1414,7 +1657,9 @@ impl Service {
         let file = self.index_file(&uuid);
         // follow changes from now on: those that arrive during the scan are applied once its index is installed
         #[cfg(windows)]
-        let live = {
+        let live = if !self.live_enabled(loc) {
+            None
+        } else {
             let (tx, rx) = std::sync::mpsc::channel();
             let tx = Mutex::new(tx);
             src.watch(Box::new(move |c| {
@@ -1793,6 +2038,7 @@ impl Service {
                     "scan_method": slot.scan_method.lock().unwrap().clone(),
                     "scan_note": slot.scan_note.lock().unwrap().clone(),
                     "live_updates": slot.live.load(Ordering::Relaxed),
+                    "live_wanted": self.live_enabled(&loc),
                     "file_bytes": md.as_ref().map_or(0, |m| m.len()),
                 })
             })

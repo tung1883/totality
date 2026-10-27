@@ -20,7 +20,9 @@ const P = {
   mount: '<rect x="3" y="5" width="18" height="12" rx="3"/><path d="M8 21h8M12 17v4"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.8 0-.6-.3-1-.6-1.4-.3-.4-.4-.8-.4-1.3 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.5 17 3 12 3z"/><circle cx="7.5" cy="11.5" r="1" fill="currentColor"/><circle cx="10" cy="7.5" r="1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1" fill="currentColor"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', up: '<path d="M5 15l7-7 7 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>'
+  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', up: '<path d="M5 15l7-7 7 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>'
 };
 const ic = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24">${P[n]}</svg>`;
 const folderIc = () => ic('folder', 'sm fold g'), fileIc = () => ic('file', 'sm fileic');
@@ -870,14 +872,35 @@ async function addImage() {
 
 /* ---------- sync ---------- */
 const syncPair = () => ({ local: $('#syLocal').value.trim(), location: $('#syLoc').value, remote: $('#syRemote').value.trim() });
-$('#btnSync').onclick = () => {
+const isCloud = id => String(id).startsWith('cloud:');
+function syncTarget() {
+  const cloud = isCloud($('#syLoc').value);
+  $('#syRemoteLbl').textContent = cloud ? 'Folder in the cloud (empty = whole account)' : 'Folder on the Mac disk';
+  $('#syRemote').placeholder = cloud ? 'e.g. Backup/work' : 'e.g. work';
+}
+$('#syLoc').onchange = syncTarget;
+$('#btnSync').onclick = async () => {
   const ls = S.locs.filter(l => l.kind === 'apfs' && l.connected);
-  if (!ls.length) { toast('Open a Mac disk first'); return; }
-  if (S.rw === 'ro') { toast('Syncing writes to the disk: switch to Read / write first'); return; }
-  $('#syLoc').innerHTML = ls.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>${esc(l.label)}</option>`).join('');
+  let ci = { found: false, remotes: [] };
+  try { ci = await call('cloud_info', {}); } catch (e) { /* no cloud support available */ }
+  $('#syLoc').innerHTML = ls.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>${esc(l.label)}</option>`).join('')
+    + ci.remotes.map(r => `<option value="${esc(r.id)}">Cloud: ${esc(r.name.replace(/:$/, ''))}${r.type ? ' (' + esc(r.type) + ')' : ''}</option>`).join('');
+  const note = $('#syCloudNote');
+  note.style.display = ci.found && ci.remotes.length ? 'none' : 'block';
+  if (!$('#syLoc').options.length) $('#syLoc').innerHTML = '<option value="">(nothing to sync with yet)</option>';
+  note.innerHTML = !ci.found ? 'To sync with MEGA, Google Drive, Dropbox… Block needs <b>rclone</b>. <div style="margin-top:8px"><button class="btn primary" id="syCloudInstall">Download rclone (about 20 MB)</button></div><span style="font-size:11.5px">From rclone.org, kept in the Block data folder.</span>'
+    : ci.remotes.length ? '' : 'rclone is installed but has no account yet. <div style="margin-top:8px"><button class="btn primary" id="syCloudAdd">Add a cloud account…</button></div>';
+  const inst = $('#syCloudInstall');
+  if (inst) inst.onclick = async e => {
+    inst.textContent = 'Downloading…'; inst.disabled = true;
+    try { await call('cloud_install', {}); toast('rclone installed'); $('#ovSync').classList.remove('show'); $('#btnSync').click(); } catch (er) { inst.textContent = 'Download rclone (about 20 MB)'; inst.disabled = false; fail(er); }
+  };
+  const add = $('#syCloudAdd'); if (add) add.onclick = () => openCloudSetup();
   if (isApfs(S.view.loc)) $('#syRemote').value = pstr(S.view.path);
+  syncTarget();
   $('#syOut').innerHTML = ''; $('#syForceRow').style.display = 'none'; $('#ovSync').classList.add('show');
 };
+function openCloudSetup() { $('#ovSync').classList.remove('show'); openSettings('cloud'); }
 $('#syClose').onclick = () => $('#ovSync').classList.remove('show');
 $('#syBrowse').onclick = async () => { const d = await T.dialog.open({ directory: true, title: 'Folder on this PC' }); if (d) $('#syLocal').value = d; };
 const PLAN_LABELS = { push: 'Copy to the disk', pull: 'Copy to the PC', del_local: 'Delete on the PC (kept in trash)', del_remote: 'Delete on the disk (copy kept on the PC)', conflict_local: 'Conflict: PC copy is older', conflict_remote: 'Conflict: disk copy is older', mkdir_local: 'New folders on the PC', mkdir_remote: 'New folders on the disk', rmdir_local: 'Remove empty folders on the PC', rmdir_remote: 'Remove empty folders on the disk' };
@@ -886,7 +909,7 @@ $('#syPreview').onclick = async () => {
   try {
     const r = await call('sync_preview', { pair: p, force: $('#syForce').checked });
     $('#syOut').innerHTML = r.empty ? '<div class="note ok">Everything is already in sync.</div>' :
-      `<div class="plan">${r.counts.map(([k, n]) => `<span>${esc(PLAN_LABELS[k] || k)}</span><span>${n}</span>`).join('')}</div>` + (r.plan.warnings.length ? `<div class="note warn">${r.plan.warnings.map(esc).join('<br>')}</div>` : '');
+      `<div class="plan">${r.counts.map(([k, n]) => `<span>${esc((PLAN_LABELS[k] || k).replace(/the disk/, isCloud(p.location) ? 'the cloud' : 'the disk'))}</span><span>${n}</span>`).join('')}</div>` + (r.plan.warnings.length ? `<div class="note warn">${r.plan.warnings.map(esc).join('<br>')}</div>` : '');
   } catch (e) {
     $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`;
     if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex';
@@ -894,6 +917,7 @@ $('#syPreview').onclick = async () => {
 };
 $('#syRun').onclick = async () => {
   const p = syncPair(); if (!p.local) { toast('Choose a folder on this PC'); return; }
+  if (!isCloud(p.location) && S.rw === 'ro') { toast('Syncing writes to the disk: switch to Read / write first'); return; }
   try { await call('sync_run', { pair: p, force: $('#syForce').checked }); $('#ovSync').classList.remove('show'); toast('Sync started — see Transfers'); }
   catch (e) { $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`; if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex'; }
 };

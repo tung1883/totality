@@ -151,6 +151,44 @@ html[data-mode=quick],html[data-mode=quick] body{background:transparent!importan
 .settings .arow label{display:block;margin:0;color:inherit;font-size:inherit;flex:1}
 .settings select.sel{width:auto;min-width:150px}
 .diag{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px;margin:2px 0 8px}.diag td:first-child{width:130px;overflow:hidden;text-overflow:ellipsis}.diag td{white-space:normal;padding:3px 14px 3px 0;vertical-align:top;color:var(--muted);overflow-wrap:anywhere;word-break:break-word;line-height:1.45}.diag td:first-child{color:var(--text);white-space:nowrap}
+/* cloud accounts */
+.dlg.settings{position:relative;overflow:hidden}
+.ico.xs{width:12px;height:12px;vertical-align:-2px}
+.cl-tile{cursor:pointer;gap:6px;transition:border-color .12s,background .12s}.cl-tile:hover,.cl-tile:focus-visible{background:var(--glass3);border-color:var(--stroke);outline:none}
+.cl-sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cl-sub.bad{color:var(--bad,#e66)}
+.cl-quota{height:5px;border-radius:9px;background:var(--glass3);overflow:hidden}.cl-quota i{display:block;height:100%;background:var(--a2)}.cl-quota.big{margin-top:10px}
+.cl-add{align-items:center;justify-content:center;min-height:92px;border-style:dashed;background:transparent;color:var(--muted);cursor:pointer;gap:6px}.cl-add:hover,.cl-add:focus-visible{color:var(--text);background:var(--glass2);outline:none}.cl-add .ico{width:20px;height:20px}
+.cl-foot{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);margin-top:4px}.cl-foot .spacer{flex:1}
+.cl-empty{text-align:center;padding:40px 20px;color:var(--muted)}.cl-empty b{display:block;color:var(--text);font-size:15px;margin-bottom:6px}.cl-empty p{margin:0 auto 16px;max-width:380px;font-size:12.5px}
+.clogo{position:relative;width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;background:#eef0f6;overflow:hidden}
+.clogo img{width:62%;height:62%;object-fit:contain}.clogo i{display:none;font-style:normal;font-weight:700;font-size:12px;color:#fff;letter-spacing:-.02em}
+.clogo.fb{background:hsl(var(--h) 45% 38%)}.clogo.fb i{display:block}
+.clogo.s{width:26px;height:26px;border-radius:8px}.clogo.s i{font-size:10px}.clogo.xs{width:24px;height:24px;border-radius:7px}.clogo.xs i{font-size:9.5px}
+.cl-sheet{position:absolute;inset:0;z-index:5;background:var(--pop);border-radius:16px;padding:16px 20px 14px;display:flex;flex-direction:column;transform:translateY(102%);transition:transform .22s ease;visibility:hidden}
+.cl-sheet.show{transform:none;visibility:visible}
+.dlg.settings.sheeted>:not(.cl-sheet){visibility:hidden}
+.cl-head{display:flex;align-items:center;margin-bottom:10px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:650}.cl-head .btn{margin-left:auto}
+.cl-back{cursor:pointer;color:var(--a1);font-size:12.5px;letter-spacing:0;text-transform:none;font-weight:500;display:inline-flex;gap:4px;align-items:center;text-decoration:none}.cl-back:hover{text-decoration:underline}
+.cl-who{display:flex;gap:10px;align-items:center;margin-bottom:4px}.cl-who b{font-size:14px}
+.cl-body{flex:1;min-height:0;overflow:auto;padding:0 2px 6px}
+.cl-foot2{display:flex;gap:8px;justify-content:flex-end;padding-top:10px;border-top:1px solid var(--stroke2);margin-top:6px}
+.cl-search{position:relative}.cl-search .ico{position:absolute;left:11px;top:50%;transform:translateY(-50%);width:14px;height:14px;color:var(--muted);pointer-events:none}.cl-search input{padding-left:32px}
+.cl-cats{display:flex;gap:5px;flex-wrap:wrap;margin:9px 0 6px}.cl-cat{font-size:12px;padding:3px 10px;border-radius:99px;background:var(--glass2);color:var(--muted);cursor:pointer;border:1px solid transparent;white-space:nowrap}.cl-cat.on{color:var(--text);border-color:var(--a2);background:var(--glass3)}
+.cl-list{flex:1;min-height:0;overflow:auto}.cl-sec{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:10px 2px 6px}
+.cl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:7px}
+.cl-pt{background:var(--glass2);border:1px solid transparent;border-radius:11px;padding:8px 9px;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;min-width:0}.cl-pt:hover{border-color:var(--stroke)}.cl-pt span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cl-none{color:var(--muted);text-align:center;padding:30px 0}
+.pw{position:relative;display:flex;align-items:center}.pw input{padding-right:40px}.pw .btn{position:absolute;right:3px;padding:5px 7px}
+.cl-adv{display:inline-block;margin:12px 0 2px;font-size:12px;color:var(--a1);cursor:pointer}
+.cl-tg{display:flex;align-items:center;gap:12px;margin-top:16px;padding:10px 12px;border-radius:12px;background:var(--glass2);cursor:pointer}.cl-tg b{font-weight:600;font-size:13px}.cl-tg small{display:block;color:var(--muted);font-size:11.5px}.cl-tg .sw2{margin-left:auto}
+.cl-encbox{display:none}.cl-encbox.on{display:block}
+.cl-kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px;margin-top:12px}.cl-kv span{color:var(--muted)}.cl-kv b{font-weight:500}
+.cl-body h5{margin:18px 0 6px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:650}
+.cl-hint{font-size:11.5px;color:var(--muted);margin-top:6px}
+.cl-encrow{display:flex;align-items:center;gap:12px;background:var(--glass2);border-radius:12px;padding:10px 12px;font-size:12px;color:var(--muted)}.cl-encrow .btn{margin-left:auto;flex:none}
+.cl-encform{background:var(--glass2);border-radius:12px;padding:2px 12px 12px}.cl-row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+.btn.danger{color:var(--bad,#e66)}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:clspin .8s linear infinite;opacity:.7}@keyframes clspin{to{transform:rotate(360deg)}}
 .itiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin:2px 0 10px}
 .itile{background:var(--glass2,rgba(255,255,255,.05));border:1px solid var(--stroke2,transparent);border-radius:14px;padding:11px 13px;display:flex;flex-direction:column;gap:9px;min-width:0}
 .ihead{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}.inm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -304,7 +342,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <div class="overlay" id="ovSettings"><div class="dlg settings">
   <h3>Settings</h3>
   <div class="tabs" id="setTabs">
-    <button data-t="general" class="on">General</button><button data-t="index">Search index</button><button data-t="app">Background</button><button data-t="look">Appearance</button><button data-t="about">About</button>
+    <button data-t="general" class="on">General</button><button data-t="index">Search index</button><button data-t="cloud">Cloud</button><button data-t="app">Background</button><button data-t="look">Appearance</button><button data-t="about">About</button>
   </div>
   <div class="dbody setbody">
     <section data-p="general" class="on">
@@ -341,6 +379,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div class="arow"><label>Glass strength</label><input type="range" id="rGlass" min="0" max="150" step="5"><span class="val" id="vGlass"></span></div>
       <div class="arow"><label>Background glow</label><input type="range" id="rGlow" min="0" max="150" step="5"><span class="val" id="vGlow"></span></div>
     </section>
+    <section data-p="cloud"><div id="clBody"></div></section>
     <section data-p="about">
       <h4>Block</h4>
       <div class="arow"><label id="abVersion"></label><button class="btn" id="abAdmin">Restart as Administrator</button></div>
@@ -351,7 +390,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     </section>
   </div>
   <div class="foot"><button class="btn" id="apReset" title="Theme, glass, accent and Quick access go back to their defaults">Reset appearance</button><span class="spacer"></span><button class="btn primary" id="apDone">Done</button></div>
-</div></div>
+<div class="cl-sheet" id="clSheet"></div></div></div>
 <div class="spop" id="helpPop">
   <h5>Search syntax</h5>
   <table class="syn">
@@ -392,8 +431,9 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="foot"><button class="btn" id="cnCancel">Cancel</button><button class="btn" id="cnSkip">Skip</button><button class="btn" id="cnKeep">Keep both</button><button class="btn primary" id="cnReplace">Replace</button></div></div></div>
 <div class="overlay" id="ovSync"><div class="dlg"><h3>Sync a folder</h3><div class="dbody">
   <label>Folder on this PC</label><div class="row2"><input class="text" id="syLocal" placeholder="C:\Users\you\Documents\work"><button class="btn" id="syBrowse">Browse…</button></div>
-  <label>Mac disk</label><select class="text" id="syLoc"></select>
-  <label>Folder on the Mac disk</label><input class="text" id="syRemote" placeholder="e.g. work">
+  <label>Sync with</label><select class="text" id="syLoc"></select>
+  <label id="syRemoteLbl">Folder on the Mac disk</label><input class="text" id="syRemote" placeholder="e.g. work">
+  <div id="syCloudNote" class="note" style="display:none"></div>
   <div id="syOut"></div>
   <div class="chk" id="syForceRow" style="display:none"><input type="checkbox" id="syForce"><label for="syForce" style="margin:0">Allow deleting many files (I checked that the right drive and folder are connected)</label></div></div>
   <div class="foot"><button class="btn" id="syClose">Close</button><button class="btn" id="syPreview">Preview</button><button class="btn primary" id="syRun">Sync now</button></div></div></div>
@@ -402,5 +442,6 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 
 <script src="app.js"></script>
 <script src="appshell.js"></script>
+<script src="cloud.js"></script>
 </body>
 </html>

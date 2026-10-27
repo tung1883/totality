@@ -48,81 +48,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "block-app"
-version = "0.1.0"
-dependencies = [
- "block-service",
- "block-win",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-single-instance",
- "webview2-com",
- "windows-core",
-]
-
-[[package]]
-name = "block-cli"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "block-index",
- "block-win",
- "serde_json",
-]
-
-[[package]]
-name = "block-core"
-version = "0.1.0"
-dependencies = [
- "caseless",
- "sha2",
- "unicode-normalization",
-]
-
-[[package]]
-name = "block-index"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "memchr",
- "regex",
-]
-
-[[package]]
-name = "block-service"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "block-index",
- "block-sync",
- "block-win",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "block-sync"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "block-win"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "block-index",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -337,12 +262,97 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-app"
+version = "0.1.0"
+dependencies = [
+ "block-service",
+ "block-win",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-single-instance",
+ "webview2-com",
+ "windows-core",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "block-cli"
+version = "0.1.0"
+dependencies = [
+ "block-core",
+ "block-index",
+ "block-win",
+ "serde_json",
+]
+
+[[package]]
+name = "block-cloud"
+version = "0.1.0"
+dependencies = [
+ "block-core",
+ "block-sync",
+ "serde_json",
+]
+
+[[package]]
+name = "block-core"
+version = "0.1.0"
+dependencies = [
+ "caseless",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "block-index"
+version = "0.1.0"
+dependencies = [
+ "block-core",
+ "memchr",
+ "regex",
+]
+
+[[package]]
+name = "block-service"
+version = "0.1.0"
+dependencies = [
+ "block-cloud",
+ "block-core",
+ "block-index",
+ "block-sync",
+ "block-win",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "block-sync"
+version = "0.1.0"
+dependencies = [
+ "block-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "block-win"
+version = "0.1.0"
+dependencies = [
+ "block-core",
+ "block-index",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

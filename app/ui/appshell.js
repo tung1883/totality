@@ -116,12 +116,13 @@ if (!QUICK) {
 }
 
 /* ---------- the Settings dialog: tabs, General defaults, About / diagnostics ---------- */
-const setTabs = ['general', 'index', 'app', 'look', 'about'];
+const setTabs = ['general', 'index', 'cloud', 'app', 'look', 'about'];
 function showTab(t) {
   S.setTab = setTabs.includes(t) ? t : 'general';
   $$('#setTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === S.setTab));
   $$('.setbody section').forEach(s => s.classList.toggle('on', s.dataset.p === S.setTab));
   if (S.setTab === 'about') loadAbout();
+  if (S.setTab === 'cloud') loadCloud();
 }
 $$('#setTabs button').forEach(b => b.onclick = () => showTab(b.dataset.t));
 function openSettings(tab) {
