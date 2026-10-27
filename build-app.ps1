@@ -6,4 +6,4 @@ $ErrorActionPreference = "Stop"
 $lld = "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\gcc-ld"
 $env:RUSTFLAGS = "-C link-arg=-B$lld -C link-arg=-fuse-ld=lld"
 $flags = @(); if ($Release) { $flags += "--release" }
-cargo build -p apfs-app @flags
+cargo build -p block-app @flags

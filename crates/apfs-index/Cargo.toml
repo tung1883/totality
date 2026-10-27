@@ -1,9 +1,0 @@
-[package]
-name = "apfs-index"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-apfs-core = { path = "../apfs-core" }
-memchr = "2"
-regex = "1"

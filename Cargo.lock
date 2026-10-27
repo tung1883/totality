@@ -48,11 +48,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "apfs-app"
+name = "block-app"
 version = "0.1.0"
 dependencies = [
- "apfs-service",
- "apfs-win",
+ "block-service",
+ "block-win",
  "serde",
  "serde_json",
  "tauri",
@@ -65,17 +65,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "apfs-cli"
+name = "block-cli"
 version = "0.1.0"
 dependencies = [
- "apfs-core",
- "apfs-index",
- "apfs-win",
+ "block-core",
+ "block-index",
+ "block-win",
  "serde_json",
 ]
 
 [[package]]
-name = "apfs-core"
+name = "block-core"
 version = "0.1.0"
 dependencies = [
  "caseless",
@@ -84,41 +84,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "apfs-index"
+name = "block-index"
 version = "0.1.0"
 dependencies = [
- "apfs-core",
+ "block-core",
  "memchr",
  "regex",
 ]
 
 [[package]]
-name = "apfs-service"
+name = "block-service"
 version = "0.1.0"
 dependencies = [
- "apfs-core",
- "apfs-index",
- "apfs-sync",
- "apfs-win",
+ "block-core",
+ "block-index",
+ "block-sync",
+ "block-win",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "apfs-sync"
+name = "block-sync"
 version = "0.1.0"
 dependencies = [
- "apfs-core",
+ "block-core",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "apfs-win"
+name = "block-win"
 version = "0.1.0"
 dependencies = [
- "apfs-core",
- "apfs-index",
+ "block-core",
+ "block-index",
  "windows-sys 0.59.0",
 ]
 

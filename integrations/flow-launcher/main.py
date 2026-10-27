@@ -1,7 +1,7 @@
 """Flow Launcher plugin for Block: search every file Block has indexed (all PC drives and connected Mac disks).
 
 Talks to a running Block through its local named pipe `\\\\.\\pipe\\block-search-v1` (one JSON line in, one JSON line
-out, see crates/apfs-service/src/api.rs). Flow Launcher's JSON-RPC v1: it starts this script with one JSON argument
+out, see crates/block-service/src/api.rs). Flow Launcher's JSON-RPC v1: it starts this script with one JSON argument
 {"method": ..., "parameters": [...]} and reads one JSON object from stdout. Standard library only.
 """
 import ctypes

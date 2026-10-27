@@ -1,8 +1,8 @@
 //! Living in the background like Everything: tray icon, global hotkey, the quick search window, "close to tray",
 //! single instance and start with Windows. Settings live under `app` in settings.json (`hotkey`, `close_to_tray`);
 //! the page writes them, this module only reads them.
-use apfs_service::cmdline::Launch;
-use apfs_service::Service;
+use block_service::cmdline::Launch;
+use block_service::Service;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -94,7 +94,7 @@ fn trim_later(app: &AppHandle) {
         let vis = |label: &str| app.get_webview_window(label).and_then(|w| w.is_visible().ok()).unwrap_or(false);
         if shell(&app).trim_gen.load(Ordering::SeqCst) == gen && !vis("main") && !vis(QUICK) {
             #[cfg(windows)]
-            apfs_win::trim_working_sets();
+            block_win::trim_working_sets();
         }
     });
 }
@@ -138,7 +138,7 @@ pub fn show_quick(app: &AppHandle, query: Option<String>) {
     let _ = w.set_focus();
     #[cfg(windows)]
     if let Ok(h) = w.hwnd() {
-        apfs_win::force_foreground(h.0 as isize); // Windows often refuses plain focus requests from the background
+        block_win::force_foreground(h.0 as isize); // Windows often refuses plain focus requests from the background
     }
     let _ = app.emit_to(QUICK, "quick:shown", json!({ "query": query }));
 }
@@ -304,7 +304,7 @@ pub fn hand_over(launch: &Launch) -> bool {
         (None, true) => json!({"v": 1, "op": "status"}), // autostart while Block already runs: nothing to show
         (None, false) => json!({"v": 1, "op": "showmain"}),
     };
-    apfs_win::pipe::request(apfs_service::api::PIPE_NAME, &req.to_string()).is_ok_and(|line| line.contains("\"ok\":true"))
+    block_win::pipe::request(block_service::api::PIPE_NAME, &req.to_string()).is_ok_and(|line| line.contains("\"ok\":true"))
 }
 
 /// A second launch (`Block.exe`, `Block.exe --search x`) reaches the running instance through this.
@@ -334,10 +334,10 @@ pub fn reveal_in_main(app: &AppHandle, hit: Value) {
     let _ = app.emit_to("main", "main:reveal", hit);
 }
 
-/// Start the query endpoint (named pipe) for other programs: see `apfs-service/src/api.rs`.
+/// Start the query endpoint (named pipe) for other programs: see `block-service/src/api.rs`.
 #[cfg(windows)]
-pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<apfs_win::pipe::PipeServer> {
-    use apfs_service::api::{Api, Hooks, PIPE_NAME};
+pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<block_win::pipe::PipeServer> {
+    use block_service::api::{Api, Hooks, PIPE_NAME};
     let (a1, a2, a3, a4) = (app.clone(), app.clone(), app.clone(), app.clone());
     let api = std::sync::Arc::new(Api::new(svc, Hooks {
         show_quick: Box::new(move |q| show_quick(&a1, q)),
@@ -349,7 +349,7 @@ pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<apfs_win::p
             json!({"main_visible": vis("main"), "quick_visible": vis(QUICK), "quick_focused": focused})
         }),
     }));
-    apfs_win::pipe::serve(PIPE_NAME, std::sync::Arc::new(move |req| api.handle(req))).ok()
+    block_win::pipe::serve(PIPE_NAME, std::sync::Arc::new(move |req| api.handle(req))).ok()
 }
 
 /// Register a new global hotkey (`Ctrl+Alt+Space`-style text). The error says why it could not be.
@@ -364,7 +364,7 @@ pub fn set_hotkey(app: AppHandle, accel: String) -> Result<(), String> {
 pub fn app_prefs(app: AppHandle) -> Value {
     let sh = shell(&app);
     #[cfg(windows)]
-    let autostart = apfs_win::autostart::autostart_enabled();
+    let autostart = block_win::autostart::autostart_enabled();
     #[cfg(not(windows))]
     let autostart = false;
     json!({
@@ -382,7 +382,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        apfs_win::autostart::set_autostart(enabled, &exe).map_err(|e| format!("could not change start with Windows: {e}"))
+        block_win::autostart::set_autostart(enabled, &exe).map_err(|e| format!("could not change start with Windows: {e}"))
     }
     #[cfg(not(windows))]
     {

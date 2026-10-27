@@ -3,7 +3,7 @@
 
 mod appshell;
 
-use apfs_service::{IndexStatus, ListedEntry, SearchHit, Location, PathRef, SResult, Service, ServiceError, SyncPair, TransferReq};
+use block_service::{IndexStatus, ListedEntry, SearchHit, Location, PathRef, SResult, Service, ServiceError, SyncPair, TransferReq};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, State};
@@ -14,7 +14,7 @@ struct App {
 
 /// the named-pipe query endpoint; dropping it stops it
 #[cfg(windows)]
-struct QueryEndpoint(#[allow(dead_code)] apfs_win::pipe::PipeServer);
+struct QueryEndpoint(#[allow(dead_code)] block_win::pipe::PipeServer);
 
 type St<'a> = State<'a, App>;
 
@@ -159,7 +159,7 @@ fn search(s: St, location: Option<String>, query: String) -> Vec<SearchHit> {
 
 /// Search with a sort order and the total match count (`limit` is capped at 10 000).
 #[tauri::command(async)]
-fn search_page(s: St, location: Option<String>, query: String, sort: Option<String>, desc: Option<bool>, limit: Option<usize>) -> apfs_service::SearchPage {
+fn search_page(s: St, location: Option<String>, query: String, sort: Option<String>, desc: Option<bool>, limit: Option<usize>) -> block_service::SearchPage {
     s.svc.search_page(location.as_deref(), &query, sort.as_deref().unwrap_or("rank"), desc.unwrap_or(false), limit.unwrap_or(200))
 }
 
@@ -174,7 +174,7 @@ fn diagnostics(s: St) -> Value {
 fn open_data_folder(s: St) -> SResult<()> {
     #[cfg(windows)]
     {
-        apfs_win::shell::execute("open", &s.svc.dir().to_string_lossy(), None).map_err(|m| ServiceError { kind: "Io".into(), message: m })
+        block_win::shell::execute("open", &s.svc.dir().to_string_lossy(), None).map_err(|m| ServiceError { kind: "Io".into(), message: m })
     }
     #[cfg(not(windows))]
     {
@@ -218,7 +218,7 @@ fn set_settings(s: St, settings: Value) -> SResult<()> {
 #[tauri::command]
 fn app_info(s: St) -> Value {
     #[cfg(windows)]
-    let admin = apfs_win::is_admin();
+    let admin = block_win::is_admin();
     #[cfg(not(windows))]
     let admin = false;
     json!({"admin": admin, "winfsp": s.svc.winfsp_installed(), "mount_supported": false, "version": env!("CARGO_PKG_VERSION"),
@@ -230,7 +230,7 @@ fn app_info(s: St) -> Value {
 fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
     #[cfg(windows)]
     {
-        apfs_win::relaunch_elevated(&[]).map_err(ServiceError::from)?;
+        block_win::relaunch_elevated(&[]).map_err(ServiceError::from)?;
         app.exit(0);
         Ok(())
     }
@@ -242,14 +242,14 @@ fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
 }
 
 fn main() {
-    let launch = apfs_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
+    let launch = block_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
     #[cfg(windows)]
     if appshell::hand_over(&launch) {
         return; // a running Block (elevated or not) has the request
     }
     tauri::Builder::default()
         // must be the first plugin: a second launch is handed to the running instance and exits
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| appshell::second_launch(app, &apfs_service::cmdline::parse(&args[1..]))))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| appshell::second_launch(app, &block_service::cmdline::parse(&args[1..]))))
         .plugin(tauri_plugin_dialog::init())
         .plugin(appshell::hotkey_plugin())
         .setup(move |app| {
@@ -271,7 +271,7 @@ fn main() {
                 let h3 = handle.clone();
                 if let Some(w) = app.get_webview_window("main") {
                     if let Ok(hwnd) = w.hwnd() {
-                        let _ = apfs_win::watch_device_changes(hwnd.0 as isize, move || {
+                        let _ = block_win::watch_device_changes(hwnd.0 as isize, move || {
                             let n = gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                             let (gen, h) = (gen.clone(), h3.clone());
                             std::thread::spawn(move || {

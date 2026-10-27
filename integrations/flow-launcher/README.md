@@ -19,10 +19,10 @@ in its Appearance panel keeps it there).
 
 The plugin talks to Block through a local named pipe, `\\.\pipe\block-search-v1`, that only your own Windows user can open.
 One JSON line goes in, one comes back; nothing is logged, nothing is written to disk, and only paths that are in Block's
-index can be opened. The protocol is described at the top of `crates/apfs-service/src/api.rs`. From a console:
+index can be opened. The protocol is described at the top of `crates/block-service/src/api.rs`. From a console:
 
-    apfs-cli search --pipe --limit 20 report ext:pdf         (prints one path per line; exit 0 found, 1 none, 2 Block not running)
-    apfs-cli search --pipe --json --scope pc --sort size --desc iso
+    block-cli search --pipe --limit 20 report ext:pdf         (prints one path per line; exit 0 found, 1 none, 2 Block not running)
+    block-cli search --pipe --json --scope pc --sort size --desc iso
 
 ## Tests
 

@@ -1,14 +1,14 @@
 # Checks that need an elevated shell. Run it from an ADMINISTRATOR PowerShell in the repo root:
 #
 #     .\tools\admin-check.ps1                    # everything below except the Mac disk step
-#     .\tools\admin-check.ps1 -InspectMacDisk    # also `apfs-cli inspect --disk N` (READ-ONLY) on a disk with an APFS partition
+#     .\tools\admin-check.ps1 -InspectMacDisk    # also `block-cli inspect --disk N` (READ-ONLY) on a disk with an APFS partition
 #     .\tools\admin-check.ps1 -SkipProbe         # skip steps 1-2 (disk list and the ~20 s journal listing), run only step 3
 #
 # What it does (nothing here ever writes to a physical disk or to your real Block settings):
-#   1  lists the physical disks with partitions (`apfs-cli disks`, partition info needs admin)
+#   1  lists the physical disks with partitions (`block-cli disks`, partition info needs admin)
 #   2  asks Windows about each fixed NTFS drive's USN journal and MFT (`fsutil`, read-only) and reads the whole journal
 #      listing of the drive once, read-only, to time it
-#   2b NTFS fast scan (E2): `apfs-cli ntfs-compare <drive>` for every fixed NTFS drive (scans it from the $MFT AND by walking,
+#   2b NTFS fast scan (E2): `block-cli ntfs-compare <drive>` for every fixed NTFS drive (scans it from the $MFT AND by walking,
 #      prints times, memory and every difference; read-only), plus a leak check (20 cancelled scans, handle count stays flat)
 #   3  starts Block ELEVATED with a scratch settings folder, waits for its search index of every fixed drive, and checks
 #        - Block reports administrator, the pipe answers an elevated client AND a normal (non-elevated) client
@@ -30,18 +30,18 @@ function Pass($n, $c, $extra = '') { Log ("{0} {1}{2}" -f $(if ($c) { 'PASS' } e
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) { Write-Host 'This script needs an ADMINISTRATOR PowerShell (right-click PowerShell > Run as administrator), then cd to the repo.' -ForegroundColor Red; exit 1 }
-$cli = Join-Path $root 'target\release\apfs-cli.exe'
+$cli = Join-Path $root 'target\release\block-cli.exe'
 $exe = Join-Path $root 'target\release\Block.exe'
-foreach ($f in $cli, $exe) { if (-not (Test-Path $f)) { Write-Host "missing $f - build first (.\build-app.ps1 -Release; cargo build --release -p apfs-cli)" -ForegroundColor Red; exit 1 } }
+foreach ($f in $cli, $exe) { if (-not (Test-Path $f)) { Write-Host "missing $f - build first (.\build-app.ps1 -Release; cargo build --release -p block-cli)" -ForegroundColor Red; exit 1 } }
 Log "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version), user $env:USERNAME, elevated: $isAdmin"
-Log "Block.exe: $((Get-Item $exe).LastWriteTime)  apfs-cli.exe: $((Get-Item $cli).LastWriteTime)"
+Log "Block.exe: $((Get-Item $exe).LastWriteTime)  block-cli.exe: $((Get-Item $cli).LastWriteTime)"
 
 # ------------------------------------------------------------------ 1 disks
 if (-not $SkipProbe) {
-Log "`n=== 1. physical disks (apfs-cli disks) ==="
+Log "`n=== 1. physical disks (block-cli disks) ==="
 $disks = & $cli disks 2>&1
 $disks | ForEach-Object { Log "  $_" }
-Pass 'apfs-cli disks ran' ($LASTEXITCODE -eq 0)
+Pass 'block-cli disks ran' ($LASTEXITCODE -eq 0)
 Pass 'partition info is available (no "needs an elevated shell" hint)' (-not ($disks -match 'needs an elevated shell'))
 $apfsDisks = @()
 $cur = $null
@@ -112,14 +112,14 @@ if (-not $SkipNtfsCompare) {
   $ntfsDrives = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Where-Object { $_.FileSystem -eq 'NTFS' } | ForEach-Object { $_.DeviceID })
   Log "  fixed NTFS drives: $($ntfsDrives -join ', ')"
   foreach ($d in $ntfsDrives) {
-    Log "  --- apfs-cli ntfs-compare $d"
+    Log "  --- block-cli ntfs-compare $d"
     $o = & $cli ntfs-compare $d 2>&1
     $code = $LASTEXITCODE
     $o | ForEach-Object { Log "    $_" }
     Pass "ntfs-compare $d (item sets differ by < 0.5 %, sizes/times/attributes agree)" ($code -eq 0) "exit code $code"
   }
   if ($ntfsDrives -contains 'C:') {
-    Log "  --- apfs-cli ntfs-compare C: --leak-check"
+    Log "  --- block-cli ntfs-compare C: --leak-check"
     $o = & $cli ntfs-compare C: --leak-check 2>&1
     $code = $LASTEXITCODE
     $o | ForEach-Object { Log "    $_" }
@@ -140,7 +140,7 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 $up = $false
 for ($i = 0; $i -lt 60; $i++) { $o = & $cli search --pipe --limit 1 x 2>&1; if ($LASTEXITCODE -ne 2) { $up = $true; break }; Start-Sleep 1 }
 Pass 'elevated Block answers on the pipe to an elevated client' $up "after $([math]::Round($sw.Elapsed.TotalSeconds,1)) s"
-# the status operation is not in apfs-cli, so talk to the pipe directly with a small .NET client
+# the status operation is not in block-cli, so talk to the pipe directly with a small .NET client
 function PipeStatus {
   for ($try = 0; $try -lt 4; $try++) {
     try {
@@ -254,7 +254,7 @@ if ($InspectMacDisk) {
   Log "`n=== 4. read-only inspect of a disk with an APFS partition ==="
   if (-not $apfsDisks) { Log '  SKIP: no disk with an APFS partition is plugged in' }
   foreach ($d in $apfsDisks) {
-    Log "  apfs-cli inspect --disk $d   (READ-ONLY: the program opens it for reading and never writes without --i-have-a-backup)"
+    Log "  block-cli inspect --disk $d   (READ-ONLY: the program opens it for reading and never writes without --i-have-a-backup)"
     $o = & $cli inspect --disk $d 2>&1 | Select-Object -First 25
     $o | ForEach-Object { Log "    $_" }
     Pass "inspect --disk $d succeeded" ($LASTEXITCODE -eq 0)

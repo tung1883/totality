@@ -15,12 +15,12 @@ snapshotted, Fusion, very large containers) is detected and refused with a plain
 
 | Path | What |
 |---|---|
-| `crates/apfs-core` | On-disk format: checksums, name hash, B-trees, space manager, volume, filesystem, undo journal, `Session` (progress, cancel, verify) |
-| `crates/apfs-index` | The file-name index and query engine (flat arrays, substring scan, sorting, live updates) |
-| `crates/apfs-sync` | Two-way sync planner + executor (state file is JSON, compatible with the Python tool) |
-| `crates/apfs-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection, the PC drive walk and change watcher, the named pipe, autostart. No shell is ever spawned |
-| `crates/apfs-service` | Framework-independent app logic (locations, transfers, delete/trash, sync, settings, search indexes, the query endpoint API) |
-| `crates/apfs-cli` | `disks`, `inspect`, `ls`, `get`, `put`, `rm`, `search` (also `search --pipe` against a running Block) |
+| `crates/block-core` | On-disk format: checksums, name hash, B-trees, space manager, volume, filesystem, undo journal, `Session` (progress, cancel, verify) |
+| `crates/block-index` | The file-name index and query engine (flat arrays, substring scan, sorting, live updates) |
+| `crates/block-sync` | Two-way sync planner + executor (state file is JSON, compatible with the Python tool) |
+| `crates/block-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection, the PC drive walk and change watcher, the named pipe, autostart. No shell is ever spawned |
+| `crates/block-service` | Framework-independent app logic (locations, transfers, delete/trash, sync, settings, search indexes, the query endpoint API) |
+| `crates/block-cli` | `disks`, `inspect`, `ls`, `get`, `put`, `rm`, `search` (also `search --pipe` against a running Block) |
 | `app/src-tauri`, `app/ui` | Tauri 2 shell + the HTML/JS UI (design from `../apfs-reader/mockup/gui-mockup.html`) |
 | `integrations/flow-launcher` | Flow Launcher plugin (Python, standard library only) |
 | `tools/package.ps1` | Builds the portable bundle `dist\Block` and `dist\Block.zip` |
@@ -40,7 +40,7 @@ cargo test --release           # needs disk images, see below
 
 The app needs `WebView2Loader.dll` next to `Block.exe` (the build puts it in `target/release`) and the
 WebView2 runtime (present on current Windows 10/11 with Edge). `.\tools\package.ps1` builds both programs and
-collects `Block.exe`, `WebView2Loader.dll`, `apfs-cli.exe`, `integrations\` and this README into `dist\Block` and
+collects `Block.exe`, `WebView2Loader.dll`, `block-cli.exe`, `integrations\` and this README into `dist\Block` and
 `dist\Block.zip` (close Block first: "file in use").
 
 ## Tests
@@ -51,26 +51,26 @@ ever write to temp copies. Generate images with `legacy-python/dev_oracle.py mk`
 * `cargo test --release` : unit, node round-trip on every image, crash/recovery at every commit write, session
   (verify, cancel), sync (ported planner tests + end-to-end), service (all transfer directions), edge cases, fuzz.
 * `python tools/diff_py.py D:/VM/d_default.img` : Python and Rust produce byte-identical images for the same puts/removes.
-* `cargo test --release --workspace --exclude apfs-app` : the whole workspace without the app (GNU `ld` cannot link
+* `cargo test --release --workspace --exclude block-app` : the whole workspace without the app (GNU `ld` cannot link
   the app's test binary). Search tests need no images: walking and watching temp folders, the query endpoint on a real
   test pipe, live updates, diagnostics.
 * `python integrations/flow-launcher/test_main.py` : the plugin (a live test runs only while Block is running).
 * Performance guards, slow, so `#[ignore]`d (run them after touching the index or the walk):
 
-      cargo test --release -p apfs-index -- --ignored search_1m --nocapture     1M names, median must stay < 50 ms
-      cargo test --release -p apfs-win -- --ignored walk_100k --nocapture       100k files walked (items per second printed)
+      cargo test --release -p block-index -- --ignored search_1m --nocapture     1M names, median must stay < 50 ms
+      cargo test --release -p block-win -- --ignored walk_100k --nocapture       100k files walked (items per second printed)
 
 ## CLI
 
 ```
-apfs-cli disks
-apfs-cli inspect --image X.img            (or --disk N [--partition P], elevated shell)
-apfs-cli ls  --image X.img /folder
-apfs-cli get --image X.img /folder/file local-copy
-apfs-cli put --image X.img local-folder /dest        (writes the image)
-apfs-cli rm  --image X.img /folder/file              (writes the image)
-apfs-cli search --image X.img report ext:pdf         (indexes the volume, prints matches)
-apfs-cli search --pipe report ext:pdf                (asks a RUNNING Block: all PC drives and Mac disks)
+block-cli disks
+block-cli inspect --image X.img            (or --disk N [--partition P], elevated shell)
+block-cli ls  --image X.img /folder
+block-cli get --image X.img /folder/file local-copy
+block-cli put --image X.img local-folder /dest        (writes the image)
+block-cli rm  --image X.img /folder/file              (writes the image)
+block-cli search --image X.img report ext:pdf         (indexes the volume, prints matches)
+block-cli search --pipe report ext:pdf                (asks a RUNNING Block: all PC drives and Mac disks)
 ```
 
 Writing to a physical disk (`--disk`) additionally requires `--i-have-a-backup`.
@@ -142,11 +142,11 @@ tray, which is what "Start with Windows" sets up for your account; it never asks
 
 While Block runs it answers searches on a local named pipe (`\\.\pipe\block-search-v1`, your Windows user only). From a console:
 
-    apfs-cli search --pipe --limit 20 report ext:pdf        one path per line; exit 0 found, 1 none, 2 Block not running
-    apfs-cli search --pipe --json --scope pc --sort size --desc iso
+    block-cli search --pipe --limit 20 report ext:pdf        one path per line; exit 0 found, 1 none, 2 Block not running
+    block-cli search --pipe --json --scope pc --sort size --desc iso
 
 The request format (search, status, open, reveal, show, showitem) is documented at the top of
-`crates/apfs-service/src/api.rs`. `integrations/flow-launcher/` is a Flow Launcher plugin built on it (copy the folder to
+`crates/block-service/src/api.rs`. `integrations/flow-launcher/` is a Flow Launcher plugin built on it (copy the folder to
 `%APPDATA%\FlowLauncher\Plugins\Block`; see its README).
 
 ## Safety model
