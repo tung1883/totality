@@ -49,6 +49,9 @@ impl Drop for Watcher {
     }
 }
 
+/// Why the last watcher stopped or lost events (Win32 error, or 0 = buffer overflow with an empty answer). For the debug log.
+pub static LAST_PROBLEM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 const FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
 
 /// Start watching `root` and everything below it; `sink` runs on the watcher thread, so keep it quick.
@@ -65,28 +68,34 @@ pub fn watch(root: &Path, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watche
         unsafe { CloseHandle(dir) };
         return Err(io::Error::last_os_error());
     }
-    // Start the first read NOW, before returning: changes made right after `watch` returns must not be lost
-    // (Windows keeps changes only once a read has been issued on the handle).
-    let mut st = Box::new(ReadState { buf: vec![0u32; 16 * 1024], ov: unsafe { std::mem::zeroed() } });
-    if !issue(dir, done, &mut st) {
-        let e = io::Error::last_os_error();
-        unsafe {
-            CloseHandle(dir);
-            CloseHandle(stop);
-            CloseHandle(done);
-        }
-        return Err(e);
-    }
+    // The watcher thread issues EVERY read, the first one included, and `watch` waits until it has: changes made
+    // right after `watch` returns must not be lost (Windows keeps changes only once a read is pending on the handle),
+    // and a read issued from the caller's thread would be cancelled (ERROR_OPERATION_ABORTED) as soon as that thread
+    // exits, which on a quiet drive happens before the first event ever arrives.
+    let st = Box::new(ReadState { buf: vec![0u32; 16 * 1024], ov: unsafe { std::mem::zeroed() } });
     let (dir, stop_t, done) = (Raw(dir), Raw(stop), Raw(done));
+    let (tx, rx) = std::sync::mpsc::channel::<u32>();
     let thread = std::thread::spawn(move || {
         let (dir, stop, done) = (dir, stop_t, done);
-        run(dir.0, stop.0, done.0, &*sink, st);
+        let mut st = st;
+        let ok = issue(dir.0, done.0, &mut st);
+        let _ = tx.send(if ok { 0 } else { unsafe { GetLastError() } });
+        if ok {
+            run(dir.0, stop.0, done.0, &*sink, st);
+        }
         unsafe {
             CloseHandle(dir.0);
             CloseHandle(done.0);
         }
     });
-    Ok(Watcher { stop: Raw(stop), thread: Some(thread) })
+    match rx.recv() {
+        Ok(0) => Ok(Watcher { stop: Raw(stop), thread: Some(thread) }),
+        other => {
+            let _ = thread.join();
+            unsafe { CloseHandle(stop) };
+            Err(io::Error::from_raw_os_error(other.unwrap_or(0) as i32))
+        }
+    }
 }
 
 /// The buffer (64 KB, DWORD-aligned) and the overlapped record of one pending read. Heap allocated, so moving the
@@ -113,6 +122,7 @@ fn run(dir: HANDLE, stop: HANDLE, done: HANDLE, sink: &(dyn Fn(Change) + Send), 
     loop {
         // the first read was started by `watch`; every later one right after the previous answer was taken
         if !std::mem::take(&mut first) && !issue(dir, done, &mut st) {
+            LAST_PROBLEM.store(unsafe { GetLastError() } | 0x1000_0000, std::sync::atomic::Ordering::Relaxed);
             sink(Change::Lost);
             return;
         }
@@ -129,7 +139,9 @@ fn run(dir: HANDLE, stop: HANDLE, done: HANDLE, sink: &(dyn Fn(Change) + Send), 
         }
         let mut n = 0u32;
         if unsafe { GetOverlappedResult(dir, ov, &mut n, 0) } == 0 {
-            if unsafe { GetLastError() } == ERROR_NOTIFY_ENUM_DIR {
+            let e = unsafe { GetLastError() };
+            LAST_PROBLEM.store(e | 0x2000_0000, std::sync::atomic::Ordering::Relaxed);
+            if e == ERROR_NOTIFY_ENUM_DIR {
                 sink(Change::Overflow);
                 continue;
             }
@@ -137,6 +149,7 @@ fn run(dir: HANDLE, stop: HANDLE, done: HANDLE, sink: &(dyn Fn(Change) + Send), 
             return;
         }
         if n == 0 {
+            LAST_PROBLEM.store(0x3000_0000, std::sync::atomic::Ordering::Relaxed);
             sink(Change::Overflow); // more changes than the buffer holds
             continue;
         }
@@ -195,6 +208,33 @@ mod tests {
             }
         }
         v
+    }
+
+    /// The index scan starts the watch on a worker thread that ends long before a quiet drive sees its first change:
+    /// the pending read must survive that thread (it used to be aborted, which looked like "events lost").
+    #[test]
+    fn watch_started_on_a_short_lived_thread_keeps_working() {
+        let root = std::env::temp_dir().join(format!("block-watch-thread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let r2 = root.clone();
+        let w = std::thread::spawn(move || {
+            watch(&r2, Box::new(move |c| {
+                let _ = tx.lock().unwrap().send(c);
+            }))
+            .unwrap()
+        })
+        .join()
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(600)); // nothing happens: no Lost, no Overflow
+        std::fs::write(root.join("late.txt"), b"x").unwrap();
+        let got = collect(&rx, Duration::from_millis(500));
+        assert!(got.iter().any(|c| matches!(c, Change::Created(p) if p == "late.txt")), "{got:?}");
+        assert!(!got.iter().any(|c| matches!(c, Change::Lost | Change::Overflow)), "{got:?}");
+        drop(w);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

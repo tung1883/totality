@@ -539,6 +539,20 @@ impl Service {
         (self.inner.emit)(ev, v);
     }
 
+    /// Append a line to `debug.log` in the data folder (index lifecycle, why rescans start, live-update load).
+    /// Restarted when it grows past 1 MB.
+    fn dlog(&self, msg: &str) {
+        use std::io::Write;
+        let path = self.inner.dir.join("debug.log");
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+            let _ = std::fs::remove_file(&path);
+        }
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{}.{:03} {msg}", t / 1000, t % 1000);
+        }
+    }
+
     pub fn dir(&self) -> &Path {
         &self.inner.dir
     }
@@ -1354,6 +1368,7 @@ impl Service {
         if !self.index_enabled() {
             return;
         }
+        self.dlog(&format!("start_index {loc} force={force}"));
         let first = IndexStatus { location: loc.into(), state: "building".into(), ..Default::default() };
         let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0), scan_ms: AtomicU64::new(0), scanned_at: AtomicU64::new(0), last_error: Mutex::new(String::new()), scan_method: Mutex::new(String::new()), scan_note: Mutex::new(String::new()), live: std::sync::atomic::AtomicBool::new(false) });
         if let Some(old) = self.inner.indexes.lock().unwrap().insert(loc.to_string(), slot.clone()) {
@@ -1366,6 +1381,7 @@ impl Service {
     /// Scan `loc` again. The index being served stays searchable until the new one is ready (unlike
     /// [`start_index`](Self::start_index) with `force`, which starts from an empty slot).
     pub fn rescan(&self, loc: &str) {
+        self.dlog(&format!("rescan {loc}"));
         let slot = self.inner.indexes.lock().unwrap().get(loc).cloned();
         match slot {
             Some(slot) if self.index_enabled() => {
@@ -1386,6 +1402,7 @@ impl Service {
 
     fn run_index(&self, loc: &str, slot: &Arc<Slot>, force: bool) {
         let epoch = slot.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.dlog(&format!("run_index {loc} force={force} epoch={epoch}"));
         let Some(mut src) = self.index_source(loc) else { return };
         let (uuid, xid) = src.identity();
         let file = self.index_file(&uuid);
@@ -1440,6 +1457,7 @@ impl Service {
                 slot.scan_ms.store(scan_started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 slot.scanned_at.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), Ordering::Relaxed);
                 slot.last_error.lock().unwrap().clear();
+                self.dlog(&format!("scan done {loc}: {} items, {} ms, {}", n, slot.scan_ms.load(Ordering::Relaxed), src.scan_method()));
                 *slot.scan_method.lock().unwrap() = src.scan_method().to_string();
                 *slot.scan_note.lock().unwrap() = src.scan_note();
                 self.set_index_status(slot, "ready", n, "", loc);
@@ -1477,7 +1495,15 @@ impl Service {
         let _flag = LiveFlag(slot.clone());
         let (mut dirty, mut last_save, mut last_status) = (false, Instant::now(), Instant::now());
         let mut shown = 0usize;
+        // load of the last 10 s: batches, events, time spent applying them
+        let (mut win_start, mut win_batches, mut win_events, mut win_busy) = (Instant::now(), 0u32, 0usize, std::time::Duration::ZERO);
         loop {
+            if win_start.elapsed().as_secs() >= 10 {
+                if win_events > 0 {
+                    self.dlog(&format!("live {loc}: {win_events} events in {win_batches} batches, {} ms busy of {} ms", win_busy.as_millis(), win_start.elapsed().as_millis()));
+                }
+                (win_start, win_batches, win_events, win_busy) = (Instant::now(), 0, 0, std::time::Duration::ZERO);
+            }
             if slot.cancel.is_cancelled() || slot.epoch.load(Ordering::SeqCst) != epoch {
                 return;
             }
@@ -1498,6 +1524,9 @@ impl Service {
                     }
                 }
                 batch.dedup();
+                let busy_from = Instant::now();
+                win_batches += 1;
+                win_events += batch.len();
                 let (mut lost, mut scans) = (false, Vec::<String>::new());
                 for chunk in batch.chunks(1000) {
                     // the write lock is held for at most 1000 changes, so searches are never blocked for long
@@ -1505,7 +1534,10 @@ impl Service {
                     let Some(idx) = g.as_mut() else { continue };
                     for c in chunk {
                         match c {
-                            Change::Overflow | Change::Lost => lost = true,
+                            Change::Overflow | Change::Lost => {
+                                lost = true;
+                                self.dlog(&format!("live {loc}: got {c:?}, watcher problem code {:#x} (0x1... re-issue failed, 0x2... wait failed, 0x3... empty answer; low bits = Win32 error)", apfs_win::watch::LAST_PROBLEM.load(Ordering::Relaxed)));
+                            }
                             other => apply_change(idx, &live, &filter, other, &mut scans),
                         }
                     }
@@ -1535,7 +1567,9 @@ impl Service {
                         }
                     }
                 }
+                win_busy += busy_from.elapsed();
                 if lost {
+                    self.dlog(&format!("live {loc}: events lost or watch ended, rescanning"));
                     // some events were lost (or the watch ended): rescan in the background; this index keeps serving
                     // until the new one is ready, and the rescan starts a new watch of its own
                     let (svc, slot2, loc2) = (self.clone(), slot.clone(), loc.clone());
@@ -1624,6 +1658,7 @@ impl Service {
         let running: Vec<String> = self.inner.indexes.lock().unwrap().keys().filter(|k| k.starts_with("pc:")).cloned().collect();
         for loc in &running {
             if !want.contains(loc) {
+                self.dlog(&format!("sync_pc_indexes: {loc} not wanted any more (wanted: {want:?}), dropping it"));
                 if let Some(slot) = self.inner.indexes.lock().unwrap().remove(loc) {
                     slot.cancel.cancel();
                 }
