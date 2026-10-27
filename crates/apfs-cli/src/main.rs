@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod ntfs_compare;
+#[cfg(windows)]
 mod pipe_search;
 
 use apfs_core::btree::{BTree, SKey};
@@ -23,6 +25,7 @@ const USAGE: &str = "usage:
   apfs-cli search <source> QUERY...                  index the volume and search it (words, \"phrase\", ext:, size:, date:, folder:, file:)
   apfs-cli search --pipe [--json] [--limit N] [--scope everywhere|pc|mac] [--sort name|path|size|date|ext] [--desc] QUERY...
                                                    ask a RUNNING Block (all PC drives and Mac disks it indexes); exit 0 results, 1 none, 2 Block not running
+  apfs-cli ntfs-compare <drive>                    scan a PC drive from its NTFS file table and by walking, then compare (administrator shell)
 <source> is --image PATH or --disk N [--partition P]; disks need an elevated shell.";
 
 fn main() {
@@ -43,6 +46,10 @@ fn run() -> Result<()> {
         usage();
     }
     let cmd = args.remove(0);
+    #[cfg(windows)]
+    if cmd == "ntfs-compare" {
+        std::process::exit(ntfs_compare::run(&args));
+    }
     #[cfg(windows)]
     if cmd == "search" && args.iter().any(|a| a == "--pipe") {
         std::process::exit(pipe_search::run(&args));

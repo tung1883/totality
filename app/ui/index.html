@@ -308,6 +308,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div id="ixDrives"></div>
       <h4>What to index</h4>
       <div class="arow"><label>Include hidden and system files</label><div class="sw2" id="swHidden"></div></div>
+      <div class="arow"><label>Use the NTFS fast scan when running as administrator <span class="val" style="width:auto">reads the file table directly; needs Restart as Administrator in About. Otherwise the drive is walked.</span></label><div class="sw2" id="swNtfs"></div></div>
       <div class="arow" style="margin-bottom:4px"><label>Skip these folders <span class="val" style="width:auto">one per line: a name, or a path</span></label></div>
       <textarea class="text" id="ixExclude" rows="4" spellcheck="false" style="width:100%;resize:vertical;padding:8px 10px;border:1px solid var(--stroke);border-radius:11px;background:var(--glass2);color:inherit;outline:none;font:inherit" placeholder="node_modules&#10;D:\Backups"></textarea>
       <div class="arow"><span class="spacer"></span><button class="btn" id="ixApply">Apply and rescan</button></div>

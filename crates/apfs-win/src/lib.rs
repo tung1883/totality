@@ -7,6 +7,7 @@
 
 pub mod autostart;
 pub mod locks;
+pub mod ntfs;
 pub mod pipe;
 pub mod places;
 pub mod shell;
@@ -512,6 +513,14 @@ pub fn working_set_bytes() -> u64 {
             0
         }
     }
+}
+
+/// Number of open handles of this process (a leak check for tests and tools).
+pub fn handle_count() -> u32 {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut n = 0u32;
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
+    n
 }
 
 /// Serial number of the volume mounted at `root` (`C:\`): the stable identity of a PC drive for its saved index.

@@ -158,7 +158,8 @@ async function loadAbout() {
   $('#abDir').textContent = d.data_dir;
   $('#abMem').textContent = `Block is using ${fmtMB(d.working_set_bytes)} of memory`;
   $('#abIdx').innerHTML = d.indexes.length ? d.indexes.map(i => `<table class="diag"><tr><td><b>${esc(i.label)}</b></td><td>${esc(i.state)} · ${i.items.toLocaleString()} items · ${fmtMB(i.memory_bytes)} in memory</td></tr>
-    <tr><td></td><td>last scan ${fmtSecs(i.scan_ms)}, ${esc(fmtWhen(i.scanned_at))} · live updates ${i.live_updates ? 'on' : 'off'}${i.dead_items ? ` · ${i.dead_items.toLocaleString()} removed items waiting to be cleaned` : ''}</td></tr>
+    <tr><td></td><td>last scan ${fmtSecs(i.scan_ms)}${i.scan_method === 'ntfs-mft' ? ', NTFS fast scan' : ''}, ${esc(fmtWhen(i.scanned_at))} · live updates ${i.live_updates ? 'on' : 'off'}${i.dead_items ? ` · ${i.dead_items.toLocaleString()} removed items waiting to be cleaned` : ''}</td></tr>
+    ${i.scan_note ? `<tr><td></td><td style="color:var(--muted)">${esc(i.scan_note)}</td></tr>` : ''}
     ${i.last_error ? `<tr><td></td><td class="bad">${esc(i.last_error)}</td></tr>` : ''}</table>`).join('') : '<div style="color:var(--muted)">No search index is running.</div>';
 }
 $('#abAdmin').onclick = () => call('relaunch_admin').catch(fail);
@@ -170,7 +171,7 @@ $('#abCopy').onclick = async () => {
     `Block ${d.version}, administrator: ${d.admin ? 'yes' : 'no'}, memory ${fmtMB(d.working_set_bytes)}`,
     `data folder: ${d.data_dir}`,
     `indexing enabled: ${d.index_enabled}`,
-    ...d.indexes.map(i => `index ${i.label} [${i.location}]: ${i.state}, ${i.items} items, ${fmtMB(i.memory_bytes)} in memory, file ${fmtMB(i.file_bytes)}, last scan ${fmtSecs(i.scan_ms)} at ${fmtWhen(i.scanned_at)}, live updates ${i.live_updates ? 'on' : 'off'}, ${i.dead_items} dead` + (i.last_error ? `, ERROR: ${i.last_error}` : '')),
+    ...d.indexes.map(i => `index ${i.label} [${i.location}]: ${i.state}, ${i.items} items, ${fmtMB(i.memory_bytes)} in memory, file ${fmtMB(i.file_bytes)}, last scan ${fmtSecs(i.scan_ms)} (${i.scan_method || 'none yet'}) at ${fmtWhen(i.scanned_at)}, live updates ${i.live_updates ? 'on' : 'off'}, ${i.dead_items} dead` + (i.scan_note ? `, NOTE: ${i.scan_note}` : '') + (i.last_error ? `, ERROR: ${i.last_error}` : '')),
     ...S.locs.map(l => `location ${l.id}: ${l.label}, ${l.kind}${l.connected ? ', connected' : ''}${l.free != null ? ', free ' + fmtMB(l.free) : ''}`),
     `settings: ${JSON.stringify({ index: S.settings.index, search: S.settings.search, app: S.settings.app, quick: S.settings.quick })}`,
     `hotkey: ${appPrefs.hotkey || 'none'}${appPrefs.hotkey_error ? ' (' + appPrefs.hotkey_error + ')' : ''}, close to tray: ${appPrefs.close_to_tray}, start with Windows: ${appPrefs.autostart}`,

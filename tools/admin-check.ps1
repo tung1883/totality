@@ -7,7 +7,9 @@
 # What it does (nothing here ever writes to a physical disk or to your real Block settings):
 #   1  lists the physical disks with partitions (`apfs-cli disks`, partition info needs admin)
 #   2  asks Windows about each fixed NTFS drive's USN journal and MFT (`fsutil`, read-only) and reads the whole journal
-#      listing of the drive once, read-only, to time it: this is the data the NTFS fast scan (E2, not built yet) depends on
+#      listing of the drive once, read-only, to time it
+#   2b NTFS fast scan (E2): `apfs-cli ntfs-compare <drive>` for every fixed NTFS drive (scans it from the $MFT AND by walking,
+#      prints times, memory and every difference; read-only), plus a leak check (20 cancelled scans, handle count stays flat)
 #   3  starts Block ELEVATED with a scratch settings folder, waits for its search index of every fixed drive, and checks
 #        - Block reports administrator, the pipe answers an elevated client AND a normal (non-elevated) client
 #        - how many items C: has as administrator, and how long the scan took
@@ -16,7 +18,7 @@
 #   4  with -InspectMacDisk: read-only `inspect` of an APFS disk
 # It closes a running Block first and starts a normal (non-elevated) Block again at the end (-NoRestart to skip that).
 # The report is written to dist\admin-check-report.txt (and printed). Send me that file or tell me to read it.
-param([switch]$InspectMacDisk, [switch]$KeepBlockRunning, [switch]$NoRestart, [switch]$SkipProbe)
+param([switch]$InspectMacDisk, [switch]$KeepBlockRunning, [switch]$NoRestart, [switch]$SkipProbe, [switch]$SkipNtfsCompare)
 $ErrorActionPreference = 'Continue'
 $origAppData = $env:APPDATA
 $root = Split-Path -Parent $PSScriptRoot
@@ -103,6 +105,27 @@ foreach ($v in @(Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.Dr
 }
 
 }   # end of steps 1 and 2
+
+# ------------------------------------------------------------------ 2b NTFS fast scan vs walk
+if (-not $SkipNtfsCompare) {
+  Log "`n=== 2b. NTFS fast scan (reads the `$MFT, read-only) compared with a walk ==="
+  $ntfsDrives = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Where-Object { $_.FileSystem -eq 'NTFS' } | ForEach-Object { $_.DeviceID })
+  Log "  fixed NTFS drives: $($ntfsDrives -join ', ')"
+  foreach ($d in $ntfsDrives) {
+    Log "  --- apfs-cli ntfs-compare $d"
+    $o = & $cli ntfs-compare $d 2>&1
+    $code = $LASTEXITCODE
+    $o | ForEach-Object { Log "    $_" }
+    Pass "ntfs-compare $d (item sets differ by < 0.5 %, sizes/times/attributes agree)" ($code -eq 0) "exit code $code"
+  }
+  if ($ntfsDrives -contains 'C:') {
+    Log "  --- apfs-cli ntfs-compare C: --leak-check"
+    $o = & $cli ntfs-compare C: --leak-check 2>&1
+    $code = $LASTEXITCODE
+    $o | ForEach-Object { Log "    $_" }
+    Pass 'no handle leak over 20 cancelled NTFS scans, cancel answered within 1 s' ($code -eq 0)
+  }
+}
 if ($null -eq $apfsDisks) { $apfsDisks = @() }
 
 # ------------------------------------------------------------------ 3 Block elevated
@@ -161,7 +184,10 @@ while ((Get-Date) -lt $deadline) {
   Start-Sleep 2
 }
 Pass 'C: index ready as administrator' $ready "$items items after $([math]::Round($sw.Elapsed.TotalSeconds)) s since start (a normal-rights scan of the same drive found 2,372,755 items earlier today; more here means admin can read folders a normal user cannot)"
-foreach ($i in (PipeStatus).indexes) { Log "    $($i.location): $($i.state), $($i.count) items" }
+foreach ($i in (PipeStatus).indexes) { Log "    $($i.location): $($i.state), $($i.count) items, scan_method=$($i.scan_method), scan $($i.scan_ms) ms" }
+$cs = (PipeStatus).indexes | Where-Object { $_.location -eq 'pc:C:' }
+Pass 'C: was indexed with the NTFS fast scan (scan_method = ntfs-mft)' ($cs -and $cs.scan_method -eq 'ntfs-mft') "scan_method=$($cs.scan_method), scan took $($cs.scan_ms) ms (target: under 30 s)"
+Pass 'C: scan time under 30 s' ($cs -and $cs.scan_ms -gt 0 -and $cs.scan_ms -lt 30000) "$($cs.scan_ms) ms"
 
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Text;

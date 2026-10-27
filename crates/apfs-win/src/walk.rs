@@ -16,13 +16,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
-const ATTR_READONLY: u32 = 0x1;
-const ATTR_HIDDEN: u32 = 0x2;
-const ATTR_SYSTEM: u32 = 0x4;
-const ATTR_DIRECTORY: u32 = 0x10;
-const ATTR_REPARSE: u32 = 0x400;
-const ATTR_RECALL_ON_OPEN: u32 = 0x4_0000;
-const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+pub(crate) const ATTR_READONLY: u32 = 0x1;
+pub(crate) const ATTR_HIDDEN: u32 = 0x2;
+pub(crate) const ATTR_SYSTEM: u32 = 0x4;
+pub(crate) const ATTR_DIRECTORY: u32 = 0x10;
+pub(crate) const ATTR_REPARSE: u32 = 0x400;
+pub(crate) const ATTR_RECALL_ON_OPEN: u32 = 0x4_0000;
+pub(crate) const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
 
 /// Folders at the drive root that are never indexed (Windows internals nobody searches).
 pub const ROOT_EXCLUDES: [&str; 3] = ["$Recycle.Bin", "System Volume Information", "$Extend"];
@@ -37,11 +37,13 @@ pub struct WalkOptions {
     pub threads: usize,
     /// Skip `$Recycle.Bin`, `System Volume Information`... when they sit directly in the walked folder.
     pub root_excludes: bool,
+    /// Read the NTFS `$MFT` instead of walking when running as administrator on an NTFS drive root.
+    pub ntfs: bool,
 }
 
 impl Default for WalkOptions {
     fn default() -> Self {
-        WalkOptions { exclude: Vec::new(), include_hidden: true, threads: 8, root_excludes: true }
+        WalkOptions { exclude: Vec::new(), include_hidden: true, threads: 8, root_excludes: true, ntfs: true }
     }
 }
 
@@ -68,15 +70,15 @@ struct Entry {
     attrs: u8,
 }
 
-struct Rules {
+pub(crate) struct Rules {
     names: Vec<String>,
     paths: Vec<String>,
-    hidden: bool,
+    pub(crate) hidden: bool,
     root_excludes: bool,
 }
 
 impl Rules {
-    fn new(o: &WalkOptions) -> Rules {
+    pub(crate) fn new(o: &WalkOptions) -> Rules {
         let (mut names, mut paths) = (Vec::new(), Vec::new());
         for e in o.exclude.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
             if e.contains(['\\', '/']) {
@@ -88,7 +90,12 @@ impl Rules {
         Rules { names, paths, hidden: o.include_hidden, root_excludes: o.root_excludes }
     }
 
-    fn skipped(&self, name: &str, full: &Path, at_root: bool) -> bool {
+    /// Do any exclusions need the full path of a folder (so callers can skip building it otherwise)?
+    pub(crate) fn has_paths(&self) -> bool {
+        !self.paths.is_empty()
+    }
+
+    pub(crate) fn skipped(&self, name: &str, full: &Path, at_root: bool) -> bool {
         let lname = name.to_lowercase();
         if at_root && self.root_excludes && ROOT_EXCLUDES.iter().any(|x| x.to_lowercase() == lname) {
             return true;
@@ -105,11 +112,11 @@ impl Rules {
 }
 
 /// The attribute bits the index keeps (hidden, system, read-only) from Windows file attributes.
-fn index_attrs(a: u32) -> u8 {
+pub(crate) fn index_attrs(a: u32) -> u8 {
     (if a & ATTR_HIDDEN != 0 { apfs_index::ATTR_HIDDEN } else { 0 }) | (if a & ATTR_SYSTEM != 0 { apfs_index::ATTR_SYSTEM } else { 0 }) | (if a & ATTR_READONLY != 0 { apfs_index::ATTR_READONLY } else { 0 })
 }
 
-fn unix_secs(filetime: u64) -> i64 {
+pub(crate) fn unix_secs(filetime: u64) -> i64 {
     // 100 ns ticks since 1601 -> seconds since 1970
     (filetime / 10_000_000) as i64 - 11_644_473_600
 }

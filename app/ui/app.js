@@ -949,8 +949,8 @@ function syncQuickSwitches() { const q = quickOpts(); $('#swQuick').classList.to
   call('set_settings', { settings: S.settings }).catch(() => { });
   syncQuickSwitches(); renderTree();
 });
-/* Search index options: `settings.index = { pc_drives: ['C:'], exclude: [...], include_hidden: true }` (pc_drives unset = every fixed drive) */
-const ixOpts = () => ({ include_hidden: true, exclude: [], ...(S.settings.index || {}) });
+/* Search index options: `settings.index = { pc_drives: ['C:'], exclude: [...], include_hidden: true, ntfs: true }` (pc_drives unset = every fixed drive) */
+const ixOpts = () => ({ include_hidden: true, ntfs: true, exclude: [], ...(S.settings.index || {}) });
 const pcDriveLocs = () => S.locs.filter(l => l.kind === 'pc');
 const ixOn = l => { const d = ixOpts().pc_drives; return d ? d.includes(l.id.slice(3)) : !l.removable; };
 const ixText = st => !st ? 'not indexed' : st.state === 'building' ? `indexing… ${(st.count || 0).toLocaleString()} files` : st.state === 'stale' ? `updating… ${(st.count || 0).toLocaleString()} files` : st.state === 'ready' ? `${(st.count || 0).toLocaleString()} files` : st.state === 'error' ? 'failed: ' + st.message : '';
@@ -963,13 +963,14 @@ function renderIxDrives() {
   });
   $$('#ixDrives [data-rs]').forEach(b => b.onclick = () => call('rebuild_index', { location: b.dataset.rs }).catch(fail));
 }
-function syncIxControls() { renderIxDrives(); $('#swHidden').classList.toggle('on', ixOpts().include_hidden); $('#ixExclude').value = ixOpts().exclude.join('\n'); }
+function syncIxControls() { renderIxDrives(); $('#swHidden').classList.toggle('on', ixOpts().include_hidden); $('#swNtfs').classList.toggle('on', ixOpts().ntfs !== false); $('#ixExclude').value = ixOpts().exclude.join('\n'); }
 async function saveIndexSettings(patch, rescan = false) {
   S.settings = { ...S.settings, index: { ...ixOpts(), ...patch } };
   try { await call('set_settings', { settings: S.settings }); await call('sync_pc_indexes'); if (rescan) for (const l of pcDriveLocs().filter(ixOn)) call('rebuild_index', { location: l.id }).catch(() => { }); } catch (e) { fail(e); }
 }
 $('#swHidden').onclick = () => $('#swHidden').classList.toggle('on');
-$('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
+$('#swNtfs').onclick = () => $('#swNtfs').classList.toggle('on');
+$('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), ntfs: $('#swNtfs').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
 $('#apReset').onclick = () => { ap = Object.assign({}, DEF); S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); applyAppearance(); }; $('#apDone').onclick = () => $('#ovSettings').classList.remove('show');
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.overlay').forEach(o => o.classList.remove('show')); });
 if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (ap.system) applyAppearance(false); });

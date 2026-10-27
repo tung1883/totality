@@ -86,8 +86,9 @@ switched on in Settings) and of every connected Mac disk, and keeps the index cu
 * **Results.** Click a column header to sort by name, folder, date or size (again to reverse, a third time for relevance).
   The list is virtual: thousands of rows scroll smoothly.
 * **Always current.** New, renamed, changed and deleted files show up within about a second (a change watcher per
-  drive). Changes made while Block was closed are found by the rescan at start. A walked drive takes about 30-45 s for
-  2.4 million files; without administrator rights that is as fast as it gets (a faster NTFS-only scan is not built yet).
+  drive). Changes made while Block was closed are found by the rescan at start. A walked drive takes about 25-45 s for
+  2.4 million files. Started as administrator (Settings > About > Restart as Administrator), Block reads NTFS drives
+  from the file table instead: the same 2.4 million files in about 9 s. You can turn this off in Settings > Search index.
 * **Settings** (gear button): General (search defaults, Quick access), Search index (drives, rescan, folders to skip,
   hidden/system files), Background (hotkey, tray, start with Windows), Appearance, About (versions, memory, one line per
   index, *Copy diagnostics* for a bug report, *Restart as Administrator*, the data folder).
@@ -160,7 +161,7 @@ The request format (search, status, open, reveal, show, showitem) is documented 
 
 ## Known limits
 
-Search: no NTFS fast scan (needs administrator rights, not built); content search reads files (no text index), results capped at 5000. `PORT-NOTES.md` lists what was never run.
+Search: the NTFS fast scan needs administrator rights and an NTFS drive (other drives, and Block without admin rights, walk the folders); changes made while Block is closed are found by a rescan at start, not from the NTFS journal; content search reads files (no text index), results capped at 5000. `PORT-NOTES.md` lists what was never run.
 
 Not supported yet: files compressed by macOS (decmpfs), extended attributes/resource forks, rename, hard links,
 clones/shared extents on delete (refused), symlinks (skipped), more than one volume per container (first only),

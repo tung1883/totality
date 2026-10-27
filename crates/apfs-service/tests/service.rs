@@ -313,6 +313,16 @@ fn pc_walk_index_searches_rescans_and_persists() {
     wait(&svc, "report", &["docs/report-final.txt"]);
     wait(&svc, "z\u{fc}rich", &["docs/deep/Zürich notes.md"]);
     wait(&svc, "ext:md", &["docs/deep/Zürich notes.md", "readme.md"]);
+    // a folder is always walked, and the status says so
+    let walked = || svc.index_status().iter().any(|s| s.location == "dir:t" && s.state == "ready" && s.scan_method == "walk");
+    for _ in 0..100 {
+        if walked() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(walked());
+    assert_eq!(svc.diagnostics()["indexes"][0]["scan_method"], "walk");
 
     // changes show up after a rescan (live updates arrive in E3)
     write(&root.join("docs/new-report.txt"), b"x");
@@ -684,5 +694,39 @@ fn content_search_refuses_too_many_candidates() {
     svc.cancel(filtered.content_job.unwrap());
     std::thread::sleep(Duration::from_millis(400));
     drop(svc);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Real drive, real service. Elevated: the fast scan is used and says so; `index.ntfs = false` (or not elevated) walks.
+/// `cargo test --release -p apfs-service --test service -- --ignored --nocapture pc_drive_scan_method` (run elevated)
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn pc_drive_scan_method() {
+    let drive = std::env::var("BLOCK_TEST_DRIVE").unwrap_or_else(|_| "D:".into());
+    let loc = format!("pc:{drive}");
+    let dir = std::env::temp_dir().join(format!("apfs-scanmethod-{}", std::process::id()));
+    let svc = Service::new(dir.clone(), Arc::new(|_, _| {}));
+    let scan = |svc: &Service| -> (String, u64, usize) {
+        svc.start_index(&loc, true);
+        for _ in 0..600 {
+            std::thread::sleep(Duration::from_millis(100));
+            if let Some(s) = svc.index_status().into_iter().find(|s| s.location == loc && s.state == "ready" && !s.scan_method.is_empty()) {
+                return (s.scan_method, s.scan_ms, s.count);
+            }
+        }
+        panic!("{loc} never became ready");
+    };
+    let admin = apfs_win::is_admin();
+    let (m, ms, n) = scan(&svc);
+    println!("admin={admin}: {m}, {n} items, {ms} ms");
+    assert_eq!(m, if admin { "ntfs-mft" } else { "walk" });
+    assert_eq!(svc.diagnostics()["indexes"][0]["scan_method"], m.as_str());
+
+    svc.set_settings(serde_json::json!({"index": {"ntfs": false}})).unwrap();
+    let (m2, ms2, n2) = scan(&svc);
+    println!("index.ntfs=false: {m2}, {n2} items, {ms2} ms");
+    assert_eq!(m2, "walk");
+    assert!(n.abs_diff(n2) * 100 <= n2.max(1), "item counts differ by more than 1 %: {n} vs {n2}");
     std::fs::remove_dir_all(&dir).ok();
 }

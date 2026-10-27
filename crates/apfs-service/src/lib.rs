@@ -126,6 +126,10 @@ pub struct IndexStatus {
     pub state: String,
     pub count: usize,
     pub message: String,
+    /// how the last full scan read the drive: `walk` | `ntfs-mft` (empty before the first scan finished)
+    pub scan_method: String,
+    /// how long the last full scan took (ms)
+    pub scan_ms: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -162,6 +166,9 @@ struct Slot {
     scan_ms: AtomicU64,
     scanned_at: AtomicU64,
     last_error: Mutex<String>,
+    /// how the last scan read the drive (`walk` | `ntfs-mft`) and, when the fast scan was tried and failed, why
+    scan_method: Mutex<String>,
+    scan_note: Mutex<String>,
     live: std::sync::atomic::AtomicBool,
 }
 
@@ -248,6 +255,14 @@ trait IndexSource: Send {
     /// while the source is rescanned.
     fn identity(&mut self) -> (String, u64);
     fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error>;
+    /// How the last `full_scan` read the volume.
+    fn scan_method(&self) -> &'static str {
+        "walk"
+    }
+    /// A one-line remark about the last `full_scan` (why a faster method was not used), or empty.
+    fn scan_note(&self) -> String {
+        String::new()
+    }
     /// Start following changes; events go to `sink`. Sources that cannot be watched return `None`.
     #[cfg(windows)]
     fn watch(&mut self, _sink: Box<dyn Fn(apfs_win::watch::Change) + Send>) -> Option<LiveWatch> {
@@ -281,12 +296,45 @@ impl IndexSource for ApfsSource {
     }
 }
 
-/// A PC drive (or folder) read by walking it: works without admin rights on any file system.
+/// A PC drive (or folder): read from the NTFS `$MFT` when running as administrator, else by walking it (works
+/// without admin rights on any file system).
 #[cfg(windows)]
 struct WalkSource {
     root: PathBuf,
     key: String,
     opts: apfs_win::walk::WalkOptions,
+    method: &'static str,
+    note: String,
+}
+
+/// Run `job` on its own thread and hand the counts it reports to the (single-threaded) `progress` callback.
+#[cfg(windows)]
+fn with_progress<T: Send>(progress: &mut dyn FnMut(usize), job: impl FnOnce(&(dyn Fn(usize) + Sync)) -> T + Send) -> T {
+    let latest = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let w = s.spawn(|| {
+            let r = job(&|n| latest.store(n, Ordering::Relaxed));
+            done.store(true, Ordering::Relaxed);
+            r
+        });
+        while !done.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            progress(latest.load(Ordering::Relaxed));
+        }
+        w.join().expect("scan thread")
+    })
+}
+
+/// Should `root` be read from the NTFS `$MFT`? `Some("C:")` when the setting is on, the process is elevated and
+/// `root` is a drive root; otherwise the walk is used (and nothing is said about it).
+#[cfg(windows)]
+fn ntfs_drive(opts: &apfs_win::walk::WalkOptions, admin: bool, root: &Path) -> Option<String> {
+    if opts.ntfs && admin {
+        apfs_win::ntfs::drive_of_root(root)
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
@@ -298,22 +346,31 @@ impl IndexSource for WalkSource {
     }
 
     fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error> {
-        // the walk reports from its worker threads; hand the counts to the (single-threaded) callback
-        let latest = std::sync::atomic::AtomicUsize::new(0);
-        let done = std::sync::atomic::AtomicBool::new(false);
-        let res = std::thread::scope(|s| {
-            let w = s.spawn(|| {
-                let r = apfs_win::walk::walk(&self.root, uuid, xid, &self.opts, &|| cancel.is_cancelled(), &|n| latest.store(n, Ordering::Relaxed));
-                done.store(true, Ordering::Relaxed);
-                r
-            });
-            while !done.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                progress(latest.load(Ordering::Relaxed));
+        self.method = "walk";
+        self.note.clear();
+        if let Some(drive) = ntfs_drive(&self.opts, apfs_win::is_admin(), &self.root) {
+            let opts = &self.opts;
+            let r = with_progress(progress, |p| apfs_win::ntfs::scan(&drive, uuid, xid, opts, &|| cancel.is_cancelled(), p));
+            match r {
+                Ok(i) => {
+                    self.method = "ntfs-mft";
+                    return Ok(i);
+                }
+                Err(apfs_win::ntfs::NtfsError::Cancelled) => return Err(Error::Cancelled),
+                Err(e) => self.note = format!("NTFS fast scan unavailable: {e}, walked instead"),
             }
-            w.join().expect("walk thread")
-        });
+        }
+        let (root, opts) = (&self.root, &self.opts);
+        let res = with_progress(progress, |p| apfs_win::walk::walk(root, uuid, xid, opts, &|| cancel.is_cancelled(), p));
         res.map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { Error::Cancelled } else { Error::Io(e) })
+    }
+
+    fn scan_method(&self) -> &'static str {
+        self.method
+    }
+
+    fn scan_note(&self) -> String {
+        self.note.clone()
     }
 
     fn watch(&mut self, sink: Box<dyn Fn(apfs_win::watch::Change) + Send>) -> Option<LiveWatch> {
@@ -1287,7 +1344,7 @@ impl Service {
     }
 
     fn set_index_status(&self, slot: &Slot, state: &str, count: usize, message: &str, location: &str) {
-        let st = IndexStatus { location: location.into(), state: state.into(), count, message: message.into() };
+        let st = IndexStatus { location: location.into(), state: state.into(), count, message: message.into(), scan_method: slot.scan_method.lock().unwrap().clone(), scan_ms: slot.scan_ms.load(Ordering::Relaxed) };
         *slot.status.lock().unwrap() = st.clone();
         self.emit("index:update", json!(st));
     }
@@ -1298,7 +1355,7 @@ impl Service {
             return;
         }
         let first = IndexStatus { location: loc.into(), state: "building".into(), ..Default::default() };
-        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0), scan_ms: AtomicU64::new(0), scanned_at: AtomicU64::new(0), last_error: Mutex::new(String::new()), live: std::sync::atomic::AtomicBool::new(false) });
+        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0), scan_ms: AtomicU64::new(0), scanned_at: AtomicU64::new(0), last_error: Mutex::new(String::new()), scan_method: Mutex::new(String::new()), scan_note: Mutex::new(String::new()), live: std::sync::atomic::AtomicBool::new(false) });
         if let Some(old) = self.inner.indexes.lock().unwrap().insert(loc.to_string(), slot.clone()) {
             old.cancel.cancel();
         }
@@ -1366,7 +1423,7 @@ impl Service {
         let built = src.full_scan(&uuid, xid, &slot.cancel, &mut |n| {
             if last.elapsed().as_millis() > 250 {
                 last = Instant::now();
-                let st = IndexStatus { location: loc.into(), state: if stale { "stale" } else { "building" }.into(), count: n, message: String::new() };
+                let st = IndexStatus { location: loc.into(), state: if stale { "stale" } else { "building" }.into(), count: n, message: String::new(), ..Default::default() };
                 self.emit("index:update", json!(st));
             }
         });
@@ -1383,6 +1440,8 @@ impl Service {
                 slot.scan_ms.store(scan_started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 slot.scanned_at.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), Ordering::Relaxed);
                 slot.last_error.lock().unwrap().clear();
+                *slot.scan_method.lock().unwrap() = src.scan_method().to_string();
+                *slot.scan_note.lock().unwrap() = src.scan_note();
                 self.set_index_status(slot, "ready", n, "", loc);
                 #[cfg(windows)]
                 if let Some((w, rx)) = live {
@@ -1511,12 +1570,12 @@ impl Service {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 root.hash(&mut h);
-                return Some(Box::new(WalkSource { root, key: format!("dir-{:016x}", h.finish()), opts: self.walk_options() }));
+                return Some(Box::new(WalkSource { root, key: format!("dir-{:016x}", h.finish()), opts: self.walk_options(), method: "walk", note: String::new() }));
             }
             if let Some(d) = loc.strip_prefix("pc:") {
                 let root = format!("{d}\\");
                 let serial = apfs_win::volume_serial(&root)?;
-                return Some(Box::new(WalkSource { root: PathBuf::from(root), key: format!("pc-{serial:08x}"), opts: self.walk_options() }));
+                return Some(Box::new(WalkSource { root: PathBuf::from(root), key: format!("pc-{serial:08x}"), opts: self.walk_options(), method: "walk", note: String::new() }));
             }
         }
         self.vol(loc).ok().map(|vol| Box::new(ApfsSource { vol }) as Box<dyn IndexSource>)
@@ -1528,7 +1587,7 @@ impl Service {
         self.inner.dir_roots.lock().unwrap().insert(loc.to_string(), root);
     }
 
-    /// `index` settings: `{pc_drives: ["C:"], exclude: ["node_modules"], include_hidden: true}`.
+    /// `index` settings: `{pc_drives: ["C:"], exclude: ["node_modules"], include_hidden: true, ntfs: true}`.
     #[cfg(windows)]
     fn walk_options(&self) -> apfs_win::walk::WalkOptions {
         let st = self.get_settings();
@@ -1536,6 +1595,7 @@ impl Service {
         apfs_win::walk::WalkOptions {
             exclude: ix.and_then(|i| i.get("exclude")).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
             include_hidden: ix.and_then(|i| i.get("include_hidden")).and_then(Value::as_bool).unwrap_or(true),
+            ntfs: ix.and_then(|i| i.get("ntfs")).and_then(Value::as_bool).unwrap_or(true),
             ..Default::default()
         }
     }
@@ -1681,6 +1741,8 @@ impl Service {
                     "scan_ms": slot.scan_ms.load(Ordering::Relaxed),
                     "scanned_at": slot.scanned_at.load(Ordering::Relaxed),
                     "last_error": slot.last_error.lock().unwrap().clone(),
+                    "scan_method": slot.scan_method.lock().unwrap().clone(),
+                    "scan_note": slot.scan_note.lock().unwrap().clone(),
                     "live_updates": slot.live.load(Ordering::Relaxed),
                     "file_bytes": md.as_ref().map_or(0, |m| m.len()),
                 })
@@ -1897,4 +1959,21 @@ fn copy_local(sroot: &Path, droot: &Path, top: &[(String, String)], progress: &d
         files_done += 1;
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod ntfs_choice_tests {
+    use super::*;
+    use apfs_win::walk::WalkOptions;
+
+    #[test]
+    fn fast_scan_only_for_elevated_drive_roots_with_the_setting_on() {
+        let on = WalkOptions::default();
+        let off = WalkOptions { ntfs: false, ..Default::default() };
+        assert_eq!(ntfs_drive(&on, true, Path::new(r"C:\")).as_deref(), Some("C:"));
+        assert_eq!(ntfs_drive(&on, false, Path::new(r"C:\")), None, "not elevated: walk");
+        assert_eq!(ntfs_drive(&off, true, Path::new(r"C:\")), None, "index.ntfs=false: walk");
+        assert_eq!(ntfs_drive(&on, true, Path::new(r"C:\Users")), None, "folder: walk");
+        assert_eq!(ntfs_drive(&on, true, &std::env::temp_dir()), None, "dir: test roots walk");
+    }
 }
