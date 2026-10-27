@@ -928,7 +928,7 @@ function applyAppearance(save = true) {
   const ac = ACCENTS[ap.accent]; ['--a1', '--a2', '--a3'].forEach((k, i) => ac ? r.style.setProperty(k, ac[i]) : r.style.removeProperty(k));
   if (ac) r.style.setProperty('--sel', ac[2] + '33'); else r.style.removeProperty('--sel');
   $('#vGlass').textContent = ap.glass + '%'; $('#vGlow').textContent = ap.glow + '%'; $('#rGlass').value = ap.glass; $('#rGlow').value = ap.glow;
-  $('#swSystem').classList.toggle('on', ap.system); $('#swMotion').classList.toggle('on', ap.motion);
+  $('#swSystem').classList.toggle('on', ap.system);
   $$('#themeGrid .tile').forEach(x => x.classList.toggle('on', !ap.system && x.dataset.k === ap.theme));
   $$('#accentRow .sw').forEach(x => x.classList.toggle('on', x.dataset.k === ap.accent));
   if (save) { clearTimeout(saveT); saveT = setTimeout(() => call('set_settings', { settings: { ...S.settings, appearance: ap } }).catch(() => { }), 400); }
@@ -942,7 +942,7 @@ function buildAppearance() {
 $('#rGlass').oninput = e => { ap.glass = +e.target.value; applyAppearance(); }; $('#rGlow').oninput = e => { ap.glow = +e.target.value; applyAppearance(); };
 const syncIdle = () => { document.documentElement.dataset.idle = document.hidden || !document.hasFocus() ? '1' : '0'; };
 ['focus', 'blur', 'visibilitychange'].forEach(e => addEventListener(e, syncIdle)); syncIdle();
-$('#swSystem').onclick = () => { ap.system = !ap.system; applyAppearance(); }; $('#swMotion').onclick = () => { ap.motion = !ap.motion; applyAppearance(); };
+$('#swSystem').onclick = () => { ap.system = !ap.system; applyAppearance(); };
 /* Quick access options live in the settings file next to the appearance (all on by default) */
 const quickOpts = () => ({ on: true, cloud: true, folders: true, ...(S.settings.quick || {}) });
 function syncQuickSwitches() { const q = quickOpts(); $('#swQuick').classList.toggle('on', q.on); $('#swQCloud').classList.toggle('on', q.cloud); $('#swQFolders').classList.toggle('on', q.folders); }

@@ -39,19 +39,18 @@ svg{display:block}
 
 /* ambient glow */
 .orbs{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
-.orbs i{position:absolute;border-radius:50%;filter:blur(90px);opacity:calc(var(--orbop)*var(--go));will-change:transform;transition:opacity .3s,background .4s}
-.orbs i:nth-child(1){width:46vw;height:46vw;left:-8vw;top:-6vw;background:var(--orb1);animation:d1 26s ease-in-out infinite alternate}
-.orbs i:nth-child(2){width:38vw;height:38vw;right:-6vw;top:12vh;background:var(--orb2);animation:d2 32s ease-in-out infinite alternate}
-.orbs i:nth-child(3){width:34vw;height:34vw;left:28vw;bottom:-14vw;background:var(--orb3);animation:d3 29s ease-in-out infinite alternate}
-.orbs i:nth-child(4){width:30vw;height:30vw;right:22vw;top:-10vw;background:var(--orb4);animation:d1 36s ease-in-out infinite alternate-reverse}
-@keyframes d1{to{transform:translate(8vw,7vh) scale(1.12)}}@keyframes d2{to{transform:translate(-9vw,6vh) scale(.92)}}@keyframes d3{to{transform:translate(6vw,-8vh) scale(1.1)}}
-@media (prefers-reduced-motion:reduce){.orbs i{animation:none!important}}
-[data-motion=off] .orbs i{animation:none!important}
-/* decoration only: while the window is hidden or not focused the GPU should not re-blur it 60 times a second */
-[data-idle="1"] .orbs i,[data-idle="1"] .bar i::after{animation-play-state:paused!important}
+/* One static layer, no blur filter and no animation: the animated blurred circles kept the GPU process busy
+   (about 40 % of a core and 300 MB) and a blur over smooth gradients looks the same anyway. */
+.orbs{background:
+  radial-gradient(circle 23vw at 15vw 17vw,var(--orb1),transparent),
+  radial-gradient(circle 19vw at 75vw calc(12vh + 19vw),var(--orb2),transparent),
+  radial-gradient(circle 17vw at 45vw calc(100vh - 3vw),var(--orb3),transparent),
+  radial-gradient(circle 15vw at 63vw 5vw,var(--orb4),transparent);
+  opacity:calc(var(--orbop)*var(--go));transition:opacity .3s}
+[data-idle="1"] .bar i::after{animation-play-state:paused!important}
 
 .app{position:relative;z-index:1;display:flex;flex-direction:column;height:100vh;min-height:0;margin:0;border-radius:0;
-  background:var(--glass);backdrop-filter:blur(calc(var(--bl)*var(--gi)*1px)) saturate(130%);-webkit-backdrop-filter:blur(calc(var(--bl)*var(--gi)*1px)) saturate(130%);transition:background .3s
+  background:var(--glass);transition:background .3s
   border:0;box-shadow:none;overflow:hidden;animation:rise .4s ease-out}
 @keyframes rise{from{opacity:0;transform:translateY(10px) scale(.992)}}
 .spacer{flex:1}
@@ -252,7 +251,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <svg width="0" height="0" style="position:absolute"><defs>
   <linearGradient id="gF" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd27a"/><stop offset="1" stop-color="#ff9f4a"/></linearGradient>
 </defs></svg>
-<div class="orbs"><i></i><i></i><i></i><i></i></div>
+<div class="orbs"></div>
 
 <div class="app">
   <div class="titlebar"><img class="logo" src="logo.svg" alt=""><b>Block</b>
@@ -329,7 +328,6 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <h4>Glass</h4>
       <div class="arow"><label>Glass strength</label><input type="range" id="rGlass" min="0" max="150" step="5"><span class="val" id="vGlass"></span></div>
       <div class="arow"><label>Background glow</label><input type="range" id="rGlow" min="0" max="150" step="5"><span class="val" id="vGlow"></span></div>
-      <div class="arow"><label>Animate background</label><div class="sw2" id="swMotion"></div></div>
     </section>
     <section data-p="about">
       <h4>Block</h4>
