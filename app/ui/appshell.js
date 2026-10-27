@@ -150,6 +150,29 @@ $('#setLimit').onchange = e => { RES_LIMIT = +e.target.value; saveSearchSettings
 const fmtMB = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : Math.round(b / 1048576).toLocaleString() + ' MB';
 const fmtWhen = s => s ? new Date(s * 1000).toLocaleString() : 'not yet';
 const fmtSecs = ms => ms ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' s' : '—';
+const fmtAgo = s => {
+  if (!s) return 'not yet';
+  const d = Math.max(0, Date.now() / 1000 - s);
+  if (d < 60) return 'just now';
+  const u = d < 3600 ? [Math.floor(d / 60), 'min'] : d < 86400 ? [Math.floor(d / 3600), 'h'] : [Math.floor(d / 86400), 'd'];
+  return `${u[0]} ${u[1]} ago`;
+};
+const IDX_ICONS = {
+  mem: '<rect x="4" y="7" width="16" height="10" rx="2"/><path d="M8 7V4M12 7V4M16 7V4M8 20v-3M12 20v-3M16 20v-3"/>',
+  scan: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
+  time: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+  live: '<path d="M4 12a8 8 0 0 1 14-5M20 12a8 8 0 0 1-14 5M18 3v4h-4M6 21v-4h4"/>',
+};
+const idxIcon = k => `<svg viewBox="0 0 24 24">${IDX_ICONS[k]}</svg>`;
+function idxTile(i) {
+  const st = i.state === 'ready' ? 'ok' : i.state === 'error' ? 'bad' : i.state === 'building' ? 'warn' : '';
+  const kv = (ic, label, val, cls = '') => `<div>${idxIcon(ic)}<span>${label}</span><b class="${cls}" title="${esc(val)}">${esc(val)}</b></div>`;
+  return `<div class="itile"><div class="ihead"><span class="idot ${st}"></span><b class="inm" title="${esc(i.label)}">${esc(i.label)}</b><span class="ipill ${st}">${esc(i.state.charAt(0).toUpperCase() + i.state.slice(1))}</span></div>
+    <div class="ibig">${i.items.toLocaleString()}<small>items</small></div>
+    <div class="ikv">${kv('mem', 'Memory', fmtMB(i.memory_bytes))}${kv('scan', 'Last scan', fmtSecs(i.scan_ms), '')}${kv('time', 'Updated', fmtAgo(i.scanned_at))}<div class="ilive${i.live_updates ? ' on' : ''}" data-live="${esc(i.location)}" data-on="${i.live_wanted ? 1 : 0}" role="button" tabindex="0" title="${i.live_wanted ? 'Click to turn live updates off' : 'Click to turn live updates on (rescans the drive)'}">${idxIcon('live')}<span>Live updates</span><b>${i.live_updates ? 'On' : i.live_wanted && i.state === 'ready' ? 'Starting…' : 'Off'}</b></div></div>
+    ${i.scan_method === 'ntfs-mft' || i.dead_items ? `<div class="inote">${i.scan_method === 'ntfs-mft' ? 'NTFS fast scan' : ''}${i.scan_method === 'ntfs-mft' && i.dead_items ? ' · ' : ''}${i.dead_items ? `${i.dead_items.toLocaleString()} removed items pending cleanup` : ''}</div>` : ''}
+    ${i.scan_note ? `<div class="inote">${esc(i.scan_note)}</div>` : ''}${i.last_error ? `<div class="inote bad">${esc(i.last_error)}</div>` : ''}</div>`;
+}
 async function loadAbout() {
   let d;
   try { d = S.diag = await call('diagnostics'); } catch (e) { return; }
@@ -157,10 +180,11 @@ async function loadAbout() {
   $('#abAdmin').style.display = d.admin ? 'none' : '';
   $('#abDir').textContent = d.data_dir;
   $('#abMem').textContent = `Block is using ${fmtMB(d.working_set_bytes)} of memory`;
-  $('#abIdx').innerHTML = d.indexes.length ? d.indexes.map(i => `<table class="diag"><tr><td><b>${esc(i.label)}</b></td><td>${esc(i.state)} · ${i.items.toLocaleString()} items · ${fmtMB(i.memory_bytes)} in memory</td></tr>
-    <tr><td></td><td>last scan ${fmtSecs(i.scan_ms)}${i.scan_method === 'ntfs-mft' ? ', NTFS fast scan' : ''}, ${esc(fmtWhen(i.scanned_at))} · live updates ${i.live_updates ? 'on' : 'off'}${i.dead_items ? ` · ${i.dead_items.toLocaleString()} removed items waiting to be cleaned` : ''}</td></tr>
-    ${i.scan_note ? `<tr><td></td><td style="color:var(--muted)">${esc(i.scan_note)}</td></tr>` : ''}
-    ${i.last_error ? `<tr><td></td><td class="bad">${esc(i.last_error)}</td></tr>` : ''}</table>`).join('') : '<div style="color:var(--muted)">No search index is running.</div>';
+  $('#abIdx').innerHTML = d.indexes.length ? `<div class="itiles">${d.indexes.map(idxTile).join('')}</div>` : '<div style="color:var(--muted)">No search index is running.</div>';
+  $$('#abIdx [data-live]').forEach(el => {
+    const toggle = async () => { try { await call('set_index_live', { location: el.dataset.live, on: el.dataset.on !== '1' }); setTimeout(loadAbout, 400); } catch (e) { fail(e); } };
+    el.onclick = toggle; el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+  });
 }
 $('#abAdmin').onclick = () => call('relaunch_admin').catch(fail);
 $('#abOpen').onclick = () => call('open_data_folder').catch(fail);
