@@ -1447,6 +1447,7 @@ impl Service {
         match built {
             Ok(mut i) => {
                 i.compute_folder_sizes(); // folders carry the size of what is in them (size: and sorting see it)
+                i.shrink(); // a scan leaves a third of every array unused; give it back
                 // a scan that was replaced or switched off meanwhile must not touch the slot or the file
                 if slot.cancel.is_cancelled() {
                     return;
@@ -1457,6 +1458,9 @@ impl Service {
                 slot.scan_ms.store(scan_started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 slot.scanned_at.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), Ordering::Relaxed);
                 slot.last_error.lock().unwrap().clear();
+                #[cfg(windows)]
+                self.dlog(&format!("scan done {loc}: {} items, {} ms, {}, index {} MB, process working set {} MB", n, slot.scan_ms.load(Ordering::Relaxed), src.scan_method(), slot.idx.read().unwrap().as_ref().map_or(0, |i| i.memory_bytes()) >> 20, apfs_win::working_set_bytes() >> 20));
+                #[cfg(not(windows))]
                 self.dlog(&format!("scan done {loc}: {} items, {} ms, {}", n, slot.scan_ms.load(Ordering::Relaxed), src.scan_method()));
                 *slot.scan_method.lock().unwrap() = src.scan_method().to_string();
                 *slot.scan_note.lock().unwrap() = src.scan_note();

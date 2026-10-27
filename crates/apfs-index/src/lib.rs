@@ -261,6 +261,33 @@ impl Index {
             + self.child_cache.values().map(|m| m.len() * 48).sum::<usize>()
     }
 
+    /// Give back the spare capacity the arrays and blobs grew while the index was built (doubling can leave a third
+    /// of each unused). Call it once after a full scan; later inserts just grow again.
+    pub fn shrink(&mut self) {
+        // `shrink_to_fit` shrinks in place and the Windows heap keeps those pages committed; copying into an exactly
+        // sized buffer frees the big old block, which really goes back to the OS. One array at a time keeps the peak low.
+        fn tight<T: Clone>(v: &mut Vec<T>) {
+            if v.capacity() > v.len() + v.len() / 16 {
+                *v = v.as_slice().to_vec();
+            }
+        }
+        fn tight_str(s: &mut String) {
+            if s.capacity() > s.len() + s.len() / 16 {
+                *s = String::from(s.as_str());
+            }
+        }
+        tight(&mut self.parent);
+        tight(&mut self.flags);
+        tight(&mut self.size);
+        tight(&mut self.mtime);
+        tight(&mut self.name_off);
+        tight(&mut self.fold_off);
+        tight(&mut self.first_child);
+        tight(&mut self.next_sib);
+        tight_str(&mut self.names);
+        tight_str(&mut self.folded);
+    }
+
     /// Live items, not counting the root.
     pub fn count(&self) -> usize {
         self.parent.len() - 1 - self.dead
@@ -715,6 +742,7 @@ impl Index {
         if n == 0 {
             return Err(bad());
         }
+        idx.shrink();
         Ok(idx)
     }
 }

@@ -515,6 +515,58 @@ pub fn working_set_bytes() -> u64 {
     }
 }
 
+/// Ask Windows to page out the idle memory of this process and of every process below it (WebView2's browser, GPU and
+/// renderer processes): what is needed again is faulted back in on use. For when the app has been hidden for a while.
+/// Returns how many processes were trimmed.
+pub fn trim_working_sets() -> u32 {
+    use std::collections::{HashMap, HashSet};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA};
+    let mut parent_of: HashMap<u32, u32> = HashMap::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            parent_of.insert(e.th32ProcessID, e.th32ParentProcessID);
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    // this process plus all descendants (a parent id can be reused, so only follow ids that exist in the snapshot)
+    let me = std::process::id();
+    let mut family: HashSet<u32> = HashSet::from([me]);
+    loop {
+        let before = family.len();
+        for (&pid, &ppid) in &parent_of {
+            if pid != ppid && family.contains(&ppid) {
+                family.insert(pid);
+            }
+        }
+        if family.len() == before {
+            break;
+        }
+    }
+    let mut n = 0;
+    for pid in family {
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !h.is_null() {
+                if K32EmptyWorkingSet(h) != 0 {
+                    n += 1;
+                }
+                CloseHandle(h);
+            }
+        }
+    }
+    n
+}
+
 /// Number of open handles of this process (a leak check for tests and tools).
 pub fn handle_count() -> u32 {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};

@@ -116,6 +116,10 @@ pub fn run(args: &[String]) -> i32 {
         st.items, st.records, st.in_use, st.corrupt, mb(st.bytes_read), st.read_ms, st.parse_ms, st.assemble_ms, st.total_ms,
         st.items as f64 / (st.total_ms.max(1) as f64 / 1000.0)
     );
+    let mut a = a;
+    let before = a.memory_bytes() as u64;
+    a.shrink();
+    println!("index memory: {} as built, {} after shrink()", mb(before), mb(a.memory_bytes() as u64));
     println!("memory: working set {} before, {} after (final index {})", mb(st.working_set_before), mb(st.working_set_after), mb(a.memory_bytes() as u64));
 
     println!("== walk of {letter}\\");

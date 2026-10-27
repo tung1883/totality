@@ -4,7 +4,7 @@
 use apfs_service::cmdline::Launch;
 use apfs_service::Service;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
@@ -23,11 +23,13 @@ pub struct Shell {
     shown_at: Mutex<Instant>,
     svc: Service,
     pub quitting: AtomicBool,
+    /// bumped whenever a window is hidden or shown, so only the last hide's delayed memory trim runs
+    trim_gen: AtomicU64,
 }
 
 impl Shell {
     pub fn new(svc: Service) -> Shell {
-        Shell { hotkey: Mutex::new(None), hotkey_error: Mutex::new(String::new()), shown_at: Mutex::new(Instant::now()), svc, quitting: AtomicBool::new(false) }
+        Shell { hotkey: Mutex::new(None), hotkey_error: Mutex::new(String::new()), shown_at: Mutex::new(Instant::now()), svc, quitting: AtomicBool::new(false), trim_gen: AtomicU64::new(0) }
     }
 
     fn wanted_hotkey(&self) -> String {
@@ -64,12 +66,41 @@ fn memory_level(w: &tauri::WebviewWindow, low: bool) {
     let _ = (w, low);
 }
 
+/// A window that starts hidden never gets `hide_*`, so it would keep the memory of its first page load. Trim it
+/// shortly after start (once the page has loaded) unless it has been shown meanwhile.
+fn trim_if_still_hidden(w: &tauri::WebviewWindow) {
+    let w = w.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        if !w.is_visible().unwrap_or(true) {
+            memory_level(&w, true);
+        }
+    });
+}
+
 fn hide_main(w: &tauri::WebviewWindow) {
     let _ = w.hide();
     memory_level(w, true);
+    trim_later(w.app_handle());
+}
+
+/// A few seconds after the last window was hidden, page out the idle memory of Block and its WebView2 processes
+/// (they keep everything the open window needed otherwise). Showing a window again cancels a pending trim.
+fn trim_later(app: &AppHandle) {
+    let gen = shell(app).trim_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(8));
+        let vis = |label: &str| app.get_webview_window(label).and_then(|w| w.is_visible().ok()).unwrap_or(false);
+        if shell(&app).trim_gen.load(Ordering::SeqCst) == gen && !vis("main") && !vis(QUICK) {
+            #[cfg(windows)]
+            apfs_win::trim_working_sets();
+        }
+    });
 }
 
 pub fn show_main(app: &AppHandle) {
+    shell(app).trim_gen.fetch_add(1, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("main") {
         memory_level(&w, false);
         let _ = w.show();
@@ -101,6 +132,7 @@ pub fn show_quick(app: &AppHandle, query: Option<String>) {
         }
     }
     *shell(app).shown_at.lock().unwrap() = Instant::now();
+    shell(app).trim_gen.fetch_add(1, Ordering::SeqCst);
     memory_level(&w, false);
     let _ = w.show();
     let _ = w.set_focus();
@@ -115,6 +147,7 @@ pub fn hide_quick(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(QUICK) {
         let _ = w.hide();
         memory_level(&w, true);
+        trim_later(app);
     }
 }
 
@@ -179,6 +212,7 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
         .visible(false)
         .shadow(false)
         .build()?;
+    trim_if_still_hidden(&quick);
     {
         let h = handle.clone();
         quick.on_window_event(move |ev| match ev {
@@ -253,6 +287,8 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
         show_quick(&handle, Some(q.clone()));
     } else if !launch.background {
         show_main(&handle);
+    } else if let Some(m) = handle.get_webview_window("main") {
+        trim_if_still_hidden(&m); // started in the background (e.g. with Windows): the main page is never looked at
     }
     Ok(())
 }
