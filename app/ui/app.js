@@ -940,6 +940,8 @@ function buildAppearance() {
   $$('#accentRow .sw').forEach(x => x.onclick = () => { ap.accent = x.dataset.k; applyAppearance(); });
 }
 $('#rGlass').oninput = e => { ap.glass = +e.target.value; applyAppearance(); }; $('#rGlow').oninput = e => { ap.glow = +e.target.value; applyAppearance(); };
+const syncIdle = () => { document.documentElement.dataset.idle = document.hidden || !document.hasFocus() ? '1' : '0'; };
+['focus', 'blur', 'visibilitychange'].forEach(e => addEventListener(e, syncIdle)); syncIdle();
 $('#swSystem').onclick = () => { ap.system = !ap.system; applyAppearance(); }; $('#swMotion').onclick = () => { ap.motion = !ap.motion; applyAppearance(); };
 /* Quick access options live in the settings file next to the appearance (all on by default) */
 const quickOpts = () => ({ on: true, cloud: true, folders: true, ...(S.settings.quick || {}) });
