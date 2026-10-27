@@ -255,6 +255,8 @@ trait IndexSource: Send {
     /// while the source is rescanned.
     fn identity(&mut self) -> (String, u64);
     fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error>;
+    /// What the previous index of this volume looked like (`Index::capacity_hint`), so the next scan can reserve room.
+    fn size_hint(&mut self, _hint: (usize, usize, usize)) {}
     /// How the last `full_scan` read the volume.
     fn scan_method(&self) -> &'static str {
         "walk"
@@ -363,6 +365,10 @@ impl IndexSource for WalkSource {
         let (root, opts) = (&self.root, &self.opts);
         let res = with_progress(progress, |p| apfs_win::walk::walk(root, uuid, xid, opts, &|| cancel.is_cancelled(), p));
         res.map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { Error::Cancelled } else { Error::Io(e) })
+    }
+
+    fn size_hint(&mut self, hint: (usize, usize, usize)) {
+        self.opts.size_hint = Some(hint);
     }
 
     fn scan_method(&self) -> &'static str {
@@ -1417,9 +1423,13 @@ impl Service {
             .map(|w| (w, rx))
         };
         let mut stale = false;
+        if let Some(cur) = slot.idx.read().unwrap().as_ref() {
+            src.size_hint(cur.capacity_hint()); // a rescan of a drive we already hold: same size, give or take
+        }
         if !force {
             if let Ok(c) = Index::load(&file) {
                 if c.uuid == uuid {
+                    src.size_hint(c.capacity_hint());
                     let fresh = c.xid == xid;
                     let n = c.count();
                     *slot.idx.write().unwrap() = Some(c);

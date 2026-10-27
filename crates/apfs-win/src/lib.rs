@@ -567,6 +567,13 @@ pub fn trim_working_sets() -> u32 {
     n
 }
 
+/// Let the calling thread yield to normal work (a long scan should not make the PC feel slow). CPU priority only:
+/// the scan still uses every idle core, and runs at full speed when nothing else wants them.
+pub fn lower_thread_priority() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+}
+
 /// Number of open handles of this process (a leak check for tests and tools).
 pub fn handle_count() -> u32 {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};

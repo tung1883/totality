@@ -108,6 +108,68 @@ fn ext_of(name: &str) -> &str {
     name.rfind('.').map_or("", |i| &name[i + 1..])
 }
 
+/// Sizes as 4 bytes per item. Anything of 4 GiB - 1 or more keeps its real value in a small side table (a few
+/// thousand entries on a drive: big files and big folder totals), so the common case costs half of a `u64`.
+#[derive(Default, Clone)]
+struct Sizes {
+    small: Vec<u32>,
+    big: HashMap<u32, u64>,
+}
+
+const BIG: u32 = u32::MAX;
+
+impl Sizes {
+    fn push(&mut self, v: u64) {
+        if v >= BIG as u64 {
+            self.big.insert(self.small.len() as u32, v);
+            self.small.push(BIG);
+        } else {
+            self.small.push(v as u32);
+        }
+    }
+    #[inline]
+    fn get(&self, i: usize) -> u64 {
+        let s = self.small[i];
+        if s == BIG {
+            self.big.get(&(i as u32)).copied().unwrap_or(0)
+        } else {
+            s as u64
+        }
+    }
+    fn set(&mut self, i: usize, v: u64) {
+        if v >= BIG as u64 {
+            self.big.insert(i as u32, v);
+            self.small[i] = BIG;
+        } else {
+            if self.small[i] == BIG {
+                self.big.remove(&(i as u32));
+            }
+            self.small[i] = v as u32;
+        }
+    }
+    fn bytes(&self) -> usize {
+        self.small.capacity() * 4 + self.big.len() * 48
+    }
+}
+
+/// Modification times as 4 bytes (seconds since 1970, kept between 1970 and 2106: older or newer dates, which only
+/// come from broken clocks, are clamped).
+#[derive(Default, Clone)]
+struct Mtimes(Vec<u32>);
+
+impl Mtimes {
+    fn push(&mut self, v: i64) {
+        self.0.push(v.clamp(0, u32::MAX as i64) as u32);
+    }
+    #[inline]
+    fn get(&self, i: usize) -> i64 {
+        self.0[i] as i64
+    }
+    fn set(&mut self, i: usize, v: i64) {
+        self.0[i] = v.clamp(0, u32::MAX as i64) as u32;
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Index {
     pub uuid: String,
@@ -116,8 +178,8 @@ pub struct Index {
     pub built_at: i64,
     parent: Vec<u32>,
     flags: Vec<u8>,
-    size: Vec<u64>,
-    mtime: Vec<i64>,
+    size: Sizes,
+    mtime: Mtimes,
     name_off: Vec<u32>,
     names: String,
     fold_off: Vec<u32>,
@@ -207,8 +269,8 @@ impl Index {
     fn bubble(&mut self, mut p: u32, add: u64, sub: u64) {
         let mut depth = 0;
         while p != NONE && depth < 64 {
-            let s = &mut self.size[p as usize];
-            *s = s.saturating_add(add).saturating_sub(sub);
+            let cur = self.size.get(p as usize);
+            self.size.set(p as usize, cur.saturating_add(add).saturating_sub(sub));
             p = self.parent[p as usize];
             depth += 1;
         }
@@ -219,13 +281,13 @@ impl Index {
     pub fn compute_folder_sizes(&mut self) {
         for i in 0..self.parent.len() {
             if self.flags[i] & DIR != 0 {
-                self.size[i] = 0;
+                self.size.set(i, 0);
             }
         }
         for i in (1..self.parent.len()).rev() {
             if self.alive(i) {
                 let p = self.parent[i] as usize;
-                self.size[p] = self.size[p].saturating_add(self.size[i]);
+                self.size.set(p, self.size.get(p).saturating_add(self.size.get(i)));
             }
         }
         self.agg = true;
@@ -253,12 +315,33 @@ impl Index {
         use std::mem::size_of;
         self.parent.capacity() * size_of::<u32>()
             + self.flags.capacity()
-            + self.size.capacity() * size_of::<u64>()
-            + self.mtime.capacity() * size_of::<i64>()
+            + self.size.bytes()
+            + self.mtime.0.capacity() * size_of::<u32>()
             + (self.name_off.capacity() + self.fold_off.capacity() + self.first_child.capacity() + self.next_sib.capacity()) * size_of::<u32>()
             + self.names.capacity()
             + self.folded.capacity()
             + self.child_cache.values().map(|m| m.len() * 48).sum::<usize>()
+    }
+
+    /// (items, bytes of names, bytes of folded names): what a rescan of the same drive will roughly need.
+    pub fn capacity_hint(&self) -> (usize, usize, usize) {
+        (self.parent.len(), self.names.len(), self.folded.len())
+    }
+
+    /// Reserve room for about this many items and name bytes (see [`capacity_hint`](Self::capacity_hint)), with a
+    /// little headroom for what appeared since.
+    pub fn reserve(&mut self, hint: (usize, usize, usize)) {
+        let (n, names, folded) = (hint.0 + hint.0 / 50 + 1024, hint.1 + hint.1 / 50 + 4096, hint.2 + hint.2 / 50 + 4096);
+        self.parent.reserve(n);
+        self.flags.reserve(n);
+        self.size.small.reserve(n);
+        self.mtime.0.reserve(n);
+        self.name_off.reserve(n);
+        self.fold_off.reserve(n);
+        self.first_child.reserve(n);
+        self.next_sib.reserve(n);
+        self.names.reserve(names);
+        self.folded.reserve(folded);
     }
 
     /// Give back the spare capacity the arrays and blobs grew while the index was built (doubling can leave a third
@@ -278,8 +361,8 @@ impl Index {
         }
         tight(&mut self.parent);
         tight(&mut self.flags);
-        tight(&mut self.size);
-        tight(&mut self.mtime);
+        tight(&mut self.size.small);
+        tight(&mut self.mtime.0);
         tight(&mut self.name_off);
         tight(&mut self.fold_off);
         tight(&mut self.first_child);
@@ -363,7 +446,7 @@ impl Index {
             if p == NONE {
                 continue;
             }
-            map[i] = self.push_a(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i], frag.flags[i]);
+            map[i] = self.push_a(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size.get(i), frag.mtime.get(i), frag.flags[i]);
         }
     }
 
@@ -412,7 +495,7 @@ impl Index {
             return;
         }
         if self.agg {
-            self.bubble(self.parent[id as usize], 0, self.size[id as usize]);
+            self.bubble(self.parent[id as usize], 0, self.size.get(id as usize));
         }
         let mut stack = vec![id];
         while let Some(i) = stack.pop() {
@@ -506,12 +589,12 @@ impl Index {
             let same = existing.get(&f).copied().filter(|&c| self.is_dir(c) == frag.is_dir(i as u32));
             map[i] = match same {
                 Some(c) => {
-                    self.set_meta(c, frag.size[i], frag.mtime[i]);
+                    self.set_meta(c, frag.size.get(i), frag.mtime.get(i));
                     self.set_attrs(c, frag.flags[i]);
                     c
                 }
                 None => {
-                    let id = self.push_a(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size[i], frag.mtime[i], frag.flags[i]);
+                    let id = self.push_a(p, frag.name(i as u32), frag.is_dir(i as u32), frag.size.get(i), frag.mtime.get(i), frag.flags[i]);
                     known.get_mut(&p).expect("just inserted").insert(f, id);
                     id
                 }
@@ -524,20 +607,20 @@ impl Index {
             return;
         }
         let i = id as usize;
-        self.mtime[i] = mtime;
+        self.mtime.set(i, mtime);
         if self.agg {
             if self.flags[i] & DIR != 0 {
                 return; // a folder's size is the total of what is in it, not something to set
             }
-            let old = self.size[i];
+            let old = self.size.get(i);
             self.bubble(self.parent[i], size.saturating_sub(old), old.saturating_sub(size));
         }
-        self.size[i] = size;
+        self.size.set(i, size);
     }
 
     /// Size and modification time of an item.
     pub fn meta(&self, id: u32) -> (u64, i64) {
-        (self.size[id as usize], self.mtime[id as usize])
+        (self.size.get(id as usize), self.mtime.get(id as usize))
     }
 
     /// Rename and/or move an item with everything below it. Ids must keep "parent below child", so the item
@@ -560,13 +643,13 @@ impl Index {
         while let Some((old, new)) = map.pop() {
             let kids: Vec<u32> = self.children(old).collect();
             for c in kids.into_iter().rev() {
-                let nid = frag.push_a(new, self.name(c), self.is_dir(c), if self.is_dir(c) { 0 } else { self.size[c as usize] }, self.mtime[c as usize], self.flags[c as usize]);
+                let nid = frag.push_a(new, self.name(c), self.is_dir(c), if self.is_dir(c) { 0 } else { self.size.get(c as usize) }, self.mtime.get(c as usize), self.flags[c as usize]);
                 if self.is_dir(c) {
                     map.push((c, nid));
                 }
             }
         }
-        let (is_dir, size, mtime, attrs) = (self.is_dir(id), if self.is_dir(id) { 0 } else { self.size[id as usize] }, self.mtime[id as usize], self.attrs(id));
+        let (is_dir, size, mtime, attrs) = (self.is_dir(id), if self.is_dir(id) { 0 } else { self.size.get(id as usize) }, self.mtime.get(id as usize), self.attrs(id));
         self.remove(id);
         let new_id = self.insert_attrs(new_parent, new_name, is_dir, size, mtime, attrs);
         self.graft(new_id, &frag);
@@ -593,10 +676,10 @@ impl Index {
             }
             let p = remap[self.parent[i] as usize];
             if p != NONE {
-                remap[i] = n.push_a(p, self.name(i as u32), self.is_dir(i as u32), self.size[i], self.mtime[i], self.flags[i]);
+                remap[i] = n.push_a(p, self.name(i as u32), self.is_dir(i as u32), self.size.get(i), self.mtime.get(i), self.flags[i]);
             }
         }
-        n.size[0] = self.size[0]; // the root's total too
+        n.size.set(0, self.size.get(0)); // the root's total too
         n.agg = self.agg; // the copied folder sizes are already totals
         *self = n;
     }
@@ -641,8 +724,8 @@ impl Index {
                     let o = match key {
                         SortKey::Rank => Ordering::Equal,
                         SortKey::Name => self.folded_name(x).cmp(self.folded_name(y)),
-                        SortKey::Size => self.size[x].cmp(&self.size[y]),
-                        SortKey::Date => self.mtime[x].cmp(&self.mtime[y]),
+                        SortKey::Size => self.size.get(x).cmp(&self.size.get(y)),
+                        SortKey::Date => self.mtime.get(x).cmp(&self.mtime.get(y)),
                         SortKey::Ext => ext_of(self.folded_name(x)).cmp(ext_of(self.folded_name(y))).then_with(|| self.folded_name(x).cmp(self.folded_name(y))),
                         SortKey::Path => Ordering::Equal,
                     };
@@ -662,8 +745,8 @@ impl Index {
                 path: self.path(id),
                 name: self.name(id).to_string(),
                 is_dir: self.is_dir(id),
-                size: self.size[id as usize],
-                mtime: self.mtime[id as usize],
+                size: self.size.get(id as usize),
+                mtime: self.mtime.get(id as usize),
                 rank,
             })
             .collect();
@@ -693,8 +776,8 @@ impl Index {
                 let p = if old == 0 { NONE } else { remap[self.parent[old] as usize] };
                 w.write_all(&p.to_le_bytes())?;
                 w.write_all(&[(self.flags[old] & (DIR | ATTR_MASK)) | if old == 0 && self.agg { AGG } else { 0 }])?;
-                w.write_all(&self.size[old].to_le_bytes())?;
-                w.write_all(&self.mtime[old].to_le_bytes())?;
+                w.write_all(&self.size.get(old).to_le_bytes())?;
+                w.write_all(&self.mtime.get(old).to_le_bytes())?;
                 let n = self.name(old as u32).as_bytes();
                 w.write_all(&(n.len() as u32).to_le_bytes())?;
                 w.write_all(n)?;
@@ -720,6 +803,7 @@ impl Index {
         let n = rd_u32(&mut r)? as usize;
         let mut idx = Index { uuid: String::from_utf8(ub).map_err(|_| bad())?, xid, built_at, ..Default::default() };
         let mut saved_agg = false;
+        idx.reserve((n.min(50_000_000), 0, 0)); // the item count is known: no doubling while loading
         for i in 0..n {
             let parent = rd_u32(&mut r)?;
             let mut fl = [0u8; 1];
@@ -1181,5 +1265,46 @@ mod tests {
         assert_eq!(all(&i).iter().filter(|p| p.starts_with("big/")).count(), 3000);
         i.drop_child_cache();
         assert_eq!(i.meta(i.child(big, "f6.dat").unwrap()), (9, 9));
+    }
+
+    #[test]
+    fn sizes_beyond_4gib_and_odd_dates_survive_every_operation() {
+        const GIB: u64 = 1 << 30;
+        let mut i = Index::new("u", 1);
+        let d = i.add(ROOT, "vm", true, 0, 0);
+        let a = i.add(d, "disk-a.img", false, 10 * GIB, 1_700_000_000);
+        let b = i.add(d, "disk-b.img", false, 5 * GIB, -50); // before 1970: clamped
+        let c = i.add(d, "small.txt", false, 123, 4_000_000_000);
+        i.compute_folder_sizes();
+        assert_eq!(i.meta(a).0, 10 * GIB);
+        assert_eq!(i.meta(d).0, 15 * GIB + 123, "folder totals above 4 GiB");
+        assert_eq!((i.meta(b).1, i.meta(c).1), (0, 4_000_000_000));
+        // a big file shrinks, a small one grows past the limit
+        i.set_meta(a, 7, 1);
+        i.set_meta(c, 6 * GIB, 1);
+        assert_eq!((i.meta(a).0, i.meta(c).0, i.meta(d).0), (7, 6 * GIB, 11 * GIB + 7));
+        assert_eq!(paths(&i, "size:>4gb").len(), 3); // vm (11 GiB), disk-b, small.txt
+        // exactly u32::MAX bytes is a legal size too
+        i.set_meta(a, u32::MAX as u64, 1);
+        assert_eq!(i.meta(a).0, u32::MAX as u64);
+        // save / load keeps them
+        let f = std::env::temp_dir().join(format!("block-big-{}.bin", std::process::id()));
+        i.save(&f).unwrap();
+        let j = Index::load(&f).unwrap();
+        let _ = std::fs::remove_file(&f);
+        assert_eq!((j.meta(b).0, j.meta(c).0, j.meta(d).0), (5 * GIB, 6 * GIB, i.meta(d).0));
+        // removing a big file takes it out of the folder total
+        let mut k = j;
+        k.remove(b);
+        assert_eq!(k.meta(d).0, i.meta(d).0 - 5 * GIB);
+    }
+
+    #[test]
+    fn reserve_hint_does_not_change_results() {
+        let i = sample();
+        let mut j = Index::new(i.uuid.clone(), i.xid);
+        j.reserve(i.capacity_hint());
+        assert!(j.memory_bytes() >= i.memory_bytes() / 2);
+        assert_eq!(j.count(), 0);
     }
 }

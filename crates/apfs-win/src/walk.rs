@@ -39,11 +39,16 @@ pub struct WalkOptions {
     pub root_excludes: bool,
     /// Read the NTFS `$MFT` instead of walking when running as administrator on an NTFS drive root.
     pub ntfs: bool,
+    /// Run the scan threads below normal priority (a background scan must not slow the PC down).
+    pub low_priority: bool,
+    /// `Index::capacity_hint` of the previous scan of this drive: room is reserved up front, so building the new
+    /// index neither wastes a third of its arrays nor copies them while growing.
+    pub size_hint: Option<(usize, usize, usize)>,
 }
 
 impl Default for WalkOptions {
     fn default() -> Self {
-        WalkOptions { exclude: Vec::new(), include_hidden: true, threads: 8, root_excludes: true, ntfs: true }
+        WalkOptions { exclude: Vec::new(), include_hidden: true, threads: 8, root_excludes: true, ntfs: true, low_priority: true, size_hint: None }
     }
 }
 
@@ -201,6 +206,9 @@ pub fn walk(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(
     std::fs::read_dir(&root)?; // report an unreadable root as an error instead of an empty index
     let rules = Rules::new(opts);
     let mut idx = Index::new(uuid, xid);
+    if let Some(h) = opts.size_hint {
+        idx.reserve(h);
+    }
     idx.built_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let index = Mutex::new(idx);
     let queue = Mutex::new(Queue { jobs: VecDeque::from([(root, 0u32, true)]), busy: 0 });
@@ -211,51 +219,56 @@ pub fn walk(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(
 
     std::thread::scope(|s| {
         for _ in 0..opts.threads.clamp(1, 32) {
-            s.spawn(|| loop {
-                let job = {
-                    let mut q = queue.lock().unwrap();
-                    loop {
-                        if stop.load(Ordering::Relaxed) {
-                            break None;
-                        }
-                        if let Some(j) = q.jobs.pop_front() {
-                            q.busy += 1;
-                            break Some(j);
-                        }
-                        if q.busy == 0 {
-                            wake.notify_all(); // nothing queued, nobody working: the walk is complete
-                            break None;
-                        }
-                        q = wake.wait(q).unwrap();
-                    }
-                };
-                let Some((dir, id, at_root)) = job else { return };
-                if cancelled() {
-                    stop.store(true, Ordering::Relaxed);
+            s.spawn(|| {
+                if opts.low_priority {
+                    crate::lower_thread_priority();
                 }
-                let mut next = Vec::new();
-                if !stop.load(Ordering::Relaxed) {
-                    if let Some(entries) = list(&dir, &rules, at_root) {
-                        let mut ix = index.lock().unwrap();
-                        for e in entries {
-                            let cid = ix.add_attrs(id, &e.name, e.is_dir, e.size, e.mtime, e.attrs);
-                            if e.enter {
-                                next.push((dir.join(&e.name), cid, false));
+                loop {
+                    let job = {
+                        let mut q = queue.lock().unwrap();
+                        loop {
+                            if stop.load(Ordering::Relaxed) {
+                                break None;
+                            }
+                            if let Some(j) = q.jobs.pop_front() {
+                                q.busy += 1;
+                                break Some(j);
+                            }
+                            if q.busy == 0 {
+                                wake.notify_all(); // nothing queued, nobody working: the walk is complete
+                                break None;
+                            }
+                            q = wake.wait(q).unwrap();
+                        }
+                    };
+                    let Some((dir, id, at_root)) = job else { return };
+                    if cancelled() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    let mut next = Vec::new();
+                    if !stop.load(Ordering::Relaxed) {
+                        if let Some(entries) = list(&dir, &rules, at_root) {
+                            let mut ix = index.lock().unwrap();
+                            for e in entries {
+                                let cid = ix.add_attrs(id, &e.name, e.is_dir, e.size, e.mtime, e.attrs);
+                                if e.enter {
+                                    next.push((dir.join(&e.name), cid, false));
+                                }
+                            }
+                            let n = ix.count();
+                            drop(ix);
+                            let ms = started.elapsed().as_millis() as u64;
+                            let prev = last_report.load(Ordering::Relaxed);
+                            if ms >= prev + 150 && last_report.compare_exchange(prev, ms, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                                progress(n);
                             }
                         }
-                        let n = ix.count();
-                        drop(ix);
-                        let ms = started.elapsed().as_millis() as u64;
-                        let prev = last_report.load(Ordering::Relaxed);
-                        if ms >= prev + 150 && last_report.compare_exchange(prev, ms, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-                            progress(n);
-                        }
                     }
+                    let mut q = queue.lock().unwrap();
+                    q.jobs.extend(next);
+                    q.busy -= 1;
+                    wake.notify_all();
                 }
-                let mut q = queue.lock().unwrap();
-                q.jobs.extend(next);
-                q.busy -= 1;
-                wake.notify_all();
             });
         }
     });

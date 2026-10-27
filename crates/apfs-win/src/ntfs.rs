@@ -404,6 +404,8 @@ impl Collector {
         let rules = Rules::new(opts);
         let with_paths = rules.has_paths();
         let mut ix = Index::new(uuid, xid);
+        // every name is a candidate item: reserve once instead of growing by doubling
+        ix.reserve(opts.size_hint.unwrap_or((self.names.len(), self.blob.len(), self.blob.len() + self.names.len())));
         ix.built_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let mut visited = vec![false; n];
         visited[ROOT_RECORD as usize] = true;
@@ -554,6 +556,9 @@ pub fn scan(drive: &str, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(
 pub fn scan_with_stats(drive: &str, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(usize) + Sync)) -> Result<(Index, ScanStats), NtfsError> {
     let t0 = Instant::now();
     let ws0 = super::working_set_bytes();
+    if opts.low_priority {
+        super::lower_thread_priority();
+    }
     let vol = Volume::open(drive)?;
 
     // record 0 is the $MFT itself: its data runs say where the rest lives
@@ -577,7 +582,11 @@ pub fn scan_with_stats(drive: &str, uuid: &str, xid: u64, opts: &WalkOptions, ca
         let res: Result<(), NtfsError> = std::thread::scope(|s| {
             let vol = &vol;
             let read_ns = &read_ns;
+            let low = opts.low_priority;
             s.spawn(move || {
+                if low {
+                    super::lower_thread_priority();
+                }
                 for c in &chunks {
                     let t = Instant::now();
                     let mut buf = vec![0u8; c.len as usize];

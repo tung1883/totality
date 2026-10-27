@@ -690,10 +690,10 @@ impl Index {
         if fl & q.attr_all != q.attr_all || fl & q.attr_none != 0 {
             return None;
         }
-        if !q.size.iter().all(|&(c, v)| c.test(self.size[i] as i128, v as i128)) {
+        if !q.size.iter().all(|&(c, v)| c.test(self.size.get(i) as i128, v as i128)) {
             return None;
         }
-        if !q.date.iter().all(|r| self.mtime[i] >= r.0 && self.mtime[i] < r.1) {
+        if !q.date.iter().all(|r| self.mtime.get(i) >= r.0 && self.mtime.get(i) < r.1) {
             return None;
         }
         if let Some(p) = plan.parent {
@@ -931,7 +931,7 @@ mod tests {
         c.compute_folder_sizes();
         for id in 0..i.parent.len() {
             if i.alive(id) && i.flags[id] & DIR != 0 {
-                assert_eq!(i.size[id], c.size[id], "folder {:?} total", i.path(id as u32));
+                assert_eq!(i.size.get(id), c.size.get(id), "folder {:?} total", i.path(id as u32));
             }
         }
     }
