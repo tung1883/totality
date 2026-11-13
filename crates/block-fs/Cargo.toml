@@ -6,7 +6,7 @@ description = "Plain filesystems (FAT, exFAT, NTFS) read and written on top of a
 
 [dependencies]
 fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
-ntfs = "0.4"
 
 [dev-dependencies]
+sha2 = "0.10"
 block-vera = { path = "../block-vera" }

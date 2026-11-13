@@ -92,7 +92,7 @@ pub fn open(mut s: Box<dyn Stream>, writable: bool) -> Result<Box<dyn Fs>> {
         return Ok(Box::new(ExFat::open(s, writable)?));
     }
     if &b[3..11] == b"NTFS    " {
-        return Ok(Box::new(NtfsFs::open(s)?));
+        return Ok(Box::new(NtfsFs::open(s, writable)?));
     }
     if b[510] == 0x55 && b[511] == 0xAA {
         return Ok(Box::new(FatFs::open(s, writable)?));
