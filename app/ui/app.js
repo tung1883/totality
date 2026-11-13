@@ -63,7 +63,6 @@ async function refreshLocations() {
     if (first) {
       const path = m && first.id === 'pc:' + m[1].toUpperCase() ? m[2].split('/').filter(Boolean) : [];
       S.view = { loc: first.id, path }; S.hist = [{ loc: first.id, path }]; S.hi = 0;
-      for (let i = 0; i <= path.length; i++) S.expanded.add([first.id, ...path.slice(0, i)].join('/'));
       await loadDir();
     }
   }
@@ -97,7 +96,6 @@ async function go(id, path, push = true) {
   if (!(await ensureConnected(id))) return;
   S.view = { loc: id, path: [...path] }; S.sel.clear(); S.last = null; S.filter = ''; S.q = ''; S.results = null; S.rs.clear(); $('#search').value = '';
   if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
-  for (let i = 0; i <= path.length; i++) S.expanded.add([id, ...path.slice(0, i)].join('/'));
   await loadDir(); renderAll();
 }
 $('#back').onclick = () => { if (S.hi > 0) { S.hi--; go(S.hist[S.hi].loc, S.hist[S.hi].path, false); } };
@@ -875,7 +873,7 @@ async function addImage() {
     const f = await T.dialog.open({ multiple: false, title: 'Open a disk image', filters: [{ name: 'Disk images', extensions: ['img', 'dmg', 'raw', 'bin'] }, { name: 'All files', extensions: ['*'] }] });
     if (!f) return;
     const id = await call('open_image', { path: f });
-    S.locs = await call('list_locations'); S.expanded.add(id); await go(id, []);
+    S.locs = await call('list_locations'); await go(id, []);
   } catch (e) { fail(e); }
 }
 
@@ -1022,7 +1020,7 @@ async function autoOpenDisks(show) {
     catch (e) { toast(l.label + ': ' + errText(e)); }
   }
   S.locs = await call('list_locations');
-  if (first && (show || S.view.loc.startsWith('pc:'))) { S.expanded.add(first); await go(first, []); } else renderTree();
+  if (first && (show || S.view.loc.startsWith('pc:'))) { await go(first, []); } else renderTree();
 }
 
 /* ---------- boot ---------- */
