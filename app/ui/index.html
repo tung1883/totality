@@ -242,6 +242,20 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .status{display:flex;gap:16px;align-items:center;padding:9px 18px;border-top:1px solid var(--stroke2);font-size:12px;color:var(--muted)}
 .tip{position:fixed;z-index:90;pointer-events:none;background:var(--pop);color:var(--popt);border:1px solid var(--stroke);padding:5px 11px;border-radius:9px;font-size:12px;display:none;box-shadow:var(--shadow);backdrop-filter:blur(10px)}
 .ghost{position:fixed;pointer-events:none;z-index:50;padding:7px 12px;border-radius:10px;background:var(--a3);color:#fff;box-shadow:var(--shadow);font-weight:650;left:-999px;top:-999px}
+/* VeraCrypt */
+.vr-file{background:var(--glass2);border:1px solid var(--stroke2);border-radius:10px;padding:8px 12px;margin-bottom:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.lbl{display:block;font-size:12px;color:var(--muted);margin:10px 0 5px}.hint2{opacity:.7}
+.vr-row{display:flex;gap:14px;align-items:flex-start}.vr-keys{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.vr-keys .chip{display:inline-flex;align-items:center;gap:6px;background:var(--glass3);border-radius:8px;padding:3px 4px 3px 9px;max-width:200px;overflow:hidden;white-space:nowrap}
+.vr-keys .chip button{border:0;background:none;color:var(--muted);cursor:pointer;padding:0 4px}
+.vr-chk{display:flex;gap:8px;align-items:center;margin-top:14px;color:var(--muted);cursor:pointer}
+.vr-note{min-height:18px;margin-top:10px;color:var(--err)}.vr-note.busy{color:var(--muted)}
+.dlg.wide{width:min(560px,94vw)}.vr-scroll{overflow:auto;max-height:68vh}
+.vr-pick{display:flex;gap:8px;align-items:center}.vr-pick .text{flex:1}select.text{appearance:auto}
+.vr-sep{border-top:1px solid var(--stroke2);margin:16px 0 4px}
+.vr-warn{margin-top:12px;padding:9px 12px;border-radius:10px;background:rgba(234,176,90,.12);color:var(--amber);font-size:12px}
+.vr-bar{height:4px;border-radius:4px;background:var(--stroke);overflow:hidden;margin-top:12px}.vr-bar i{display:block;height:100%;width:0;background:var(--teal);transition:width .2s}
+.vr-note.ok{color:var(--ok)}
 /* Quick Look (cloud file preview) */
 #qlook{position:fixed;inset:0;background:color-mix(in srgb,var(--bg) 62%,transparent);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;z-index:70}
 #qlook.on{display:flex;animation:fade .15s}
@@ -352,7 +366,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <button class="btn flat" id="btnDelete"><span data-i="trash"></span>Delete</button><span class="vsep"></span>
     <button class="btn flat" id="btnSync"><span data-i="sync"></span>Sync…</button>
     <button class="btn flat" id="btnMount"><span data-i="mount"></span>Mount as drive</button>
-    <span class="spacer"></span><span style="color:var(--muted)">Mac disks</span>
+    <span class="spacer"></span><span id="rwLbl" style="color:var(--muted)">Mac disks</span>
     <div class="toggle" id="rwToggle"><button data-v="ro">Read-only</button><button data-v="rw" class="on">Read / write</button></div>
   </div>
 
@@ -445,6 +459,46 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="foot"><button class="btn" id="ctCancel">Cancel</button><button class="btn primary" id="ctOk">Copy here</button></div></div></div>
 <div class="overlay" id="ovNew"><div class="dlg"><h3>New folder</h3><div class="dbody"><input class="text" id="newName" placeholder="Folder name"><div id="newWhere" style="color:var(--muted);margin-top:8px"></div></div>
   <div class="foot"><button class="btn" id="newCancel">Cancel</button><button class="btn primary" id="newOk">Create</button></div></div></div>
+<div class="overlay" id="ovVera"><div class="dlg"><h3>Open a vault</h3><div class="dbody">
+  <div class="vr-file" id="vrFile"></div>
+  <label class="lbl">Password</label><div class="pw"><input class="text" id="vrPw" type="password" autocomplete="off" spellcheck="false"><button class="btn flat icon" id="vrEye" type="button" title="Show or hide"></button></div>
+  <div class="vr-row"><div><label class="lbl">PIM <span class="hint2">(optional)</span></label><input class="text" id="vrPim" inputmode="numeric" placeholder="default" style="width:110px"></div>
+  <div style="flex:1"><label class="lbl">Keyfiles <span class="hint2">(optional)</span></label><div class="vr-keys" id="vrKeys"></div></div></div>
+  <label class="vr-chk"><input type="checkbox" id="vrRo"> Open read-only</label>
+  <label class="vr-chk" title="For volumes made by TrueCrypt 7.x or older. These have no PIM."><input type="checkbox" id="vrTc"> TrueCrypt volume (old format)</label>
+  <label class="vr-chk"><input type="checkbox" id="vrProt"> Protect a hidden volume from being overwritten</label>
+  <div id="vrProtBox" style="display:none"><label class="lbl">Password of the hidden volume</label><div class="vr-row"><input class="text" id="vrHPw" type="password" autocomplete="off" style="flex:1"><input class="text" id="vrHPim" placeholder="PIM" inputmode="numeric" style="width:80px"></div></div>
+  <div id="vrNote" class="vr-note"></div></div>
+  <div class="foot"><button class="btn flat" id="vrManage" type="button" style="margin-right:auto">Change password / header…</button><button class="btn" id="vrCancel">Cancel</button><button class="btn primary" id="vrOk">Open</button></div></div></div>
+<div class="overlay" id="ovVeraNew"><div class="dlg wide"><h3>Create a vault</h3><div class="dbody vr-scroll">
+  <label class="vr-chk" style="margin-top:0"><input type="checkbox" id="vnHidden"> Hidden volume inside an existing volume</label>
+  <label class="lbl" id="vnPathLbl">New volume file</label><div class="vr-pick"><input class="text" id="vnPath" readonly placeholder="Choose a file…"><button class="btn" id="vnBrowse" type="button">Browse…</button></div>
+  <div class="vr-row"><div style="flex:1"><label class="lbl" id="vnSizeLbl">Volume size</label><div class="vr-pick"><input class="text" id="vnSize" inputmode="decimal" style="width:100px"><select class="text" id="vnUnit"><option>MB</option><option>GB</option></select></div></div>
+  <div style="flex:1"><label class="lbl">Format as</label><select class="text" id="vnFs" style="width:100%"><option value="exfat">exFAT (large files, Windows and Mac)</option><option value="fat">FAT (small, widest support)</option><option value="none">Leave unformatted</option></select></div></div>
+  <div class="vr-row"><div style="flex:1"><label class="lbl">Encryption</label><select class="text" id="vnAlgo" style="width:100%"></select></div><div style="flex:1"><label class="lbl">Hash</label><select class="text" id="vnPrf" style="width:100%"></select></div></div>
+  <div id="vnOuter" style="display:none"><label class="lbl">Password of the existing (outer) volume</label><div class="vr-row"><input class="text" id="vnOPw" type="password" autocomplete="off" style="flex:1"><input class="text" id="vnOPim" placeholder="PIM" inputmode="numeric" style="width:80px"></div><div class="vr-keys" id="vnOKeys" style="margin-top:6px"></div></div>
+  <label class="lbl">Password</label><input class="text" id="vnPw" type="password" autocomplete="off">
+  <label class="lbl">Repeat password</label><input class="text" id="vnPw2" type="password" autocomplete="off">
+  <div class="vr-row"><div><label class="lbl">PIM <span class="hint2">(optional)</span></label><input class="text" id="vnPim" inputmode="numeric" placeholder="default" style="width:110px"></div><div style="flex:1"><label class="lbl">Keyfiles <span class="hint2">(optional)</span></label><div class="vr-keys" id="vnKeys"></div></div></div>
+  <label class="vr-chk" id="vnQuickRow"><input type="checkbox" id="vnQuick"> Quick create (skip filling with random data: faster, but less private)</label>
+  <div class="vr-warn" id="vnHiddenNote" style="display:none">The hidden volume is placed at the end of the outer volume and overwrites whatever is stored there. Create it before copying files into the outer volume, and later open the outer volume with the hidden password protected, so it is never overwritten.</div>
+  <div class="vr-warn">If you forget the password there is no way to recover the files. There is no back door.</div>
+  <div class="vr-bar" id="vnProg" style="display:none"><i id="vnBar"></i></div><div id="vnNote" class="vr-note"></div></div>
+  <div class="foot"><button class="btn" id="vnCancel">Cancel</button><button class="btn primary" id="vnOk">Create</button></div></div></div>
+<div class="overlay" id="ovVeraMgr"><div class="dlg wide"><h3>Change password or back up the header</h3><div class="dbody vr-scroll">
+  <div class="vr-file" id="vmFile"></div>
+  <label class="lbl">Current password</label><div class="vr-row"><input class="text" id="vmOld" type="password" autocomplete="off" style="flex:1"><input class="text" id="vmOldPim" placeholder="PIM" inputmode="numeric" style="width:80px"></div><div class="vr-keys" id="vmOKeys" style="margin-top:6px"></div>
+  <div class="vr-sep"></div>
+  <label class="lbl">New password</label><input class="text" id="vmNew" type="password" autocomplete="off">
+  <label class="lbl">Repeat new password</label><input class="text" id="vmNew2" type="password" autocomplete="off">
+  <div class="vr-row"><div><label class="lbl">New PIM</label><input class="text" id="vmNewPim" inputmode="numeric" placeholder="default" style="width:110px"></div><div style="flex:1"><label class="lbl">Hash</label><select class="text" id="vmPrf" style="width:100%"></select></div></div>
+  <label class="lbl">New keyfiles</label><div class="vr-keys" id="vmNKeys"></div>
+  <div class="vr-row" style="margin-top:14px"><button class="btn primary" id="vmChange" type="button">Change password</button></div>
+  <div class="vr-sep"></div>
+  <div class="vr-row"><button class="btn" id="vmBackup" type="button">Back up header…</button><button class="btn" id="vmRestore" type="button">Restore header…</button><button class="btn" id="vmRepair" type="button">Repair from built-in backup</button></div>
+  <div class="vr-row"><button class="btn" id="vmMakeKey" type="button">Make a keyfile…</button><button class="btn" id="vmBench" type="button">Speed test</button></div><div class="vr-note" id="vmBenchOut" style="white-space:pre-wrap;font-size:11px"></div>
+  <div id="vmNote" class="vr-note"></div></div>
+  <div class="foot"><button class="btn primary" id="vmClose">Close</button></div></div></div>
 <div class="overlay" id="ovRename"><div class="dlg"><h3>Rename</h3><div class="dbody"><input class="text" id="renName"><div id="renNote" style="color:var(--muted);margin-top:8px"></div></div>
   <div class="foot"><button class="btn" id="renCancel">Cancel</button><button class="btn primary" id="renOk">Rename</button></div></div></div>
 <div class="overlay" id="ovProps"><div class="dlg"><h3 id="prTitle">Properties</h3><div class="dbody"><table class="props" id="prBody"></table></div>
@@ -468,5 +522,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <script src="appshell.js"></script>
 <script src="cloud.js"></script>
 <script src="preview.js"></script>
+<script src="vera.js"></script>
+<script src="vera2.js"></script>
 </body>
 </html>

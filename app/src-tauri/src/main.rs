@@ -44,6 +44,62 @@ fn open_image(s: St, path: String) -> SResult<String> {
 }
 
 #[tauri::command(async)]
+fn vera_open(s: St, path: String, password: String, pim: Option<u32>, keyfiles: Option<Vec<String>>, writable: bool, protect_password: Option<String>, protect_pim: Option<u32>, truecrypt: Option<bool>) -> SResult<String> {
+    s.svc.vera_open(&path, &password, pim.unwrap_or(0), &keyfiles.unwrap_or_default(), writable, protect_password.filter(|p| !p.is_empty()).map(|p| (p, protect_pim.unwrap_or(0))), truecrypt.unwrap_or(false))
+}
+
+#[tauri::command(async)]
+fn vera_make_keyfile(s: St, path: String, len: Option<usize>) -> SResult<()> {
+    s.svc.vera_make_keyfile(&path, len.unwrap_or(64))
+}
+
+#[tauri::command(async)]
+fn vera_benchmark(s: St) -> serde_json::Value {
+    s.svc.vera_benchmark()
+}
+
+#[tauri::command(async)]
+fn vera_choices(s: St) -> serde_json::Value {
+    s.svc.vera_choices()
+}
+
+#[tauri::command(async)]
+fn vera_create(s: St, req: block_service::veraops::VeraCreate) -> SResult<()> {
+    s.svc.vera_create(&req)
+}
+
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+fn vera_change_password(s: St, path: String, old_password: String, old_pim: Option<u32>, old_keyfiles: Option<Vec<String>>, new_password: String, new_pim: Option<u32>, new_keyfiles: Option<Vec<String>>, new_prf: Option<String>) -> SResult<()> {
+    s.svc.vera_change_password(&path, &old_password, old_pim, &old_keyfiles, &new_password, new_pim, &new_keyfiles, new_prf)
+}
+
+#[tauri::command(async)]
+fn vera_backup_header(s: St, path: String, dest: String) -> SResult<()> {
+    s.svc.vera_backup_header(&path, &dest)
+}
+
+#[tauri::command(async)]
+fn vera_restore_header(s: St, path: String, src: String, password: String, pim: Option<u32>, keyfiles: Option<Vec<String>>) -> SResult<()> {
+    s.svc.vera_restore_header(&path, &src, &password, pim, &keyfiles)
+}
+
+#[tauri::command(async)]
+fn vera_repair_header(s: St, path: String, password: String, pim: Option<u32>, keyfiles: Option<Vec<String>>) -> SResult<()> {
+    s.svc.vera_repair_header(&path, &password, pim, &keyfiles)
+}
+
+#[tauri::command(async)]
+fn vera_forget(s: St, path: String) -> SResult<()> {
+    s.svc.vera_forget(&path)
+}
+
+#[tauri::command(async)]
+fn vera_add(s: St, path: String) -> SResult<String> {
+    s.svc.vera_add(&path)
+}
+
+#[tauri::command(async)]
 fn forget_image(s: St, path: String) -> SResult<()> {
     s.svc.forget_image(&path)
 }
@@ -362,6 +418,17 @@ fn main() {
             disconnect,
             open_image,
             forget_image,
+            vera_open,
+            vera_choices,
+            vera_make_keyfile,
+            vera_benchmark,
+            vera_create,
+            vera_change_password,
+            vera_backup_header,
+            vera_restore_header,
+            vera_repair_header,
+            vera_forget,
+            vera_add,
             list_dir,
             new_folder,
             delete,

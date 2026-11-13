@@ -1,9 +1,35 @@
 [workspace]
 resolver = "2"
-members = ["crates/block-index", "crates/block-sync", "crates/block-cloud", "crates/block-service", "crates/block-win", "crates/block-core", "crates/block-cli", "app/src-tauri"]
+members = ["crates/block-index", "crates/block-sync", "crates/block-cloud", "crates/block-vera", "crates/block-fs", "crates/block-service", "crates/block-win", "crates/block-core", "crates/block-cli", "app/src-tauri"]
 
 [profile.release]
 debug = 0
 strip = true
 opt-level = 3
 codegen-units = 4
+
+# the key derivation hashes (500,000 iterations each) and ciphers are unusably slow unoptimised
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.whirlpool]
+opt-level = 3
+[profile.dev.package.streebog]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.serpent]
+opt-level = 3
+[profile.dev.package.twofish]
+opt-level = 3
+[profile.dev.package.camellia]
+opt-level = 3
+[profile.dev.package.kuznyechik]
+opt-level = 3
+[profile.dev.package.block-vera]
+opt-level = 3

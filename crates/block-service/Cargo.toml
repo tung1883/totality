@@ -4,10 +4,13 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-block-core = { path = "../block-core" }
-block-sync = { path = "../block-sync" }
-block-cloud = { path = "../block-cloud" }
-block-index = { path = "../block-index" }
+block-core     = { path = "../block-core" }
+block-sync     = { path = "../block-sync" }
+block-cloud    = { path = "../block-cloud" }
+block-index    = { path = "../block-index" }
+block-vera     = { path = "../block-vera" }
+block-fs       = { path = "../block-fs" }
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

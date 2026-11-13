@@ -47,6 +47,11 @@ const locLabel = (id, path) => (loc(id)?.label || id) + (path.length ? ' › ' +
 const cloudIc = l => typeof clLogo === 'function' ? clLogo(l.provider || 'crypt', 'xs') : diskIc('cloud');
 const isApfs = id => loc(id)?.kind === 'apfs';
 const isCloudLoc = id => loc(id)?.kind === 'cloud';
+const isVeraLoc = id => loc(id)?.kind === 'vera';
+const isPngstore = id => loc(id)?.kind === 'pngstore';
+const isSwarm = id => loc(id)?.kind === 'swarm';
+const isRemoteLoc = id => isCloudLoc(id) || isPngstore(id) || isSwarm(id);
+const canRename = () => isPc(S.view.loc) || isRemoteLoc(S.view.loc) || (isVeraLoc(S.view.loc) && !!loc(S.view.loc)?.writable);
 
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('show'), 3200); }
 const errText = e => (e && e.message) ? e.message : String(e);
@@ -71,7 +76,8 @@ async function refreshLocations() {
 
 async function ensureConnected(id) {
   const l = loc(id);
-  if (!l || l.kind === 'pc' || l.kind === 'cloud' || l.connected) return true;
+  if (!l || l.kind === 'pc' || l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm' || l.connected) return true;
+  if (l.kind === 'vera') { window.openVera?.(id.slice(5)); return false; }
   try {
     const msg = await call('connect', { location: id, writable: S.rw === 'rw' });
     if (msg) toast(msg);
@@ -285,17 +291,22 @@ function treeRows(id, path, depth, out) {
 }
 function renderTree() {
   const rows = [];
-  const section = (title, kind) => {
-    const ls = S.locs.filter(l => l.kind === kind);
-    if (!ls.length && (kind === 'pc' || kind === 'cloud')) return;
+  const section = (title, kinds) => {
+    const kindArr = Array.isArray(kinds) ? kinds : [kinds];
+    const ls = S.locs.filter(l => kindArr.includes(l.kind));
+    if (!ls.length && (kindArr.includes('pc') || kindArr.includes('cloud'))) return;
     rows.push({ h: title });
     ls.forEach(l => {
-      const live = l.kind === 'pc' || l.kind === 'cloud' || l.connected;
+      const live = l.kind === 'pc' || l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm' || l.connected;
       const open = S.expanded.has(l.id) && live;
-      rows.push({ rm: l.id.startsWith('img:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: live, open, icon: l.kind === 'cloud' ? cloudIc(l) : diskIc(l.kind), free: l.kind === 'cloud' ? '' : l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened'), kind: l.kind, dim: l.kind === 'apfs' && !l.connected });
+      const dot = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? `<span class="loc-dot loc-dot-${l.kind}"></span>` : '';
+      const icon = l.kind === 'cloud' ? cloudIc(l) : diskIc(l.kind);
+      const free = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? '' : l.kind === 'vera' && !l.connected ? 'locked' : l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened');
+      rows.push({ rm: l.id.startsWith('img:') || l.id.startsWith('vera:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: live, open, icon, dot, free, kind: l.kind, dim: (l.kind === 'apfs' || l.kind === 'vera') && !l.connected });
       if (open) { loadKids(l.id, []); treeRows(l.id, [], 1, rows); }
     });
-    if (kind === 'apfs') rows.push({ addImg: true });
+    if (kindArr.includes('apfs')) rows.push({ addImg: true });
+    if (kindArr.includes('vera')) rows.push({ addVera: true }, { newVera: true });
   };
   /* Explorer's top group: cloud folders (MEGA, OneDrive...) first, then Desktop, Downloads... */
   const qo = quickOpts();
@@ -308,11 +319,13 @@ function renderTree() {
       if (open) { loadKids(q.location, q.path); treeRows(q.location, q.path, 1, rows); }
     });
   }
-  section('This PC', 'pc'); section('Mac-formatted disks', 'apfs'); section('Cloud', 'cloud');
-  $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
+  section('This PC', 'pc'); section('Mac-formatted disks', 'apfs'); section('Cloud', ['cloud', 'pngstore', 'swarm']); section('Vaults', 'vera');
+  $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.newVera ? `<div class="addrow" id="newVera" title="Make a new encrypted volume, or a hidden one"><span>＋</span>Create vault…</div>` : r.addVera ? `<div class="addrow" id="addVera" title="Open a vault file with its password"><span>＋</span>Open vault…</div>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
-     <span class="car">${r.hasKids ? (r.open ? '▾' : '▸') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
+     <span class="car">${r.hasKids ? (r.open ? '▾' : '▸') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.dot || ''}${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
   const ai = $('#addImg'); if (ai) ai.onclick = addImage;
+  const av = $('#addVera'); if (av) av.onclick = () => window.addVeraVolume?.();
+  const nv = $('#newVera'); if (nv) nv.onclick = () => window.openVeraCreate?.();
   $$('#side .tn').forEach(el => {
     const id = el.dataset.id, path = el.dataset.path ? el.dataset.path.split('/') : [], key = el.dataset.key;
     el.querySelector('.car').onclick = async e => {
@@ -325,7 +338,8 @@ function renderTree() {
     if (rmb) rmb.onclick = async e => {
       e.stopPropagation();
       try {
-        await call('forget_image', { path: id.slice(4) });
+        if (id.startsWith('vera:') && loc(id)?.connected) await call('disconnect', { location: id });
+        else await call(id.startsWith('vera:') ? 'vera_forget' : 'forget_image', { path: id.slice(id.startsWith('vera:') ? 5 : 4) });
         S.locs = await call('list_locations');
         if (S.view.loc === id) { const pc = S.locs.find(l => l.kind === 'pc'); if (pc) await go(pc.id, []); }
         renderAll();
@@ -561,7 +575,7 @@ async function ctxMenu(x, y) {
     'hr',
     it('copy', 'Copy', { kb: 'Ctrl+C' }), it('copyto', 'Copy to…'), it('copypath', 'Copy path'),
     'hr',
-    it('rename', pc ? 'Rename' : 'Rename (not on Mac disks yet)', { kb: 'F2', dis: !one || !pc }),
+    it('rename', canRename() ? 'Rename' : 'Rename (not on Mac disks yet)', { kb: 'F2', dis: !one || !canRename() }),
     it('del', 'Delete…', { kb: 'Del', dis: ro }),
     'hr',
     ...(pc ? [it('reveal', 'Show in Explorer', { dis: !one })] : []),
@@ -657,7 +671,7 @@ async function revealSel() {
 /* rename (PC only: the Mac-disk writer has no rename yet) */
 function openRename() {
   const sel = selEntries(); if (sel.length !== 1) { toast('Select one item to rename'); return; }
-  if (!isPc(S.view.loc) && !isCloudLoc(S.view.loc)) { toast('Renaming on Mac disks is not supported yet.'); return; }
+  if (!canRename()) { toast('Renaming on Mac disks is not supported yet.'); return; }
   const n = sel[0].name; $('#renName').value = n; $('#renNote').textContent = ''; $('#ovRename').classList.add('show');
   setTimeout(() => { const i = $('#renName'); i.focus(); const dot = sel[0].is_dir ? -1 : n.lastIndexOf('.'); i.setSelectionRange(0, dot > 0 ? dot : n.length); }, 30);
 }
@@ -938,7 +952,7 @@ function mountUi() {
 $('#btnMount').onclick = () => {
   $('#mountBody').innerHTML = S.info.winfsp
     ? `<p>WinFsp is installed on this PC.</p><div class="note warn">Mounting a Mac disk as a drive letter is not part of this version yet. Browse and copy work in this window.</div>`
-    : `<p>A real drive letter needs the free <b>WinFsp</b> driver, the same kind of component VeraCrypt installs. It is installed once per PC and can be removed from Windows’ Apps list at any time.</p><div class="note warn">Not installed on this PC. Everything else in this app works without it.</div>`;
+    : `<p>A real drive letter needs the free <b>WinFsp</b> driver, a standard component that many disk tools use. It is installed once per PC and can be removed from Windows’ Apps list at any time.</p><div class="note warn">Not installed on this PC. Everything else in this app works without it.</div>`;
   $('#mountGo').style.display = 'none'; $('#ovMount').classList.add('show');
 };
 $('#mountClose').onclick = () => $('#ovMount').classList.remove('show');
@@ -1063,3 +1077,5 @@ async function autoOpenDisks(show) {
   renderAll(); summarize();
   if (!QUICK) await autoOpenDisks(true);
 })();
+/* the Mac-disk read/write switch means nothing for a vault, which is opened read-only or read / write in its own dialog */
+{ const rs = renderStatus; renderStatus = function () { const v = isVeraLoc(S.view.loc); $('#rwToggle').style.display = v ? 'none' : ''; $('#rwLbl').style.display = v ? 'none' : ''; return rs.apply(this, arguments); }; }

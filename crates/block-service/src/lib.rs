@@ -6,6 +6,8 @@
 pub mod api;
 pub mod cmdline;
 mod content;
+mod fsvol;
+pub mod veraops;
 
 use block_core::common::{self, clean_rel, join, Entry};
 use block_core::device::{BlockDevice, FileDevice};
@@ -188,6 +190,10 @@ pub trait Vol: Send {
     /// (volume uuid, container xid)
     fn identity(&mut self) -> (String, u64);
     fn read_bytes(&mut self, rel: &str, max: u64) -> block_core::Result<Vec<u8>>;
+    /// Rename or move inside the volume; `None` when this kind of volume cannot.
+    fn rename(&mut self, _from: &str, _to: &str) -> Option<block_core::Result<()>> {
+        None
+    }
 }
 
 impl<D: BlockDevice + Send + 'static> Vol for Session<D> {
@@ -222,12 +228,44 @@ impl<D: BlockDevice + Send + 'static> Vol for Session<D> {
     }
 }
 
+/// The decrypted data of a vault as the block device the APFS reader expects.
+struct VeraDev {
+    vol: block_vera::Volume,
+    bs: u32,
+}
+
+impl BlockDevice for VeraDev {
+    fn block_size(&self) -> u32 {
+        self.bs
+    }
+    fn set_block_size(&mut self, bs: u32) {
+        self.bs = bs;
+    }
+    fn len_blocks(&self) -> u64 {
+        self.vol.size() / self.bs as u64
+    }
+    fn writable(&self) -> bool {
+        self.vol.writable()
+    }
+    fn read(&mut self, bno: u64, buf: &mut [u8]) -> block_core::Result<()> {
+        self.vol.read(bno * self.bs as u64, buf).map_err(|e| Error::apfs(e.to_string()))
+    }
+    fn write(&mut self, bno: u64, buf: &[u8]) -> block_core::Result<()> {
+        self.vol.write(bno * self.bs as u64, buf).map_err(|e| Error::apfs(e.to_string()))
+    }
+    fn flush(&mut self) -> block_core::Result<()> {
+        self.vol.flush().map_err(|e| Error::apfs(e.to_string()))
+    }
+}
+
 type SharedVol = Arc<Mutex<Box<dyn Vol>>>;
 
 enum Loc {
     Pc(String),
     Disk(u32, u32),
     Image(String),
+    /// a vault, `vera:<path of the container file>`
+    Vera,
     /// an rclone account, `cloud:<remote>:`
     Cloud,
 }
@@ -244,6 +282,9 @@ fn parse_loc(id: &str) -> SResult<Loc> {
     }
     if let Some(p) = id.strip_prefix("img:") {
         return Ok(Loc::Image(p.to_string()));
+    }
+    if id.starts_with("vera:") {
+        return Ok(Loc::Vera);
     }
     if id.starts_with(block_cloud::PREFIX) && id.len() > block_cloud::PREFIX.len() {
         return Ok(Loc::Cloud);
@@ -519,6 +560,8 @@ struct Inner {
     dir: PathBuf,
     vols: Mutex<HashMap<String, SharedVol>>,
     images: Mutex<Vec<String>>,
+    /// vaults (container files / partitions) the user added; opened with a password, never remembered open
+    veras: Mutex<Vec<String>>,
     jobs: Mutex<HashMap<u64, CancelToken>>,
     indexes: Mutex<HashMap<String, Arc<Slot>>>,
     /// folders registered as extra index locations (`dir:<name>`), used by tests
@@ -553,12 +596,14 @@ impl Service {
         let dir = dir.into();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("block-open")); // temp copies of opened Mac files
+        let veras: Vec<String> = std::fs::read_to_string(dir.join("veras.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let images: Vec<String> = std::fs::read_to_string(dir.join("images.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         Service {
             inner: Arc::new(Inner {
                 dir,
                 vols: Mutex::new(HashMap::new()),
                 images: Mutex::new(images.into_iter().filter(|p| Path::new(p).exists()).collect()),
+                veras: Mutex::new(veras.into_iter().filter(|p| Path::new(p).exists()).collect()),
                 jobs: Mutex::new(HashMap::new()),
                 indexes: Mutex::new(HashMap::new()),
                 dir_roots: Mutex::new(HashMap::new()),
@@ -631,6 +676,22 @@ impl Service {
         for img in self.inner.images.lock().unwrap().iter() {
             let name = Path::new(img).file_name().map_or(img.clone(), |n| n.to_string_lossy().into_owned());
             out.push(self.apfs_location(format!("img:{img}"), format!("{name} (image)"), false));
+        }
+        for v in self.inner.veras.lock().unwrap().iter() {
+            let name = Path::new(v).file_name().map_or(v.clone(), |n| n.to_string_lossy().into_owned());
+            let id = format!("vera:{v}");
+            let open = self.inner.vols.lock().unwrap().get(&id).cloned();
+            let (connected, writable, free, total) = match open {
+                Some(vol) => match vol.try_lock() {
+                    Ok(mut g) => {
+                        let (f, t) = g.free_total();
+                        (true, g.writable(), Some(f), Some(t))
+                    }
+                    Err(_) => (true, true, None, None),
+                },
+                None => (false, false, None, None),
+            };
+            out.push(Location { id, label: format!("{name} (Vault)"), kind: "vera".into(), free, total, connected, writable, needs_admin: false, provider: None });
         }
         for (name, label, kind) in self.cloud_disks() {
             out.push(Location { id: format!("{}{name}:", block_cloud::PREFIX), label, kind: "cloud".into(), provider: Some(kind), free: None, total: None, connected: true, writable: true, needs_admin: false });
@@ -857,6 +918,7 @@ impl Service {
         let trash = self.trash_dir();
         let (vol, restored): (Box<dyn Vol>, usize) = match parse_loc(id)? {
             Loc::Pc(_) | Loc::Cloud => return Err(ServiceError::new("Apfs", "This location needs no connection")),
+            Loc::Vera => return Err(ServiceError::new("NeedsPassword", "This vault needs its password to open.")),
             Loc::Image(p) => {
                 let dev = FileDevice::open(&p, writable)?;
                 let (s, n) = Session::open(dev, format!("{p}.undo"), writable, trash)?;
@@ -875,6 +937,84 @@ impl Service {
         self.inner.vols.lock().unwrap().insert(id.to_string(), Arc::new(Mutex::new(vol)));
         self.start_index(id, false);
         Ok(if restored > 0 { format!("Rolled back an interrupted write ({restored} blocks restored).") } else { String::new() })
+    }
+
+    fn save_veras(&self, v: &[String]) {
+        if let Ok(j) = serde_json::to_vec(v) {
+            let _ = std::fs::write(self.inner.dir.join("veras.json"), j);
+        }
+    }
+
+    /// Add a vault to the list of disks (the path is remembered, the password never is).
+    pub fn vera_add(&self, path: &str) -> SResult<String> {
+        let mut v = self.inner.veras.lock().unwrap();
+        if !v.iter().any(|p| p == path) {
+            v.push(path.to_string());
+            self.save_veras(&v);
+        }
+        Ok(format!("vera:{path}"))
+    }
+
+    pub fn vera_forget(&self, path: &str) -> SResult<()> {
+        self.disconnect(&format!("vera:{path}"))?;
+        let mut v = self.inner.veras.lock().unwrap();
+        v.retain(|p| p != path);
+        self.save_veras(&v);
+        Ok(())
+    }
+
+    /// Unlock a vault and open what is inside: APFS like a Mac disk, FAT / exFAT / NTFS as a plain filesystem.
+    /// `keyfiles` are paths on this PC. Returns what was found ("APFS", "FAT32"...).
+    pub fn vera_open(&self, path: &str, password: &str, pim: u32, keyfiles: &[String], writable: bool, protect: Option<(String, u32)>, truecrypt: bool) -> SResult<String> {
+        let id = format!("vera:{path}");
+        self.disconnect(&id)?;
+        let mut creds = block_vera::Credentials::new(password);
+        creds.pim = pim;
+        creds.truecrypt = truecrypt;
+        for k in keyfiles {
+            creds.keyfiles.push(std::fs::read(k).map_err(|e| ServiceError::new("Io", format!("cannot read keyfile {k}: {e}")))?);
+        }
+        let unlock_err = |e: block_vera::Error| match e {
+            block_vera::Error::Unlock => ServiceError::new("BadPassword", e.to_string()),
+            e => ServiceError::new("Io", e.to_string()),
+        };
+        let mut vol = match protect.filter(|_| writable) {
+            // the outer volume is open for writing while the hidden one (its password) is fenced off from it
+            Some((hp, hpim)) => {
+                let mut hidden = block_vera::Credentials::new(&hp);
+                hidden.pim = hpim;
+                hidden.truecrypt = truecrypt;
+                block_vera::Volume::open_protecting(Path::new(path), &creds, &hidden).map_err(unlock_err)?
+            }
+            None => {
+                let io = block_vera::FileIo::open(path, writable).map_err(|e| ServiceError::new("Io", format!("cannot open {path}: {e}")))?;
+                block_vera::Volume::open(Box::new(io), &creds).map_err(unlock_err)?
+            }
+        };
+        drop(creds);
+        let mut first = [0u8; 512];
+        vol.read(0, &mut first).map_err(|e| ServiceError::new("Io", e.to_string()))?;
+        let ident = {
+            use sha2::Digest;
+            format!("vera-{}", &common::hex(&sha2::Sha256::digest(path.as_bytes()))[..16])
+        };
+        let (inner, what): (Box<dyn Vol>, String) = if &first[32..36] == b"NXSB" {
+            let dev = VeraDev { vol, bs: 4096 };
+            let journal = self.inner.dir.join("vera").join(format!("{ident}.undo"));
+            let _ = std::fs::create_dir_all(self.inner.dir.join("vera"));
+            let (s, _) = Session::open(dev, journal, writable, self.trash_dir())?;
+            (Box::new(s), "APFS".into())
+        } else {
+            let fs = block_fs::open(Box::new(block_vera::VolStream::new(vol)), writable).map_err(|e| ServiceError::new("Unsupported", format!("The volume unlocked, but {e}")))?;
+            let kind = fs.kind().to_string();
+            let writable = writable && fs.writable();
+            (Box::new(fsvol::FsVol::new(fs, writable, self.trash_dir(), ident)), kind)
+        };
+        self.vera_add(path)?;
+        self.inner.vols.lock().unwrap().insert(id.clone(), Arc::new(Mutex::new(inner)));
+        self.start_index(&id, false);
+        self.emit("locations:changed", json!({"reason": "vera"}));
+        Ok(what)
     }
 
     pub fn disconnect(&self, id: &str) -> SResult<()> {
@@ -1071,7 +1211,18 @@ impl Service {
                 self.cloud_refresh(location);
                 Ok(r?)
             }
-            _ => Err(ServiceError::new("Unsupported", "Renaming on Mac disks is not supported yet.")),
+            _ => {
+                let base = clean_rel(path)?;
+                let vol = self.vol(location)?;
+                let mut vol = vol.lock().unwrap();
+                if !old.eq_ignore_ascii_case(new) && vol.listdir(&base)?.iter().any(|e| e.name.eq_ignore_ascii_case(new)) {
+                    return Err(ServiceError::new("Io", "An item with that name already exists."));
+                }
+                match vol.rename(&join(&base, old), &join(&base, new)) {
+                    Some(r) => Ok(r?),
+                    None => Err(ServiceError::new("Unsupported", "Renaming on Mac disks is not supported yet.")),
+                }
+            }
         }
     }
 
