@@ -1733,6 +1733,81 @@ impl Service {
         Ok(r?)
     }
 
+    /// Items and total size across every drive's Recycle Bin combined (for the sidebar's empty/full icon).
+    pub fn recycle_bin_status(&self) -> SResult<Value> {
+        #[cfg(windows)]
+        {
+            let (count, size) = block_win::shell::recycle_bin_status().unwrap_or((0, 0));
+            Ok(json!({"count": count, "size": size}))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Open Explorer's own Recycle Bin window (an escape hatch alongside Block's own list, below).
+    pub fn open_recycle_bin(&self) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            block_win::shell::open_recycle_bin().map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Everything currently in the Recycle Bin, for Block's own list.
+    pub fn list_recycle_bin(&self) -> SResult<Value> {
+        #[cfg(windows)]
+        {
+            let items = block_win::shell::list_recycle_bin().map_err(|m| ServiceError::new("Io", m))?;
+            Ok(json!(items.into_iter().map(|i| json!({"name": i.name, "original": i.original, "deleted": i.deleted, "is_dir": i.is_dir})).collect::<Vec<_>>()))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Put a bin item back where it was deleted from.
+    pub fn recycle_bin_restore(&self, name: &str, original: &str, deleted: Option<i64>) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            block_win::shell::recycle_bin_action(name, original, deleted, "undelete").map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Explorer's own thumbnail for a bin item, same packing as [`Service::shell_thumb`].
+    pub fn recycle_item_thumbnail(&self, name: &str, original: &str, deleted: Option<i64>) -> SResult<Vec<u8>> {
+        #[cfg(windows)]
+        {
+            block_win::shell::recycle_item_thumbnail(name, original, deleted, 256).map(pack_rgba).ok_or_else(|| ServiceError::new("Unsupported", "this item has no thumbnail"))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (name, original, deleted);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Erase a bin item for good (Windows shows its own confirmation).
+    pub fn recycle_bin_delete(&self, name: &str, original: &str, deleted: Option<i64>) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            block_win::shell::recycle_bin_action(name, original, deleted, "delete").map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
     /// Show a PC item in an Explorer window.
     pub fn reveal_item(&self, location: &str, path: &str, name: &str) -> SResult<()> {
         #[cfg(windows)]

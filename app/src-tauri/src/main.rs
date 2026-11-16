@@ -351,6 +351,36 @@ fn reveal_item(s: St, location: String, path: String, name: String) -> SResult<(
 }
 
 #[tauri::command(async)]
+fn recycle_bin_status(s: St) -> SResult<Value> {
+    s.svc.recycle_bin_status()
+}
+
+#[tauri::command(async)]
+fn open_recycle_bin(s: St) -> SResult<()> {
+    s.svc.open_recycle_bin()
+}
+
+#[tauri::command(async)]
+fn list_recycle_bin(s: St) -> SResult<Value> {
+    s.svc.list_recycle_bin()
+}
+
+#[tauri::command(async)]
+fn recycle_bin_restore(s: St, name: String, original: String, deleted: Option<i64>) -> SResult<()> {
+    s.svc.recycle_bin_restore(&name, &original, deleted)
+}
+
+#[tauri::command(async)]
+fn recycle_bin_delete(s: St, name: String, original: String, deleted: Option<i64>) -> SResult<()> {
+    s.svc.recycle_bin_delete(&name, &original, deleted)
+}
+
+#[tauri::command(async)]
+fn recycle_item_thumbnail(s: St, name: String, original: String, deleted: Option<i64>) -> SResult<tauri::ipc::Response> {
+    s.svc.recycle_item_thumbnail(&name, &original, deleted).map(tauri::ipc::Response::new)
+}
+
+#[tauri::command(async)]
 fn rename_item(s: St, location: String, path: String, old: String, new: String) -> SResult<()> {
     s.svc.rename_item(&location, &path, &old, &new)
 }
@@ -564,6 +594,12 @@ fn main() {
             read_bytes,
             open_item,
             reveal_item,
+            recycle_bin_status,
+            open_recycle_bin,
+            list_recycle_bin,
+            recycle_bin_restore,
+            recycle_bin_delete,
+            recycle_item_thumbnail,
             shell_menu_items,
             shell_menu_expand,
             file_users,

@@ -51,16 +51,22 @@ fn shell_image(path: &Path, px: u32, flags: i32) -> Option<Rgba> {
         if SHCreateItemFromParsingName(wide.as_ptr(), std::ptr::null_mut(), &IID_FACTORY, &mut item) < 0 || item.is_null() {
             return None;
         }
-        let vtbl = *(item as *const *const FactoryVtbl);
-        let mut hbm: HBITMAP = std::ptr::null_mut();
-        let hr = ((*vtbl).get_image)(item, SIZE { cx: px as i32, cy: px as i32 }, flags, &mut hbm);
-        let out = if hr >= 0 && !hbm.is_null() { bitmap_rgba(hbm) } else { None };
-        if !hbm.is_null() {
-            DeleteObject(hbm);
-        }
-        ((*vtbl).release)(item);
-        out
+        image_from_factory_item(item, px, flags)
     }
+}
+
+/// The shared tail of [`shell_image`] and the Recycle Bin's own thumbnail lookup: both end up with an
+/// `IShellItemImageFactory` item (one from a real path, the other from a bin item's PIDL) and read it the same way.
+unsafe fn image_from_factory_item(item: *mut c_void, px: u32, flags: i32) -> Option<Rgba> {
+    let vtbl = *(item as *const *const FactoryVtbl);
+    let mut hbm: HBITMAP = std::ptr::null_mut();
+    let hr = ((*vtbl).get_image)(item, SIZE { cx: px as i32, cy: px as i32 }, flags, &mut hbm);
+    let out = if hr >= 0 && !hbm.is_null() { bitmap_rgba(hbm) } else { None };
+    if !hbm.is_null() {
+        DeleteObject(hbm);
+    }
+    ((*vtbl).release)(item);
+    out
 }
 
 trait WideNul {
@@ -162,6 +168,333 @@ pub fn execute(verb: &str, file: &str, params: Option<&str>) -> Result<(), Strin
 /// Show a file selected in an Explorer window.
 pub fn reveal(path: &str) -> Result<(), String> {
     execute("open", "explorer.exe", Some(&format!("/select,\"{path}\"")))
+}
+
+/// (item count, total bytes) across every drive's Recycle Bin, or `None` if Windows won't say.
+pub fn recycle_bin_status() -> Option<(u64, u64)> {
+    use windows_sys::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
+    // a null root asks for every drive's bin combined, not just one
+    if unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) } < 0 {
+        return None;
+    }
+    Some((info.i64NumItems.max(0) as u64, info.i64Size.max(0) as u64))
+}
+
+/// Open Explorer's own Recycle Bin window (an escape hatch alongside Block's own list, below).
+pub fn open_recycle_bin() -> Result<(), String> {
+    execute("open", "shell:RecycleBinFolder", None)
+}
+
+// -- Recycle Bin: Block's own list, no Explorer hand-off --------------------------------------------------
+// The bin's children are virtual PIDLs, not real paths, so they're read and acted on through COM. A listing
+// is read fresh each time rather than kept open between calls; (name, original location, deleted time) is
+// enough to find the same item again a moment later, for a restore or a permanent delete.
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Variant::{VariantClear, VARIANT};
+use windows_sys::Win32::UI::Shell::Common::STRRET;
+use windows_sys::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+use windows_sys::Win32::UI::Shell::{SHCreateItemFromIDList, SHGetDesktopFolder, SHGetSpecialFolderLocation, ILCombine, CSIDL_BITBUCKET, SHGDN_NORMAL};
+
+const PSGUID_DISPLACED: GUID = GUID { data1: 0x9b174b33, data2: 0x40ff, data3: 0x11d2, data4: [0xa2, 0x7e, 0x00, 0xc0, 0x4f, 0xc3, 0x08, 0x71] };
+const PKEY_DISPLACED_FROM: PROPERTYKEY = PROPERTYKEY { fmtid: PSGUID_DISPLACED, pid: 2 };
+const PKEY_DISPLACED_DATE: PROPERTYKEY = PROPERTYKEY { fmtid: PSGUID_DISPLACED, pid: 3 };
+const SFGAO_FOLDER: u32 = 0x2000_0000;
+const SHCONTF_ALL: u32 = 0x20 | 0x40 | 0x80; // FOLDERS | NONFOLDERS | INCLUDEHIDDEN
+
+/// IShellFolder, with EnumObjects, GetAttributesOf and GetDisplayNameOf typed too (the context-menu code
+/// above never calls those, so its own `SfVtbl` leaves them as opaque slots; same memory layout, more of it read).
+#[repr(C)]
+struct SfVtbl2 {
+    query_interface: usize,
+    add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    parse_display_name: usize,
+    enum_objects: unsafe extern "system" fn(*mut c_void, HWND, u32, *mut *mut c_void) -> i32,
+    bind_to_object: unsafe extern "system" fn(*mut c_void, *const ITEMIDLIST, *mut c_void, *const GUID, *mut *mut c_void) -> i32,
+    bind_to_storage: usize,
+    compare_ids: usize,
+    create_view_object: usize,
+    get_attributes_of: unsafe extern "system" fn(*mut c_void, u32, *const *const ITEMIDLIST, *mut u32) -> i32,
+    get_ui_object_of: unsafe extern "system" fn(*mut c_void, HWND, u32, *const *const ITEMIDLIST, *const GUID, *mut u32, *mut *mut c_void) -> i32,
+    get_display_name_of: unsafe extern "system" fn(*mut c_void, *const ITEMIDLIST, u32, *mut STRRET) -> i32,
+}
+
+/// IShellFolder2: same head as `SfVtbl2`, plus `GetDetailsEx` a few slots further along — the one route that
+/// actually hands back the Recycle Bin's own "original location" / "date deleted" columns (IShellItem2's
+/// generic property store comes back ERROR_NOT_FOUND for them; this is the older, column-provider-backed API
+/// Explorer itself uses to paint those exact columns).
+#[repr(C)]
+struct Sf2Vtbl {
+    query_interface: usize,
+    add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    parse_display_name: usize,
+    enum_objects: usize,
+    bind_to_object: usize,
+    bind_to_storage: usize,
+    compare_ids: usize,
+    create_view_object: usize,
+    get_attributes_of: usize,
+    get_ui_object_of: usize,
+    get_display_name_of: usize,
+    set_name_of: usize,
+    get_default_search_guid: usize,
+    enum_searches: usize,
+    get_default_column: usize,
+    get_default_column_state: usize,
+    get_details_ex: unsafe extern "system" fn(*mut c_void, *const ITEMIDLIST, *const PROPERTYKEY, *mut VARIANT) -> i32,
+}
+
+#[repr(C)]
+struct EnumVtbl {
+    query_interface: usize,
+    add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    next: unsafe extern "system" fn(*mut c_void, u32, *mut *mut ITEMIDLIST, *mut u32) -> i32,
+}
+
+/// One item sitting in the Recycle Bin.
+pub struct BinItem {
+    pub name: String,
+    /// the folder it was deleted from (Explorer's own "Original location" column); empty if Windows won't say
+    pub original: String,
+    /// when it was deleted, ms since the Unix epoch
+    pub deleted: Option<i64>,
+    pub is_dir: bool,
+}
+
+unsafe fn widestr_to_string(p: windows_sys::core::PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *p.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+}
+
+fn ole_date_to_unix_ms(date: f64) -> i64 {
+    ((date - 25569.0) * 86_400_000.0) as i64 // OLE date: days since 1899-12-30 -> ms since 1970-01-01
+}
+
+unsafe fn display_name(sf: *mut c_void, pidl: *const ITEMIDLIST) -> String {
+    let vt = *(sf as *const *const SfVtbl2);
+    let mut sr: STRRET = std::mem::zeroed();
+    if ((*vt).get_display_name_of)(sf, pidl, SHGDN_NORMAL, &mut sr) < 0 {
+        return String::new();
+    }
+    match sr.uType {
+        2 => {
+            let bytes = &sr.Anonymous.cStr;
+            let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            String::from_utf8_lossy(&bytes[..len]).into_owned()
+        }
+        _ => {
+            let p = sr.Anonymous.pOleStr;
+            let s = widestr_to_string(p);
+            CoTaskMemFree(p as *const c_void);
+            s
+        }
+    }
+}
+
+/// Original location + delete time, through `IShellFolder2::GetDetailsEx` — the column-provider route
+/// Explorer itself uses to paint those exact columns (best-effort: left blank if Windows won't say, which
+/// still leaves the item itself listed).
+unsafe fn details_ex(bin_sf: *mut c_void, pidl: *const ITEMIDLIST, key: &PROPERTYKEY) -> Option<VARIANT> {
+    let vt = *(bin_sf as *const *const Sf2Vtbl);
+    let mut v: VARIANT = std::mem::zeroed();
+    (((*vt).get_details_ex)(bin_sf, pidl, key, &mut v) >= 0).then_some(v)
+}
+
+unsafe fn bin_props(bin_sf: *mut c_void, pidl: *const ITEMIDLIST) -> (String, Option<i64>) {
+    let mut original = String::new();
+    if let Some(mut v) = details_ex(bin_sf, pidl, &PKEY_DISPLACED_FROM) {
+        let u = v.Anonymous.Anonymous;
+        if matches!(u.vt, 8 | 31) {
+            original = widestr_to_string(u.Anonymous.bstrVal as *mut u16); // VT_BSTR or VT_LPWSTR: both a plain wide string here
+        }
+        VariantClear(&mut v);
+    }
+    let mut deleted = None;
+    if let Some(mut v) = details_ex(bin_sf, pidl, &PKEY_DISPLACED_DATE) {
+        let u = v.Anonymous.Anonymous;
+        deleted = match u.vt {
+            7 => Some(ole_date_to_unix_ms(u.Anonymous.date)),                               // VT_DATE
+            64 => Some((u.Anonymous.llVal as u64 / 10_000) as i64 - 11_644_473_600_000), // VT_FILETIME
+            _ => None,
+        };
+        VariantClear(&mut v);
+    }
+    (original, deleted)
+}
+
+unsafe fn bin_folder() -> Option<*mut c_void> {
+    com();
+    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    if SHGetSpecialFolderLocation(std::ptr::null_mut(), CSIDL_BITBUCKET as i32, &mut pidl) < 0 || pidl.is_null() {
+        return None;
+    }
+    let mut desktop: *mut c_void = std::ptr::null_mut();
+    SHGetDesktopFolder(&mut desktop);
+    let mut bin_sf: *mut c_void = std::ptr::null_mut();
+    if !desktop.is_null() {
+        let dvt = *(desktop as *const *const SfVtbl2);
+        ((*dvt).bind_to_object)(desktop, pidl, std::ptr::null_mut(), &IID_ISHELLFOLDER, &mut bin_sf);
+        release(desktop);
+    }
+    ILFree(pidl);
+    (!bin_sf.is_null()).then_some(bin_sf)
+}
+
+/// Every item currently in the Recycle Bin.
+pub fn list_recycle_bin() -> Result<Vec<BinItem>, String> {
+    unsafe {
+        let bin_sf = bin_folder().ok_or("could not open the Recycle Bin")?;
+        let vt = *(bin_sf as *const *const SfVtbl2);
+        let mut penum: *mut c_void = std::ptr::null_mut();
+        if ((*vt).enum_objects)(bin_sf, std::ptr::null_mut(), SHCONTF_ALL, &mut penum) < 0 || penum.is_null() {
+            release(bin_sf);
+            return Err("the Recycle Bin would not enumerate".into());
+        }
+        let evt = *(penum as *const *const EnumVtbl);
+        let mut out = Vec::new();
+        loop {
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            let mut fetched = 0u32;
+            if ((*evt).next)(penum, 1, &mut pidl, &mut fetched) != 0 || fetched == 0 || pidl.is_null() {
+                break;
+            }
+            let name = display_name(bin_sf, pidl);
+            let (original, deleted) = bin_props(bin_sf, pidl);
+            let kids = [pidl as *const ITEMIDLIST];
+            let mut attrs = SFGAO_FOLDER;
+            let is_dir = ((*vt).get_attributes_of)(bin_sf, 1, kids.as_ptr(), &mut attrs) >= 0 && attrs & SFGAO_FOLDER != 0;
+            ILFree(pidl);
+            if !name.is_empty() {
+                out.push(BinItem { name, original, deleted, is_dir });
+            }
+        }
+        let ert = *(penum as *const *const CmVtbl);
+        ((*ert).release)(penum);
+        release(bin_sf);
+        Ok(out)
+    }
+}
+
+/// Re-find an item by the identity a [`list_recycle_bin`] row gave the caller (its own PIDL isn't kept open
+/// between calls): the one match left after walking every child looking for the same name + original + deleted.
+unsafe fn find_in_bin(bin_sf: *mut c_void, name: &str, original: &str, deleted: Option<i64>) -> Result<*mut ITEMIDLIST, String> {
+    let vt = *(bin_sf as *const *const SfVtbl2);
+    let mut penum: *mut c_void = std::ptr::null_mut();
+    if ((*vt).enum_objects)(bin_sf, std::ptr::null_mut(), SHCONTF_ALL, &mut penum) < 0 || penum.is_null() {
+        return Err("the Recycle Bin would not enumerate".into());
+    }
+    let evt = *(penum as *const *const EnumVtbl);
+    let mut found: *mut ITEMIDLIST = std::ptr::null_mut();
+    loop {
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let mut fetched = 0u32;
+        if ((*evt).next)(penum, 1, &mut pidl, &mut fetched) != 0 || fetched == 0 || pidl.is_null() {
+            break;
+        }
+        if display_name(bin_sf, pidl) == name {
+            let (orig, del) = bin_props(bin_sf, pidl);
+            if orig == original && del == deleted {
+                found = pidl;
+                break;
+            }
+        }
+        ILFree(pidl);
+    }
+    let ert = *(penum as *const *const CmVtbl);
+    ((*ert).release)(penum);
+    if found.is_null() {
+        Err("that item is no longer in the Recycle Bin".into())
+    } else {
+        Ok(found)
+    }
+}
+
+/// The thumbnail Explorer would show for a bin item, re-found the same way as [`recycle_bin_action`].
+pub fn recycle_item_thumbnail(name: &str, original: &str, deleted: Option<i64>, px: u32) -> Option<Rgba> {
+    com();
+    unsafe {
+        let mut abs_bin: *mut ITEMIDLIST = std::ptr::null_mut();
+        if SHGetSpecialFolderLocation(std::ptr::null_mut(), CSIDL_BITBUCKET as i32, &mut abs_bin) < 0 || abs_bin.is_null() {
+            return None;
+        }
+        let bin_sf = match bin_folder() {
+            Some(sf) => sf,
+            None => {
+                ILFree(abs_bin);
+                return None;
+            }
+        };
+        let found = find_in_bin(bin_sf, name, original, deleted);
+        let out = match found {
+            Ok(pidl) => {
+                let abs_item = ILCombine(abs_bin, pidl);
+                ILFree(pidl);
+                if abs_item.is_null() {
+                    None
+                } else {
+                    let mut item: *mut c_void = std::ptr::null_mut();
+                    let hr = SHCreateItemFromIDList(abs_item, &IID_FACTORY, &mut item);
+                    ILFree(abs_item);
+                    if hr < 0 || item.is_null() { None } else { image_from_factory_item(item, px, THUMBNAIL_ONLY) }
+                }
+            }
+            Err(_) => None,
+        };
+        release(bin_sf);
+        ILFree(abs_bin);
+        out
+    }
+}
+
+/// Restore or permanently erase one bin item. `verb` is `"undelete"` or `"delete"` — the exact verbs Explorer's
+/// own Recycle Bin context menu uses, so a permanent delete still shows Windows' own confirmation.
+pub fn recycle_bin_action(name: &str, original: &str, deleted: Option<i64>, verb: &str) -> Result<(), String> {
+    unsafe {
+        let bin_sf = bin_folder().ok_or("could not open the Recycle Bin")?;
+        let vt = *(bin_sf as *const *const SfVtbl2);
+        let found = match find_in_bin(bin_sf, name, original, deleted) {
+            Ok(p) => p,
+            Err(e) => {
+                release(bin_sf);
+                return Err(e);
+            }
+        };
+        let kids = [found as *const ITEMIDLIST];
+        let mut cm: *mut c_void = std::ptr::null_mut();
+        let hr = ((*vt).get_ui_object_of)(bin_sf, std::ptr::null_mut(), 1, kids.as_ptr(), &IID_ICONTEXTMENU, std::ptr::null_mut(), &mut cm);
+        ILFree(found);
+        release(bin_sf);
+        if hr < 0 || cm.is_null() {
+            return Err("Explorer has no command for this item".into());
+        }
+        let cvt = *(cm as *const *const CmVtbl);
+        let vw: Vec<u16> = verb.encode_utf16().chain(std::iter::once(0)).collect();
+        let vb: Vec<u8> = verb.bytes().chain(std::iter::once(0)).collect();
+        let mut info: CMINVOKECOMMANDINFOEX = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32;
+        // CMIC_MASK_UNICODE | CMIC_MASK_FLAG_NO_UI: Block's own confirm dialog already asked, so Windows' own
+        // "are you sure" (and any other prompt the verb might otherwise show) is skipped here.
+        info.fMask = 0x0000_0020 | 0x0000_0400;
+        info.lpVerb = vb.as_ptr();
+        info.lpVerbW = vw.as_ptr();
+        info.nShow = 1;
+        let r = ((*cvt).invoke_command)(cm, &info);
+        ((*cvt).release)(cm);
+        if r < 0 {
+            Err(format!("the command failed (0x{:08x})", r as u32))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 // -- Explorer's right-click entries, merged into the app's own menu -------------------------------------------

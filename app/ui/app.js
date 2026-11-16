@@ -26,6 +26,17 @@ const P = {
 };
 const ic = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24">${P[n]}</svg>`;
 const folderIc = () => ic('folder', 'sm fold g'), fileIc = () => ic('file', 'sm fileic');
+/* the Recycle Bin: Windows' own shape and its trick for telling empty from full at a glance (the lid sits flat,
+   or ajar with a pale paper mound bulging out), painted in this app's soft metal-gradient finish instead of
+   Windows' flat colour. One icon, reused everywhere the bin shows up. */
+const recycleBinIc = full => `<svg class="ico sm" viewBox="0 0 24 24" style="fill:none;stroke:none">
+  <defs><linearGradient id="gBin" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#dfe3ea"/><stop offset=".5" stop-color="#a8aeba"/><stop offset="1" stop-color="#848b99"/></linearGradient></defs>
+  <path d="M6.3 9h11.4l-1.1 10.8a1.6 1.6 0 0 1-1.6 1.4H9a1.6 1.6 0 0 1-1.6-1.4z" fill="url(#gBin)" stroke="rgba(255,255,255,.4)" stroke-width=".7"/>
+  <path d="M9.3 11.3v7.8M12 11.3v7.8M14.7 11.3v7.8" stroke="rgba(255,255,255,.3)" stroke-width=".7"/>
+  ${full ? '<path d="M8 7.8c.8-1.6 3.1-2.3 4.6-1.6 1.4.6 2.8-.1 3.6 1.2.6 1 .2 2-.9 2.1-2.6.3-5.8.1-7-.4-.6-.3-.7-.8-.3-1.3z" fill="#f5f1e4" stroke="#d8d2bd" stroke-width=".4"/>' : ''}
+  <rect x="4.7" y="7.2" width="14.6" height="2" rx="1" fill="url(#gBin)" stroke="rgba(255,255,255,.4)" stroke-width=".5"${full ? ' transform="rotate(-11 6 8)"' : ''}/>
+  <rect x="9.7" y="4.8" width="4.6" height="1.6" rx=".8" fill="#a8aeba"${full ? ' transform="rotate(-11 6 8)"' : ''}/>
+</svg>`;
 const diskIc = k => `<svg class="ico sm diskc ${k === 'apfs' ? 'apfs' : ''}" viewBox="0 0 24 24">${P.drive}</svg>`;
 $$('[data-i]').forEach(e => e.insertAdjacentHTML('afterbegin', ic(e.dataset.i, 'sm')));
 
@@ -61,6 +72,7 @@ const fail = e => { console.error(e); toast(errText(e)); };
 async function refreshLocations() {
   S.locs = await call('list_locations');
   S.quick = await call('quick_access').catch(() => []);
+  S.recycleBin = await call('recycle_bin_status').catch(() => null);
   if (!QUICK && (!S.view.loc || !loc(S.view.loc))) {
     // start in the user's home folder (falls back to the first drive's root)
     const h = (S.info.home || '').split(String.fromCharCode(92)).join('/'), m = h.match(/^([A-Za-z]:)[/](.*)$/);
@@ -99,11 +111,65 @@ async function loadDir() {
 }
 
 async function go(id, path, push = true) {
+  S.recycleView = false; // the Recycle Bin is its own view; any real navigation leaves it
   if (!(await ensureConnected(id))) return;
   S.view = { loc: id, path: [...path] }; S.sel.clear(); S.last = null; S.filter = ''; S.q = ''; S.results = null; S.rs.clear(); $('#search').value = '';
   kbCursor = kbAnchor = null; // a new folder's rows have nothing to do with wherever the arrow keys were
   if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
   await loadDir(); renderAll();
+}
+/* ---------- Recycle Bin: Block's own list, no hand-off to Explorer ---------- */
+async function openRecycleBin() {
+  S.recycleView = true; S.sel.clear(); renderTree(); renderAll();
+  try { S.recycleItems = await call('list_recycle_bin'); } catch (e) { S.recycleItems = null; S.recycleErr = errText(e); }
+  renderList();
+}
+async function recycleAction(item, verb) {
+  const run = async () => {
+    try {
+      await call(verb === 'undelete' ? 'recycle_bin_restore' : 'recycle_bin_delete', { name: item.name, original: item.original, deleted: item.deleted });
+    } catch (e) { fail(e); }
+    S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin);
+    renderTree();
+    if (S.recycleView) openRecycleBin();
+  };
+  if (verb === 'undelete') return run();
+  confirmDlg('Delete "' + item.name + '" forever?', 'This item is already in the Recycle Bin - deleting it here cannot be undone.', 'Delete forever', run);
+}
+function renderRecycleList() {
+  const items = S.recycleItems;
+  let empty = '';
+  if (!items) empty = `<div class="msg">${esc(S.recycleErr || 'Could not read the Recycle Bin.')}</div>`;
+  else if (!items.length) empty = `<div class="empty">The Recycle Bin is empty.</div>`;
+  const actions = i => `<button class="btn sm" data-act="undelete" data-ri="${i}">Restore</button> <button class="btn sm danger" data-act="delete" data-ri="${i}">Delete forever</button>`;
+  if (S.grid) {
+    const tiles = (items || []).map((it, i) => `<div class="row tile" data-ri="${i}" title="${esc(it.name)}">
+      <span class="th ri-pic pic" data-ri="${i}">${it.is_dir ? folderIc() : fileIc()}</span><span class="cap">${esc(it.name)}</span></div>`).join('');
+    $('#list').innerHTML = (items && items.length ? `<div class="grid">${tiles}</div>` : '') + empty;
+  } else {
+    const rows = (items || []).map((it, i) => `<tr class="row" data-ri="${i}">
+      <td class="n"><span class="nm"><span class="th ri-pic" data-ri="${i}">${it.is_dir ? folderIc() : fileIc()}</span>${esc(it.name)}</span></td>
+      <td class="m">${esc(it.original || '')}</td><td class="m">${fmtDate(it.deleted ? it.deleted / 1000 : null)}</td>
+      <td class="s" style="text-align:right">${actions(i)}</td></tr>`).join('');
+    $('#list').innerHTML = (items && items.length ? `<table><thead><tr><th>Name</th><th>Original location</th><th>Date deleted</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '') + empty;
+  }
+  $$('#list [data-act]').forEach(b => b.onclick = e => { e.stopPropagation(); recycleAction(items[+b.dataset.ri], b.dataset.act); });
+  watchRecycleThumbs(items || []);
+}
+function watchRecycleThumbs(items) {
+  const io = new IntersectionObserver((entries, obs) => {
+    entries.forEach(async e => {
+      if (!e.isIntersecting) return;
+      obs.unobserve(e.target);
+      const it = items[+e.target.dataset.ri];
+      if (!it) return;
+      try {
+        const blob = await rgbaBlob(await call('recycle_item_thumbnail', { name: it.name, original: it.original, deleted: it.deleted }));
+        e.target.innerHTML = icoImg(URL.createObjectURL(blob));
+      } catch { /* no thumbnail for this item: keep the generic icon */ }
+    });
+  }, { root: $('#list') });
+  $$('#list .ri-pic').forEach(el => io.observe(el));
 }
 $('#back').onclick = () => { if (S.hi > 0) { S.hi--; go(S.hist[S.hi].loc, S.hist[S.hi].path, false); } };
 $('#fwd').onclick = () => { if (S.hi < S.hist.length - 1) { S.hi++; go(S.hist[S.hi].loc, S.hist[S.hi].path, false); } };
@@ -177,7 +243,9 @@ async function reveal(h) {
   $('#list .sel')?.scrollIntoView({ block: 'nearest' });
 }
 function renderIndexChip() {
-  const st = S.idx.get(S.view.loc), el = $('#stIndex');
+  const el = $('#stIndex');
+  if (S.recycleView) { el.textContent = ''; el.classList.remove('busy'); return; }
+  const st = S.idx.get(S.view.loc);
   if (!st) { el.textContent = ''; el.classList.remove('busy'); return; }
   const n = (st.count || 0).toLocaleString();
   el.textContent = st.state === 'building' ? `Indexing… ${n} files` : st.state === 'stale' ? `Updating the search index… ${n} files` : st.state === 'ready' ? `Search ready · ${n} files` : st.state === 'error' ? 'Search index failed: ' + st.message : '';
@@ -309,6 +377,8 @@ function renderTree() {
     if (kindArr.includes('apfs')) rows.push({ addImg: true });
     if (kindArr.includes('vera')) rows.push({ addVera: true }, { newVera: true });
   };
+  // the Recycle Bin, above everything else — Block has no view of its own for it, so this just opens Explorer's
+  if (S.recycleBin) rows.push({ recycleBin: true, full: S.recycleBin.count > 0, count: S.recycleBin.count });
   /* Explorer's top group: cloud folders (MEGA, OneDrive...) first, then Desktop, Downloads... */
   const qo = quickOpts();
   const quick = !qo.on ? [] : (S.quick || []).filter(q => S.locs.some(l => l.id === q.location) && (q.kind === 'cloud' ? qo.cloud : qo.folders));
@@ -322,12 +392,15 @@ function renderTree() {
   }
   section('This PC', 'pc'); section('Mac-formatted disks', 'apfs'); section('Cloud', ['cloud', 'pngstore', 'swarm']); section('Vaults', 'vera');
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.newVera ? `<div class="addrow" id="newVera" title="Make a new encrypted volume, or a hidden one"><span>＋</span>Create vault…</div>` : r.addVera ? `<div class="addrow" id="addVera" title="Open a vault file with its password"><span>＋</span>Open vault…</div>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
+    r.recycleBin ? `<div class="tn" id="sideRecycle"><span class="car"></span>${recycleBinIc(r.full)}<span class="lbl">Recycle bin</span>${r.full ? `<span class="free">${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'}</span>` : ''}</div>` :
     `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
      <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.dot || ''}${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
+  const sr = $('#sideRecycle'); if (sr) { sr.classList.toggle('cur', !!S.recycleView); sr.onclick = openRecycleBin; }
   const ai = $('#addImg'); if (ai) ai.onclick = addImage;
   const av = $('#addVera'); if (av) av.onclick = () => window.addVeraVolume?.();
   const nv = $('#newVera'); if (nv) nv.onclick = () => window.openVeraCreate?.();
   $$('#side .tn').forEach(el => {
+    if (!el.dataset.id) return; // the Recycle Bin row: no location to go to, its own click handler is set above
     const id = el.dataset.id, path = el.dataset.path ? el.dataset.path.split('/') : [], key = el.dataset.key;
     el.querySelector('.car').onclick = async e => {
       e.stopPropagation();
@@ -560,6 +633,7 @@ function currentPath() {
   return isPc(S.view.loc) ? S.view.loc.slice(3) + (S.view.path.length ? '\\' + S.view.path.join('\\') : '\\') : '/' + S.view.path.join('/');
 }
 function renderAddr() {
+  if (S.recycleView) { $('#addr').innerHTML = `<span class="crumb">Recycle bin</span>`; $('#addr').onclick = null; return; }
   const parts = [{ label: 'This PC', path: null }, { label: loc(S.view.loc)?.label || '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
   $('#addr').innerHTML = parts.map((p, i) => (i ? '<span class="sepc">›</span>' : '') + `<span class="crumb" data-i="${i}">${esc(p.label)}</span>`).join('');
   $$('#addr .crumb').forEach(c => {
@@ -648,6 +722,7 @@ function moveSel(delta, extend) {
   rows[next]?.scrollIntoView({ block: 'nearest' });
 }
 function renderList() {
+  if (S.recycleView) return renderRecycleList();
   if (S.results) return renderResults();
   const names = visible();
   const rows = names.map(e => `<tr class="row ${S.sel.has(e.name) ? 'sel' : ''}" draggable="true" data-n="${esc(e.name)}" data-t="${e.is_dir ? 'd' : 'f'}">
@@ -831,7 +906,26 @@ async function runShell(id) {
   shellFetch.p = null; // the folder (and so the entries) may have changed
   setTimeout(() => refreshAll(), 400);
 }
-$('#list').oncontextmenu = e => { if (e.target.closest('.row') || S.results) return; e.preventDefault(); S.sel.clear(); renderList(); ctxMenu(e.clientX, e.clientY); };
+$('#list').oncontextmenu = e => {
+  if (S.recycleView) {
+    e.preventDefault();
+    const row = e.target.closest('[data-ri]'); if (!row) return;
+    const it = S.recycleItems?.[+row.dataset.ri]; if (!it) return;
+    recycleCtxMenu(e.clientX, e.clientY, it);
+    return;
+  }
+  if (e.target.closest('.row') || S.results) return; e.preventDefault(); S.sel.clear(); renderList(); ctxMenu(e.clientX, e.clientY);
+};
+function recycleCtxMenu(x, y, item) {
+  const m = $('#ctx');
+  m.innerHTML = `<div data-a="undelete"><span>Restore</span></div><div data-a="delete"><span>Delete forever</span></div>`;
+  m.style.display = 'block'; m.style.left = Math.min(x, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(y, innerHeight - m.offsetHeight - 6)) + 'px';
+  m.onclick = e => {
+    const d = e.target.closest('div[data-a]'); if (!d) return;
+    m.style.display = 'none';
+    recycleAction(item, d.dataset.a);
+  };
+}
 function selectAll() { S.sel = new Set(visible().map(e => e.name)); renderList(); }
 async function openSel(withDlg = false) {
   const sel = selEntries(); if (!sel.length) return;
@@ -1241,6 +1335,7 @@ async function refreshAll() {
   if (isCloudLoc(S.view.loc)) await call('cloud_refresh', { location: S.view.loc }).catch(() => { });
   S.kids.clear();
   S.locs = await call('list_locations');
+  S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin); // a PC delete just filled it
   await loadDir(); renderAll();
 }
 
