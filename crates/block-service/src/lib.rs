@@ -16,6 +16,8 @@ use block_core::Error;
 use block_index::{Child, Index, Query, SortSpec};
 pub use content::decode_text;
 use block_sync::{Pair, Remote, RunOptions};
+use block_pngstore::PngStoreRemote;
+use block_swarm::SwarmRemote;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -268,6 +270,10 @@ enum Loc {
     Vera,
     /// an rclone account, `cloud:<remote>:`
     Cloud,
+    /// a PNG carrier store, `pngstore:<name>`
+    PngStore,
+    /// a chunked multi-provider swarm store, `swarm:<name>`
+    Swarm,
 }
 
 fn parse_loc(id: &str) -> SResult<Loc> {
@@ -289,6 +295,12 @@ fn parse_loc(id: &str) -> SResult<Loc> {
     if id.starts_with(block_cloud::PREFIX) && id.len() > block_cloud::PREFIX.len() {
         return Ok(Loc::Cloud);
     }
+    if id.starts_with(block_pngstore::PREFIX) && id.len() > block_pngstore::PREFIX.len() {
+        return Ok(Loc::PngStore);
+    }
+    if id.starts_with(block_swarm::PREFIX) && id.len() > block_swarm::PREFIX.len() {
+        return Ok(Loc::Swarm);
+    }
     Err(ServiceError::new("Apfs", format!("unknown location {id}")))
 }
 
@@ -296,8 +308,20 @@ fn is_cloud(id: &str) -> bool {
     id.starts_with(block_cloud::PREFIX)
 }
 
+fn is_pngstore(id: &str) -> bool {
+    id.starts_with(block_pngstore::PREFIX)
+}
+
+fn is_swarm(id: &str) -> bool {
+    id.starts_with(block_swarm::PREFIX)
+}
+
+fn is_remote(id: &str) -> bool {
+    is_cloud(id) || is_pngstore(id) || is_swarm(id)
+}
+
 fn is_apfs(id: &str) -> bool {
-    !id.starts_with("pc:") && !is_cloud(id)
+    !id.starts_with("pc:") && !is_remote(id)
 }
 
 // -- index sources -------------------------------------------------------------------------------------
@@ -582,6 +606,12 @@ struct Inner {
     cloud_ls: Mutex<HashMap<String, (Instant, Vec<ListedEntry>)>>,
     /// listing keys being re-read in the background right now
     cloud_ls_busy: Mutex<HashSet<String>>,
+    /// pngstore accounts from settings: (name, label, store_path); cleared on change
+    pngstore_accounts: Mutex<Option<Vec<(String, String, String)>>>,
+    /// recent folder listings of pngstore accounts, keyed `location \0 path`
+    pngstore_ls: Mutex<HashMap<String, (Instant, Vec<ListedEntry>)>>,
+    /// swarm accounts from settings: (name, label, db_path); cleared on change
+    swarm_accounts: Mutex<Option<Vec<(String, String, String)>>>,
     emit: EmitFn,
 }
 
@@ -616,6 +646,9 @@ impl Service {
                 cloud_warmed: std::sync::atomic::AtomicBool::new(false),
                 cloud_ls: Mutex::new(HashMap::new()),
                 cloud_ls_busy: Mutex::new(HashSet::new()),
+                pngstore_accounts: Mutex::new(None),
+                pngstore_ls: Mutex::new(HashMap::new()),
+                swarm_accounts: Mutex::new(None),
                 emit,
             }),
         }
@@ -704,6 +737,12 @@ impl Service {
         for (name, label, kind) in self.cloud_disks() {
             out.push(Location { id: format!("{}{name}:", block_cloud::PREFIX), label, kind: "cloud".into(), provider: Some(kind), free: None, total: None, connected: true, writable: true, needs_admin: false });
         }
+        for (name, label, _path) in self.pngstore_accounts_list() {
+            out.push(Location { id: format!("{}{name}", block_pngstore::PREFIX), label, kind: "pngstore".into(), provider: None, free: None, total: None, connected: true, writable: true, needs_admin: false });
+        }
+        for (name, label, _path) in self.swarm_accounts_list() {
+            out.push(Location { id: format!("{}{name}", block_swarm::PREFIX), label, kind: "swarm".into(), provider: None, free: None, total: None, connected: true, writable: true, needs_admin: false });
+        }
         out
     }
 
@@ -773,6 +812,270 @@ impl Service {
         self.inner.cloud_warmed.store(false, Ordering::SeqCst);
         self.inner.cloud_ls.lock().unwrap().clear();
         self.emit("locations:changed", json!({"reason": "cloud"}));
+    }
+
+    // -- pngstore ------------------------------------------------------------------------------------
+
+    /// PNG-store accounts from `/pngstore/accounts` in settings; cached until changed.
+    fn pngstore_accounts_list(&self) -> Vec<(String, String, String)> {
+        if let Some(v) = self.inner.pngstore_accounts.lock().unwrap().clone() {
+            return v;
+        }
+        let cfg = self.get_settings();
+        let accs: Vec<(String, String, String)> = cfg
+            .pointer("/pngstore/accounts")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter().filter_map(|o| {
+                    let name = o.get("name").and_then(Value::as_str)?;
+                    let label = o.get("label").and_then(Value::as_str).unwrap_or(name);
+                    let path = o.get("path").and_then(Value::as_str)?;
+                    Some((name.to_string(), label.to_string(), path.to_string()))
+                }).collect()
+            })
+            .unwrap_or_default();
+        *self.inner.pngstore_accounts.lock().unwrap() = Some(accs.clone());
+        accs
+    }
+
+    fn pngstore_remote(&self, location: &str) -> SResult<PngStoreRemote> {
+        let name = location.strip_prefix(block_pngstore::PREFIX)
+            .ok_or_else(|| ServiceError::new("Apfs", format!("bad pngstore location: {location}")))?;
+        let accounts = self.pngstore_accounts_list();
+        let (_, _, path) = accounts.iter().find(|(n, _, _)| n == name)
+            .ok_or_else(|| ServiceError::new("Apfs", format!("pngstore account not found: {name}")))?;
+        Ok(PngStoreRemote::new(PathBuf::from(path)))
+    }
+
+    fn pngstore_list(&self, location: &str, path: &str) -> SResult<Vec<ListedEntry>> {
+        let rel = clean_rel(path)?;
+        let cache_key = format!("{location}\0{rel}");
+        if let Some((age, v)) = self.inner.pngstore_ls.lock().unwrap().get(&cache_key).map(|(at, v)| (at.elapsed().as_secs(), v.clone())) {
+            if age < 30 {
+                return Ok(v);
+            }
+        }
+        let name = location.strip_prefix(block_pngstore::PREFIX)
+            .ok_or_else(|| ServiceError::new("Apfs", format!("bad pngstore location: {location}")))?;
+        let accounts = self.pngstore_accounts_list();
+        let (_, _, store_path) = accounts.iter().find(|(n, _, _)| n == name)
+            .ok_or_else(|| ServiceError::new("Apfs", format!("pngstore account not found: {name}")))?;
+        let entries: Vec<ListedEntry> = block_pngstore::listdir(Path::new(store_path), &rel)?
+            .into_iter()
+            .map(|e| ListedEntry { is_dir: e.is_dir(), name: e.name, size: e.size, mtime: e.mtime })
+            .collect();
+        let mut g = self.inner.pngstore_ls.lock().unwrap();
+        if g.len() > 400 {
+            g.clear();
+        }
+        g.insert(cache_key, (Instant::now(), entries.clone()));
+        Ok(entries)
+    }
+
+    pub fn pngstore_refresh(&self, location: &str) {
+        let prefix = format!("{location}\0");
+        self.inner.pngstore_ls.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    fn pngstore_changed(&self) {
+        *self.inner.pngstore_accounts.lock().unwrap() = None;
+        self.inner.pngstore_ls.lock().unwrap().clear();
+        self.emit("locations:changed", json!({"reason": "pngstore"}));
+    }
+
+    /// Return pngstore accounts as JSON for the UI.
+    pub fn pngstore_accounts_json(&self) -> SResult<Value> {
+        let accs = self.pngstore_accounts_list();
+        let cfg = self.get_settings();
+        let arr: Vec<Value> = accs.iter().map(|(name, label, path)| {
+            let provider = cfg.pointer(&format!("/pngstore/accounts"))
+                .and_then(Value::as_array)
+                .and_then(|a| a.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(name)))
+                .and_then(|o| o.get("provider_kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("local");
+            json!({"name": name, "label": label, "path": path, "provider": provider})
+        }).collect();
+        Ok(Value::Array(arr))
+    }
+
+    /// Add or replace a pngstore account.
+    pub fn pngstore_add(&self, name: &str, label: &str, path: &str, provider_kind: &str) -> SResult<()> {
+        let name = name.trim();
+        if name.is_empty() { return Err(ServiceError::new("Apfs", "name is required")); }
+        let mut cfg = self.get_settings();
+        if !cfg.is_object() { cfg = json!({}); }
+        if !cfg["pngstore"].is_object() { cfg["pngstore"] = json!({}); }
+        if !cfg["pngstore"]["accounts"].is_array() { cfg["pngstore"]["accounts"] = json!([]); }
+        let accs = cfg["pngstore"]["accounts"].as_array_mut().unwrap();
+        // remove existing with same name
+        accs.retain(|o| o.get("name").and_then(Value::as_str) != Some(name));
+        accs.push(json!({"name": name, "label": label, "path": path, "provider_kind": provider_kind}));
+        self.set_settings(cfg)?;
+        self.pngstore_changed();
+        Ok(())
+    }
+
+    /// Remove a pngstore account by name.
+    pub fn pngstore_remove(&self, name: &str) -> SResult<()> {
+        let mut cfg = self.get_settings();
+        if let Some(accs) = cfg.pointer_mut("/pngstore/accounts").and_then(Value::as_array_mut) {
+            accs.retain(|o| o.get("name").and_then(Value::as_str) != Some(name));
+        }
+        self.set_settings(cfg)?;
+        self.pngstore_changed();
+        Ok(())
+    }
+
+    /// Rename (relabel) a pngstore account.
+    pub fn pngstore_set_label(&self, name: &str, label: &str) -> SResult<()> {
+        let mut cfg = self.get_settings();
+        if let Some(accs) = cfg.pointer_mut("/pngstore/accounts").and_then(Value::as_array_mut) {
+            if let Some(o) = accs.iter_mut().find(|o| o.get("name").and_then(Value::as_str) == Some(name)) {
+                if let Some(obj) = o.as_object_mut() { obj.insert("label".into(), json!(label)); }
+            }
+        }
+        self.set_settings(cfg)?;
+        self.pngstore_changed();
+        Ok(())
+    }
+
+    // -- swarm ---------------------------------------------------------------------------------------
+
+    fn swarm_accounts_list(&self) -> Vec<(String, String, String)> {
+        if let Some(v) = self.inner.swarm_accounts.lock().unwrap().clone() {
+            return v;
+        }
+        let cfg = self.get_settings();
+        let accs: Vec<(String, String, String)> = cfg
+            .pointer("/swarm/accounts")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter().filter_map(|o| {
+                    let name = o.get("name").and_then(Value::as_str)?;
+                    let label = o.get("label").and_then(Value::as_str).unwrap_or(name);
+                    let db_path = o.get("db_path").and_then(Value::as_str).unwrap_or("swarm/default.db");
+                    Some((name.to_string(), label.to_string(), db_path.to_string()))
+                }).collect()
+            })
+            .unwrap_or_default();
+        *self.inner.swarm_accounts.lock().unwrap() = Some(accs.clone());
+        accs
+    }
+
+    fn swarm_remote(&self, location: &str) -> SResult<SwarmRemote> {
+        let name = location.strip_prefix(block_swarm::PREFIX)
+            .ok_or_else(|| ServiceError::new("Apfs", format!("bad swarm location: {location}")))?;
+        let accounts = self.swarm_accounts_list();
+        let acc_obj = {
+            let cfg = self.get_settings();
+            cfg.pointer("/swarm/accounts")
+                .and_then(Value::as_array)
+                .and_then(|a| a.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(name)).cloned())
+        };
+        let _ = accounts.iter().find(|(n, _, _)| n == name)
+            .ok_or_else(|| ServiceError::new("Apfs", format!("swarm account not found: {name}")))?;
+        let cfg = block_swarm::SwarmAccountConfig {
+            name: name.to_string(),
+            label: acc_obj.as_ref().and_then(|o| o.get("label")).and_then(Value::as_str).unwrap_or(name).to_string(),
+            db_path: acc_obj.as_ref().and_then(|o| o.get("db_path")).and_then(Value::as_str).unwrap_or("swarm/default.db").to_string(),
+            archive_access: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/access_key")).and_then(Value::as_str).map(String::from),
+            archive_secret: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/secret_key")).and_then(Value::as_str).map(String::from),
+            archive_bucket: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/bucket")).and_then(Value::as_str).map(String::from),
+            archive_enc_key: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/encryption_key")).and_then(Value::as_str).map(String::from),
+        };
+        Ok(block_swarm::build_remote(&cfg, &self.inner.dir)?)
+    }
+
+    fn swarm_list(&self, location: &str, path: &str) -> SResult<Vec<ListedEntry>> {
+        let rel = clean_rel(path)?;
+        let mut remote = self.swarm_remote(location)?;
+        let tree = remote.tree(&rel).map_err(ServiceError::from)?;
+        let prefix = if rel.is_empty() { String::new() } else { format!("{rel}/") };
+        let mut seen_dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut entries: Vec<ListedEntry> = Vec::new();
+        for e in tree.values() {
+            let rest = if prefix.is_empty() {
+                e.name.as_str()
+            } else {
+                match e.name.strip_prefix(&prefix) {
+                    Some(r) => r,
+                    None => continue,
+                }
+            };
+            match rest.split_once('/') {
+                Some((dir, _)) => {
+                    if seen_dirs.insert(dir.to_string()) {
+                        entries.push(ListedEntry { name: dir.to_string(), is_dir: true, size: 0, mtime: 0 });
+                    }
+                }
+                None => entries.push(ListedEntry { name: rest.to_string(), is_dir: e.is_dir(), size: e.size, mtime: e.mtime }),
+            }
+        }
+        Ok(entries)
+    }
+
+    fn swarm_refresh(&self, _location: &str) {
+        // SwarmRemote reads directly from SQLite — no listing cache to invalidate
+    }
+
+    fn swarm_changed(&self) {
+        *self.inner.swarm_accounts.lock().unwrap() = None;
+        self.emit("locations:changed", json!({"reason": "swarm"}));
+    }
+
+    /// Return swarm accounts as JSON for the UI.
+    pub fn swarm_accounts_json(&self) -> SResult<Value> {
+        let accs = self.swarm_accounts_list();
+        let arr: Vec<Value> = accs.iter().map(|(name, label, _db)| {
+            json!({"name": name, "label": label})
+        }).collect();
+        Ok(Value::Array(arr))
+    }
+
+    /// Add or replace a swarm account.
+    pub fn swarm_add(&self, name: &str, label: &str, archive_access: &str, archive_secret: &str, archive_bucket: &str, archive_enc_key: &str) -> SResult<()> {
+        let name = name.trim();
+        if name.is_empty() { return Err(ServiceError::new("Apfs", "name is required")); }
+        let mut cfg = self.get_settings();
+        if !cfg.is_object() { cfg = json!({}); }
+        if !cfg["swarm"].is_object() { cfg["swarm"] = json!({}); }
+        if !cfg["swarm"]["accounts"].is_array() { cfg["swarm"]["accounts"] = json!([]); }
+        let db_path = format!("swarm/{name}.db");
+        let accs = cfg["swarm"]["accounts"].as_array_mut().unwrap();
+        accs.retain(|o| o.get("name").and_then(Value::as_str) != Some(name));
+        accs.push(json!({
+            "name": name, "label": label, "db_path": db_path,
+            "archive_access": archive_access, "archive_secret": archive_secret,
+            "archive_bucket": archive_bucket, "archive_enc_key": archive_enc_key
+        }));
+        self.set_settings(cfg)?;
+        self.swarm_changed();
+        Ok(())
+    }
+
+    /// Remove a swarm account by name.
+    pub fn swarm_remove(&self, name: &str) -> SResult<()> {
+        let mut cfg = self.get_settings();
+        if let Some(accs) = cfg.pointer_mut("/swarm/accounts").and_then(Value::as_array_mut) {
+            accs.retain(|o| o.get("name").and_then(Value::as_str) != Some(name));
+        }
+        self.set_settings(cfg)?;
+        self.swarm_changed();
+        Ok(())
+    }
+
+    /// Rename (relabel) a swarm account.
+    pub fn swarm_set_label(&self, name: &str, label: &str) -> SResult<()> {
+        let mut cfg = self.get_settings();
+        if let Some(accs) = cfg.pointer_mut("/swarm/accounts").and_then(Value::as_array_mut) {
+            if let Some(o) = accs.iter_mut().find(|o| o.get("name").and_then(Value::as_str) == Some(name)) {
+                if let Some(obj) = o.as_object_mut() { obj.insert("label".into(), json!(label)); }
+            }
+        }
+        self.set_settings(cfg)?;
+        self.swarm_changed();
+        Ok(())
     }
 
     /// The running background rclone, started on first use. None when it cannot start (browsing then runs
@@ -925,7 +1228,7 @@ impl Service {
         self.disconnect(id)?;
         let trash = self.trash_dir();
         let (vol, restored): (Box<dyn Vol>, usize) = match parse_loc(id)? {
-            Loc::Pc(_) | Loc::Cloud => return Err(ServiceError::new("Apfs", "This location needs no connection")),
+            Loc::Pc(_) | Loc::Cloud | Loc::PngStore | Loc::Swarm => return Err(ServiceError::new("Apfs", "This location needs no connection")),
             Loc::Vera => return Err(ServiceError::new("NeedsPassword", "This vault needs its password to open.")),
             Loc::Image(p) => {
                 let dev = FileDevice::open(&p, writable)?;
@@ -1070,6 +1373,8 @@ impl Service {
                 v
             }
             Loc::Cloud => self.cloud_list(location, path)?,
+            Loc::PngStore => self.pngstore_list(location, path)?,
+            Loc::Swarm => self.swarm_list(location, path)?,
             _ => {
                 let vol = self.vol(location)?;
                 let mut vol = vol.lock().unwrap();
@@ -1099,6 +1404,30 @@ impl Service {
                     None => Err(ServiceError::new("Io", "file not found")),
                     Some(n) if n > max => Err(ServiceError::new("Unsupported", "file is too large for a preview")),
                     Some(_) => Ok(self.cloud_remote(location)?.read(&rel, max)?),
+                }
+            }
+            Loc::PngStore => {
+                let rel = clean_rel(path)?;
+                Ok(self.pngstore_remote(location)?.read_file(&rel, max)?)
+            }
+            Loc::Swarm => {
+                let rel = clean_rel(path)?;
+                let mut remote = self.swarm_remote(location)?;
+                let tree = remote.tree("").map_err(ServiceError::from)?;
+                let size = tree.values().find(|e| !e.is_dir() && e.name == rel).map(|e| e.size);
+                match size {
+                    None => Err(ServiceError::new("Io", "file not found")),
+                    Some(n) if n > max => Err(ServiceError::new("Unsupported", "file is too large for a preview")),
+                    Some(_) => {
+                        let manifest = remote.tree("").map_err(ServiceError::from)?;
+                        let _ = manifest;
+                        // download via orchestrator to a temp file, then read it
+                        let tmp = std::env::temp_dir().join(format!("block-swarm-{}", self.inner.next_job.fetch_add(1, Ordering::SeqCst)));
+                        let cancel = CancelToken::new();
+                        self.swarm_remote(location)?.pull(&[rel.clone()], &tmp, "", &BTreeMap::new(), &NoProgress, &cancel)?;
+                        let data = std::fs::read(tmp.join(&rel))?;
+                        Ok(data)
+                    }
                 }
             }
             _ => {
@@ -1322,8 +1651,8 @@ impl Service {
                 #[cfg(not(windows))]
                 Ok(json!({"full": p.to_string_lossy(), "dir": md.is_dir(), "size": md.len(), "modified": secs(md.modified()), "editable": false, "props": []}))
             }
-            Loc::Cloud => {
-                // other places only know what their listing says
+            Loc::Cloud | Loc::PngStore | Loc::Swarm => {
+                // these only know what their listing says
                 let e = self.list_dir(location, path)?.into_iter().find(|e| e.name == name).ok_or_else(|| ServiceError::new("Io", "That item is no longer there."))?;
                 Ok(json!({"dir": e.is_dir, "size": e.size, "modified": (e.mtime != 0).then_some(e.mtime), "editable": false, "props": []}))
             }
@@ -1390,7 +1719,6 @@ impl Service {
         Ok(r?)
     }
 
-
     /// Show a PC item in an Explorer window.
     pub fn reveal_item(&self, location: &str, path: &str, name: &str) -> SResult<()> {
         #[cfg(windows)]
@@ -1429,6 +1757,31 @@ impl Service {
                 let r = rc.rename(&join(&base, old), &join(&base, new));
                 self.cloud_refresh(location);
                 Ok(r?)
+            }
+            Loc::PngStore => {
+                let base = clean_rel(path)?;
+                let store = self.pngstore_remote(location)?;
+                let r = store.rename(&join(&base, old), &join(&base, new));
+                self.pngstore_refresh(location);
+                Ok(r?)
+            }
+            Loc::Swarm => {
+                let base = clean_rel(path)?;
+                self.swarm_remote(location)?.tree("").map_err(ServiceError::from)?; // validate accessible
+                let db_path = {
+                    let name = location.strip_prefix(block_swarm::PREFIX).unwrap_or("");
+                    let cfg = self.get_settings();
+                    let db = cfg.pointer("/swarm/accounts")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(name)))
+                        .and_then(|o| o.get("db_path").and_then(Value::as_str))
+                        .unwrap_or("swarm/default.db")
+                        .to_string();
+                    db
+                };
+                let db = block_swarm::ManifestDb::open(&self.inner.dir.join(&db_path))?;
+                db.move_prefix(&join(&base, old), &join(&base, new))?;
+                Ok(())
             }
             _ => {
                 let base = clean_rel(path)?;
@@ -1482,6 +1835,46 @@ impl Service {
                         files += count;
                         bytes += b;
                     } else {
+                        files += 1;
+                        bytes += e.size;
+                    }
+                }
+            }
+            Loc::PngStore => {
+                let base = clean_rel(path)?;
+                let mut store = self.pngstore_remote(location)?;
+                let tree = store.tree(&base).map_err(ServiceError::from)?;
+                for n in names {
+                    let nkey = common::key(n);
+                    let is_dir = tree.values().any(|e| e.is_dir() && common::key(&e.name) == nkey);
+                    if is_dir {
+                        folders += 1;
+                        let dir_prefix = format!("{n}/");
+                        for e in tree.values().filter(|e| !e.is_dir() && e.name.starts_with(&dir_prefix)) {
+                            files += 1;
+                            bytes += e.size;
+                        }
+                    } else if let Some(e) = tree.values().find(|e| !e.is_dir() && common::key(&e.name) == nkey) {
+                        files += 1;
+                        bytes += e.size;
+                    }
+                }
+            }
+            Loc::Swarm => {
+                let base = clean_rel(path)?;
+                let mut remote = self.swarm_remote(location)?;
+                let tree = remote.tree(&base).map_err(ServiceError::from)?;
+                for n in names {
+                    let nkey = common::key(n);
+                    let is_dir = tree.values().any(|e| e.is_dir() && common::key(&e.name) == nkey);
+                    if is_dir {
+                        folders += 1;
+                        let dir_prefix = format!("{n}/");
+                        for e in tree.values().filter(|e| !e.is_dir() && e.name.starts_with(&dir_prefix)) {
+                            files += 1;
+                            bytes += e.size;
+                        }
+                    } else if let Some(e) = tree.values().find(|e| !e.is_dir() && common::key(&e.name) == nkey) {
                         files += 1;
                         bytes += e.size;
                     }
@@ -1625,6 +2018,7 @@ impl Service {
                 self.cloud_refresh(location);
                 Ok(r?)
             }
+            Loc::PngStore | Loc::Swarm => Ok(()), // virtual dirs — no-op
             _ => {
                 let vol = self.vol(location)?;
                 let mut vol = vol.lock().unwrap();
@@ -1665,6 +2059,20 @@ impl Service {
                 let rc = self.cloud_remote(location)?;
                 let r = rc.move_to_trash(&clean_rel(path)?, names, &format!(".block-trash/{}", block_sync::stamp_now()));
                 self.cloud_refresh(location);
+                Ok(r?)
+            }
+            Loc::PngStore => {
+                let mut store = self.pngstore_remote(location)?;
+                let base = clean_rel(path)?;
+                let r = store.trash(names, &base, &format!(".block-trash/{}", block_sync::stamp_now()));
+                self.pngstore_refresh(location);
+                Ok(r?)
+            }
+            Loc::Swarm => {
+                let mut remote = self.swarm_remote(location)?;
+                let base = clean_rel(path)?;
+                let r = remote.trash(names, &base, &format!(".block-trash/{}", block_sync::stamp_now()));
+                self.swarm_refresh(location);
                 Ok(r?)
             }
             _ => {
@@ -1758,6 +2166,10 @@ impl Service {
             svc.inner.jobs.lock().unwrap().remove(&id);
             svc.cloud_refresh(&req.dst.location);
             svc.cloud_refresh(&req.src.location);
+            svc.pngstore_refresh(&req.dst.location);
+            svc.pngstore_refresh(&req.src.location);
+            svc.swarm_refresh(&req.dst.location);
+            svc.swarm_refresh(&req.src.location);
             svc.emit("job:update", json!(fin));
             svc.emit("locations:changed", json!({"reason": "transfer"}));
         });
@@ -1807,6 +2219,8 @@ impl Service {
     fn run_transfer_inner(&self, req: &TransferReq, cancel: &CancelToken, progress: &dyn Progress) -> SResult<()> {
         let policy = req.policy.as_deref().unwrap_or("replace");
         self.cloud_refresh(&req.dst.location);
+        self.pngstore_refresh(&req.dst.location);
+        self.swarm_refresh(&req.dst.location);
         let dst_existing: HashSet<String> = match self.list_dir(&req.dst.location, &req.dst.path) {
             Ok(v) => v.into_iter().map(|e| common::key(&e.name).to_lowercase()).collect(),
             // a destination folder that does not exist yet is created by the transfer
@@ -1864,19 +2278,25 @@ impl Service {
     }
 
     fn push_from_pc(&self, root: &Path, top: &[(String, String)], dst_loc: &str, dst_rel: &str, progress: &dyn Progress, cancel: &CancelToken) -> SResult<()> {
-        if is_cloud(dst_loc) {
-            let mut rc = self.cloud_remote(dst_loc)?;
+        if is_remote(dst_loc) {
+            // Expand to file-only pairs; virtual dirs are created on the way (both cloud and pngstore).
             let mut pairs = Vec::new();
             for (s, d) in top {
                 for (local, arc) in expand_local(root, std::slice::from_ref(s))? {
                     if !root.join(&local).is_file() {
-                        continue; // rclone copies files; their folders are created on the way
+                        continue;
                     }
                     let arc = if arc == *s { d.clone() } else { format!("{d}{}", &arc[s.len()..]) };
                     pairs.push((local, arc));
                 }
             }
-            return Ok(rc.push(root, &pairs, dst_rel, progress, cancel)?);
+            if is_cloud(dst_loc) {
+                return Ok(self.cloud_remote(dst_loc)?.push(root, &pairs, dst_rel, progress, cancel)?);
+            }
+            if is_pngstore(dst_loc) {
+                return Ok(self.pngstore_remote(dst_loc)?.push(root, &pairs, dst_rel, progress, cancel)?);
+            }
+            return Ok(self.swarm_remote(dst_loc)?.push(root, &pairs, dst_rel, progress, cancel)?);
         }
         let vol = self.vol(dst_loc)?;
         let mut vol = vol.lock().unwrap();
@@ -1898,6 +2318,54 @@ impl Service {
     }
 
     fn pull_to_pc(&self, src_loc: &str, src_rel: &str, top: &[(String, String)], droot: &Path, progress: &dyn Progress, cancel: &CancelToken) -> SResult<()> {
+        if is_swarm(src_loc) {
+            let mut remote = self.swarm_remote(src_loc)?;
+            let tree = remote.tree(src_rel).map_err(ServiceError::from)?;
+            let mut names = Vec::new();
+            let mut rename = BTreeMap::new();
+            for (s, d) in top {
+                let nkey = common::key(s);
+                let is_dir = tree.values().any(|e| e.is_dir() && common::key(&e.name) == nkey);
+                if !is_dir {
+                    names.push(s.clone());
+                    if s != d { rename.insert(s.clone(), d.clone()); }
+                    continue;
+                }
+                let dir_prefix = format!("{s}/");
+                for e in tree.values().filter(|e| !e.is_dir() && e.name.starts_with(&dir_prefix)) {
+                    let full = e.name.clone();
+                    if s != d { rename.insert(full.clone(), format!("{d}{}", &full[s.len()..])); }
+                    names.push(full);
+                }
+            }
+            return Ok(remote.pull(&names, droot, src_rel, &rename, progress, cancel)?);
+        }
+        if is_pngstore(src_loc) {
+            let mut store = self.pngstore_remote(src_loc)?;
+            let tree = store.tree(src_rel).map_err(ServiceError::from)?;
+            let mut names = Vec::new();
+            let mut rename = BTreeMap::new();
+            for (s, d) in top {
+                let nkey = common::key(s);
+                let is_dir = tree.values().any(|e| e.is_dir() && common::key(&e.name) == nkey);
+                if !is_dir {
+                    names.push(s.clone());
+                    if s != d {
+                        rename.insert(s.clone(), d.clone());
+                    }
+                    continue;
+                }
+                let dir_prefix = format!("{s}/");
+                for e in tree.values().filter(|e| !e.is_dir() && e.name.starts_with(&dir_prefix)) {
+                    let full = e.name.clone();
+                    if s != d {
+                        rename.insert(full.clone(), format!("{d}{}", &full[s.len()..]));
+                    }
+                    names.push(full);
+                }
+            }
+            return Ok(store.pull(&names, droot, src_rel, &rename, progress, cancel)?);
+        }
         if is_cloud(src_loc) {
             let mut rc = self.cloud_remote(src_loc)?;
             let listing = rc.list(src_rel)?;
@@ -2158,9 +2626,15 @@ impl Service {
     /// What a sync would do, as grouped lists of relative paths.
     pub fn sync_preview(&self, p: &SyncPair, force: bool) -> SResult<Value> {
         let pair = self.pair_of(p)?;
-        let (plan, _, _) = if p.location.starts_with(block_cloud::PREFIX) {
+        let (plan, _, _) = if is_cloud(&p.location) {
             let mut cloud = self.cloud_remote(&p.location)?;
             block_sync::plan(&mut cloud, &pair, force)?
+        } else if is_pngstore(&p.location) {
+            let mut store = self.pngstore_remote(&p.location)?;
+            block_sync::plan(&mut store, &pair, force)?
+        } else if is_swarm(&p.location) {
+            let mut remote = self.swarm_remote(&p.location)?;
+            block_sync::plan(&mut remote, &pair, force)?
         } else {
             let vol = self.vol(&p.location)?;
             let mut vol = vol.lock().unwrap();
@@ -2171,14 +2645,24 @@ impl Service {
 
     pub fn sync_run(&self, p: &SyncPair, force: bool) -> SResult<u64> {
         let pair = self.pair_of(p)?;
-        let is_cloud = p.location.starts_with(block_cloud::PREFIX);
-        let vol = if is_cloud { None } else { Some(self.vol(&p.location)?) };
-        let mut cloud = if is_cloud { Some(self.cloud_remote(&p.location)?) } else { None };
+        let remote_loc = is_remote(&p.location);
+        let vol = if remote_loc { None } else { Some(self.vol(&p.location)?) };
+        let mut cloud_remote: Option<block_cloud::CloudRemote> = if is_cloud(&p.location) { Some(self.cloud_remote(&p.location)?) } else { None };
+        let mut png_remote: Option<PngStoreRemote> = if is_pngstore(&p.location) { Some(self.pngstore_remote(&p.location)?) } else { None };
+        let mut swarm_remote: Option<SwarmRemote> = if is_swarm(&p.location) { Some(self.swarm_remote(&p.location)?) } else { None };
         let id = self.inner.next_job.fetch_add(1, Ordering::SeqCst);
         let cancel = CancelToken::new();
         self.inner.jobs.lock().unwrap().insert(id, cancel.clone());
-        let (to_loc, to_path) = if is_cloud { (String::new(), join(p.location.trim_start_matches(block_cloud::PREFIX), &p.remote)) } else { (p.location.clone(), p.remote.clone()) };
-        let base = JobUpdate { id, title: "Sync".into(), from_loc: String::new(), from_path: p.local.clone(), to_loc, to_path, to_apfs: !is_cloud, phase: "preparing".into(), ..Default::default() };
+        let (to_loc, to_path) = if is_cloud(&p.location) {
+            (String::new(), join(p.location.trim_start_matches(block_cloud::PREFIX), &p.remote))
+        } else if is_pngstore(&p.location) {
+            (String::new(), join(p.location.trim_start_matches(block_pngstore::PREFIX), &p.remote))
+        } else if is_swarm(&p.location) {
+            (String::new(), join(p.location.trim_start_matches(block_swarm::PREFIX), &p.remote))
+        } else {
+            (p.location.clone(), p.remote.clone())
+        };
+        let base = JobUpdate { id, title: "Sync".into(), from_loc: String::new(), from_path: p.local.clone(), to_loc, to_path, to_apfs: !remote_loc, phase: "preparing".into(), ..Default::default() };
         self.emit("job:update", json!(base));
         let svc = self.clone();
         let (p_location, p_remote) = (p.location.clone(), p.remote.clone());
@@ -2187,9 +2671,19 @@ impl Service {
             let res: SResult<()> = (|| {
                 let sink = svc.progress_sink(&base, &last);
                 let mut log = |_: &str| {};
-                if let Some(cloud) = cloud.as_mut() {
+                if let Some(cloud) = cloud_remote.as_mut() {
                     let (plan, l, r) = block_sync::plan(cloud, &pair, force)?;
                     block_sync::run(cloud, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
+                    return Ok(());
+                }
+                if let Some(store) = png_remote.as_mut() {
+                    let (plan, l, r) = block_sync::plan(store, &pair, force)?;
+                    block_sync::run(store, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
+                    return Ok(());
+                }
+                if let Some(sw) = swarm_remote.as_mut() {
+                    let (plan, l, r) = block_sync::plan(sw, &pair, force)?;
+                    block_sync::run(sw, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
                     return Ok(());
                 }
                 let mut vol = vol.as_ref().unwrap().lock().unwrap();
@@ -2214,6 +2708,8 @@ impl Service {
             }
             svc.inner.jobs.lock().unwrap().remove(&id);
             svc.cloud_refresh(&p_location);
+            svc.pngstore_refresh(&p_location);
+            svc.swarm_refresh(&p_location);
             svc.emit("job:update", json!(fin));
             svc.emit("locations:changed", json!({"reason": "sync"}));
         });

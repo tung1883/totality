@@ -200,6 +200,46 @@ fn cloud_set_label(s: St, name: String, label: String) -> SResult<()> {
 }
 
 #[tauri::command(async)]
+fn pngstore_accounts(s: St) -> SResult<serde_json::Value> {
+    s.svc.pngstore_accounts_json()
+}
+
+#[tauri::command(async)]
+fn pngstore_add(s: St, name: String, label: String, path: String, provider_kind: String) -> SResult<()> {
+    s.svc.pngstore_add(&name, &label, &path, &provider_kind)
+}
+
+#[tauri::command(async)]
+fn pngstore_remove(s: St, name: String) -> SResult<()> {
+    s.svc.pngstore_remove(&name)
+}
+
+#[tauri::command(async)]
+fn pngstore_set_label(s: St, name: String, label: String) -> SResult<()> {
+    s.svc.pngstore_set_label(&name, &label)
+}
+
+#[tauri::command(async)]
+fn swarm_accounts(s: St) -> SResult<serde_json::Value> {
+    s.svc.swarm_accounts_json()
+}
+
+#[tauri::command(async)]
+fn swarm_add(s: St, name: String, label: String, archive_access: String, archive_secret: String, archive_bucket: String, archive_enc_key: String) -> SResult<()> {
+    s.svc.swarm_add(&name, &label, &archive_access, &archive_secret, &archive_bucket, &archive_enc_key)
+}
+
+#[tauri::command(async)]
+fn swarm_remove(s: St, name: String) -> SResult<()> {
+    s.svc.swarm_remove(&name)
+}
+
+#[tauri::command(async)]
+fn swarm_set_label(s: St, name: String, label: String) -> SResult<()> {
+    s.svc.swarm_set_label(&name, &label)
+}
+
+#[tauri::command(async)]
 fn sync_run(s: St, pair: SyncPair, force: bool) -> SResult<u64> {
     s.svc.sync_run(&pair, force)
 }
@@ -418,7 +458,7 @@ fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
 fn main() {
     let launch = block_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
     #[cfg(windows)]
-    if appshell::hand_over(&launch) {
+    if !launch.relaunch && appshell::hand_over(&launch) {
         return; // a running Block (elevated or not) has the request
     }
     tauri::Builder::default()
@@ -511,6 +551,14 @@ fn main() {
             cloud_remove,
             cloud_set_label,
             cloud_install,
+            pngstore_accounts,
+            pngstore_add,
+            pngstore_remove,
+            pngstore_set_label,
+            swarm_accounts,
+            swarm_add,
+            swarm_remove,
+            swarm_set_label,
             search,
             search_page,
             read_bytes,

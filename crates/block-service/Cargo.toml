@@ -10,6 +10,8 @@ block-cloud    = { path = "../block-cloud" }
 block-index    = { path = "../block-index" }
 block-vera     = { path = "../block-vera" }
 block-fs       = { path = "../block-fs" }
+block-pngstore = { path = "../block-pngstore" }
+block-swarm    = { path = "../block-swarm" }
 sha2 = "0.10"
 md-5 = "0.10"
 serde = { version = "1", features = ["derive"] }

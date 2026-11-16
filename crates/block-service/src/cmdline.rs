@@ -7,6 +7,8 @@ pub struct Launch {
     pub background: bool,
     /// open the quick search window with this text
     pub search: Option<String>,
+    /// relaunched elevated — skip handing over to any running instance
+    pub relaunch: bool,
 }
 
 /// Parse the arguments after the program name. Unknown arguments are ignored (Windows or a shell may add some).
@@ -17,6 +19,7 @@ pub fn parse(args: &[String]) -> Launch {
     while i < args.len() {
         match args[i].as_str() {
             "--background" => l.background = true,
+            "--relaunch" => l.relaunch = true,
             "--search" | "-s" => {
                 let q = args[i + 1..].iter().take_while(|a| !a.starts_with("--")).cloned().collect::<Vec<_>>();
                 i += q.len();

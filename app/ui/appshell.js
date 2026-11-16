@@ -124,7 +124,7 @@ function showTab(t) {
   $$('#setTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === S.setTab));
   $$('.setbody section').forEach(s => s.classList.toggle('on', s.dataset.p === S.setTab));
   if (S.setTab === 'about') loadAbout();
-  if (S.setTab === 'cloud') loadCloud();
+  if (S.setTab === 'cloud') { loadCloud(); loadPng(); loadSwarm(); }
 }
 $$('#setTabs button').forEach(b => b.onclick = () => showTab(b.dataset.t));
 function openSettings(tab) {

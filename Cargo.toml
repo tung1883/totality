@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/block-index", "crates/block-sync", "crates/block-cloud", "crates/block-vera", "crates/block-fs", "crates/block-service", "crates/block-win", "crates/block-core", "crates/block-cli", "app/src-tauri"]
+members = ["crates/block-index", "crates/block-sync", "crates/block-cloud", "crates/block-vera", "crates/block-fs", "crates/block-service", "crates/block-win", "crates/block-core", "crates/block-cli", "crates/block-pngstore", "crates/block-swarm", "app/src-tauri"]
 
 [profile.release]
 debug = 0
@@ -30,6 +30,8 @@ opt-level = 3
 [profile.dev.package.camellia]
 opt-level = 3
 [profile.dev.package.kuznyechik]
+opt-level = 3
+[profile.dev.package.aes-gcm]
 opt-level = 3
 [profile.dev.package.block-vera]
 opt-level = 3

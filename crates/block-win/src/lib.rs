@@ -106,7 +106,8 @@ pub fn is_admin() -> bool {
 /// Relaunch this executable elevated (UAC prompt) with `args`. The caller should exit afterwards.
 pub fn relaunch_elevated(args: &[String]) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let quoted: Vec<String> = args.iter().map(|a| format!("\"{}\"", a.replace('"', "\\\""))).collect();
+    let all_args: Vec<String> = std::iter::once("--relaunch".to_string()).chain(args.iter().cloned()).collect();
+    let quoted: Vec<String> = all_args.iter().map(|a| format!("\"{}\"", a.replace('"', "\\\""))).collect();
     let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(&quoted.join(" ")));
     let r = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(

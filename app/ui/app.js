@@ -1154,18 +1154,23 @@ async function addImage() {
 /* ---------- sync ---------- */
 const syncPair = () => ({ local: $('#syLocal').value.trim(), location: $('#syLoc').value, remote: $('#syRemote').value.trim() });
 const isCloud = id => String(id).startsWith('cloud:');
+const isSyncRemote = id => String(id).startsWith('cloud:') || String(id).startsWith('pngstore:') || String(id).startsWith('swarm:');
 function syncTarget() {
-  const cloud = isCloud($('#syLoc').value);
-  $('#syRemoteLbl').textContent = cloud ? 'Folder in the cloud (empty = whole account)' : 'Folder on the Mac disk';
-  $('#syRemote').placeholder = cloud ? 'e.g. Backup/work' : 'e.g. work';
+  const remote = isSyncRemote($('#syLoc').value);
+  $('#syRemoteLbl').textContent = remote ? 'Remote folder (empty = root of account)' : 'Folder on the Mac disk';
+  $('#syRemote').placeholder = remote ? 'e.g. Backup/work' : 'e.g. work';
 }
 $('#syLoc').onchange = syncTarget;
 $('#btnSync').onclick = async () => {
   const ls = S.locs.filter(l => l.kind === 'apfs' && l.connected);
   let ci = { found: false, remotes: [] };
   try { ci = await call('cloud_info', {}); } catch (e) { /* no cloud support available */ }
+  const pngAccounts = S.locs.filter(l => l.kind === 'pngstore');
+  const swarmAccounts = S.locs.filter(l => l.kind === 'swarm');
   $('#syLoc').innerHTML = ls.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>${esc(l.label)}</option>`).join('')
-    + ci.remotes.map(r => `<option value="${esc(r.id)}">Cloud: ${esc(r.name.replace(/:$/, ''))}${r.type ? ' (' + esc(r.type) + ')' : ''}</option>`).join('');
+    + ci.remotes.map(r => `<option value="${esc(r.id)}">Cloud: ${esc(r.name.replace(/:$/, ''))}${r.type ? ' (' + esc(r.type) + ')' : ''}</option>`).join('')
+    + pngAccounts.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>PNG: ${esc(l.label)}</option>`).join('')
+    + swarmAccounts.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>Swarm: ${esc(l.label)}</option>`).join('');
   const note = $('#syCloudNote');
   note.style.display = ci.found && ci.remotes.length ? 'none' : 'block';
   if (!$('#syLoc').options.length) $('#syLoc').innerHTML = '<option value="">(nothing to sync with yet)</option>';
@@ -1190,7 +1195,7 @@ $('#syPreview').onclick = async () => {
   try {
     const r = await call('sync_preview', { pair: p, force: $('#syForce').checked });
     $('#syOut').innerHTML = r.empty ? '<div class="note ok">Everything is already in sync.</div>' :
-      `<div class="plan">${r.counts.map(([k, n]) => `<span>${esc((PLAN_LABELS[k] || k).replace(/the disk/, isCloud(p.location) ? 'the cloud' : 'the disk'))}</span><span>${n}</span>`).join('')}</div>` + (r.plan.warnings.length ? `<div class="note warn">${r.plan.warnings.map(esc).join('<br>')}</div>` : '');
+      `<div class="plan">${r.counts.map(([k, n]) => `<span>${esc((PLAN_LABELS[k] || k).replace(/the disk/, isSyncRemote(p.location) ? 'the cloud' : 'the disk'))}</span><span>${n}</span>`).join('')}</div>` + (r.plan.warnings.length ? `<div class="note warn">${r.plan.warnings.map(esc).join('<br>')}</div>` : '');
   } catch (e) {
     $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`;
     if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex';
@@ -1198,7 +1203,7 @@ $('#syPreview').onclick = async () => {
 };
 $('#syRun').onclick = async () => {
   const p = syncPair(); if (!p.local) { toast('Choose a folder on this PC'); return; }
-  if (!isCloud(p.location) && S.rw === 'ro') { toast('Syncing writes to the disk: switch to Read / write first'); return; }
+  if (!isSyncRemote(p.location) && S.rw === 'ro') { toast('Syncing writes to the disk: switch to Read / write first'); return; }
   try { await call('sync_run', { pair: p, force: $('#syForce').checked }); $('#ovSync').classList.remove('show'); toast('Sync started — see Transfers'); }
   catch (e) { $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`; if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex'; }
 };

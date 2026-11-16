@@ -262,3 +262,167 @@ function clAcct(sh) {
     } catch (e) { CL.busy = false; CL.err = errText(e).replace(/^rclone [\w ]+ failed: /, ''); clSheet(); }
   };
 }
+
+/* ── PNG Stores ─────────────────────────────────────────────────────────────── */
+const PNG = { accounts: [], sheet: null, err: '', ok: '', busy: false };
+
+async function loadPng() {
+  try { PNG.accounts = await call('pngstore_accounts'); } catch (e) { PNG.accounts = []; }
+  pngDraw();
+}
+
+function pngDraw() {
+  const el = $('#pngBody'); if (!el) return;
+  const tiles = PNG.accounts.map(a => `<div class="itile cl-tile" data-pngacct="${esc(a.name)}" role="button" tabindex="0">
+    <div class="ihead"><span class="clogo" style="--h:140"><i>${esc((a.label||a.name).slice(0,2).toUpperCase())}</i></span>
+    <b class="inm" title="${esc(a.label)}">${esc(a.label)}</b></div>
+    <div class="cl-sub">${esc(a.provider === 'local' || !a.provider ? 'Local folder' : a.provider.charAt(0).toUpperCase()+a.provider.slice(1))}</div>
+    <div class="cl-sub" style="font-size:11px;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.path||'')}">${esc(a.path||'')}</div>
+  </div>`).join('');
+  el.innerHTML = `<div class="itiles">${tiles}<div class="itile cl-add" id="pngAdd" role="button" tabindex="0">${ic('plus')}<span>Add PNG store</span></div></div>`;
+  $('#pngAdd').onclick = () => { PNG.sheet = { mode: 'add' }; PNG.err = ''; pngSheet(); };
+  el.querySelectorAll('[data-pngacct]').forEach(e => { e.onclick = () => { PNG.sheet = { mode: 'acct', name: e.dataset.pngacct }; PNG.err = PNG.ok = ''; pngSheet(); }; });
+}
+
+function pngSheet() {
+  const sh = $('#pngSheet'); const s = PNG.sheet;
+  sh.classList.toggle('show', !!s);
+  if (s) sh.closest('.dlg')?.classList.add('sheeted');
+  else { setTimeout(() => { if (!PNG.sheet) sh.closest('.dlg')?.classList.remove('sheeted'); }, 230); sh.innerHTML = ''; return; }
+  if (s.mode === 'add') pngFormAdd(sh);
+  else pngFormAcct(sh);
+}
+const pngClose = () => { PNG.sheet = null; pngSheet(); };
+
+function pngFormAdd(sh) {
+  sh.innerHTML = `<div class="cl-head"><b>Add PNG store</b><button class="btn flat icon" id="pngX">${ic('x')}</button></div>
+    <div class="cl-body">
+      <label>Name <i>(internal ID, no spaces)</i></label><input class="text" id="pngName" placeholder="my-store" autocomplete="off" spellcheck="false">
+      <label>Label <i>(display name)</i></label><input class="text" id="pngLabel" placeholder="My PNG Store" autocomplete="off">
+      <label>Folder path</label><input class="text" id="pngPath" placeholder="C:/Users/You/Pictures/BlockStore" autocomplete="off" spellcheck="false">
+      <div class="note" style="margin-top:8px;font-size:12px;opacity:.8">Point this at any synced folder — iCloud Drive, OneDrive, Dropbox — and files stored here will sync automatically via PNG carrier files.</div>
+      ${PNG.err ? `<div class="note warn">${esc(PNG.err)}</div>` : ''}
+    </div>
+    <div class="cl-foot2"><button class="btn" id="pngCancel">Cancel</button><button class="btn primary" id="pngGo" ${PNG.busy?'disabled':''}>Add</button></div>`;
+  $('#pngX').onclick = $('#pngCancel').onclick = pngClose;
+  $('#pngGo').onclick = async () => {
+    const name = $('#pngName').value.trim(), label = $('#pngLabel').value.trim(), path = $('#pngPath').value.trim();
+    if (!name) { PNG.err = 'Name is required'; pngSheet(); return; }
+    if (!/^[a-z0-9_-]+$/i.test(name)) { PNG.err = 'Name must be letters, numbers, hyphens and underscores only'; pngSheet(); return; }
+    if (!path) { PNG.err = 'Folder path is required'; pngSheet(); return; }
+    PNG.busy = true; PNG.err = ''; pngSheet();
+    try {
+      await call('pngstore_add', { name, label: label || name, path, provider_kind: 'local' });
+      PNG.busy = false; PNG.sheet = null; pngSheet(); toast(`Added PNG store "${label || name}"`);
+      await loadPng();
+    } catch (e) { PNG.busy = false; PNG.err = errText(e); pngSheet(); }
+  };
+}
+
+function pngFormAcct(sh) {
+  const a = PNG.accounts.find(x => x.name === PNG.sheet.name); if (!a) { pngClose(); return; }
+  sh.innerHTML = `<div class="cl-head"><a class="cl-back" id="pngX">${ic('left', 'xs')} PNG stores</a></div>
+    <div class="cl-who"><span class="clogo" style="--h:140"><i>${esc((a.label||a.name).slice(0,2).toUpperCase())}</i></span>
+    <div><b>${esc(a.label)}</b><div class="cl-sub">${esc(a.path||'')}</div></div></div>
+    <div class="cl-body">
+      <label>Label</label><input class="text" id="pngLabel" value="${esc(a.label)}">
+      ${PNG.err ? `<div class="note warn">${esc(PNG.err)}</div>` : ''}${PNG.ok ? `<div class="note ok">${esc(PNG.ok)}</div>` : ''}
+      <h5>Remove</h5><button class="btn danger" id="pngRm">Remove account</button>
+      <div class="cl-hint">Only removes from Block. Files in the folder stay untouched.</div>
+    </div>
+    <div class="cl-foot2"><button class="btn" id="pngClose2">Close</button><button class="btn primary" id="pngSave">Save</button></div>`;
+  $('#pngX').onclick = $('#pngClose2').onclick = pngClose;
+  $('#pngSave').onclick = async () => {
+    const label = $('#pngLabel').value.trim();
+    try { await call('pngstore_set_label', { name: a.name, label: label || a.name }); PNG.ok = 'Saved.'; PNG.err = ''; await loadPng(); pngSheet(); } catch (e) { PNG.err = errText(e); pngSheet(); }
+  };
+  const rm = $('#pngRm'); rm.onclick = async () => {
+    if (!rm.dataset.sure) { rm.dataset.sure = 1; rm.textContent = 'Click again to remove'; return; }
+    try { await call('pngstore_remove', { name: a.name }); PNG.sheet = null; pngSheet(); toast('Removed'); await loadPng(); } catch (e) { PNG.err = errText(e); pngSheet(); }
+  };
+}
+
+/* ── Swarm ───────────────────────────────────────────────────────────────────── */
+const SW = { accounts: [], sheet: null, err: '', ok: '', busy: false };
+
+async function loadSwarm() {
+  try { SW.accounts = await call('swarm_accounts'); } catch (e) { SW.accounts = []; }
+  swDraw();
+}
+
+function swDraw() {
+  const el = $('#swBody'); if (!el) return;
+  const tiles = SW.accounts.map(a => `<div class="itile cl-tile" data-swacct="${esc(a.name)}" role="button" tabindex="0">
+    <div class="ihead"><span class="clogo" style="--h:30"><i>${esc((a.label||a.name).slice(0,2).toUpperCase())}</i></span>
+    <b class="inm" title="${esc(a.label)}">${esc(a.label)}</b></div>
+    <div class="cl-sub">Archive.org · encrypted</div>
+  </div>`).join('');
+  el.innerHTML = `<div class="itiles">${tiles}<div class="itile cl-add" id="swAdd" role="button" tabindex="0">${ic('plus')}<span>Add swarm</span></div></div>`;
+  $('#swAdd').onclick = () => { SW.sheet = { mode: 'add' }; SW.err = ''; swSheet(); };
+  el.querySelectorAll('[data-swacct]').forEach(e => { e.onclick = () => { SW.sheet = { mode: 'acct', name: e.dataset.swacct }; SW.err = SW.ok = ''; swSheet(); }; });
+}
+
+function swSheet() {
+  const sh = $('#swSheet'); const s = SW.sheet;
+  sh.classList.toggle('show', !!s);
+  if (s) sh.closest('.dlg')?.classList.add('sheeted');
+  else { setTimeout(() => { if (!SW.sheet) sh.closest('.dlg')?.classList.remove('sheeted'); }, 230); sh.innerHTML = ''; return; }
+  if (s.mode === 'add') swFormAdd(sh);
+  else swFormAcct(sh);
+}
+const swClose = () => { SW.sheet = null; swSheet(); };
+
+function swFormAdd(sh) {
+  sh.innerHTML = `<div class="cl-head"><b>Add swarm account</b><button class="btn flat icon" id="swX">${ic('x')}</button></div>
+    <div class="cl-body">
+      <label>Name <i>(internal ID, no spaces)</i></label><input class="text" id="swName" placeholder="my-swarm" autocomplete="off" spellcheck="false">
+      <label>Label</label><input class="text" id="swLabel" placeholder="My Swarm" autocomplete="off">
+      <h5 style="margin-top:12px">Archive.org credentials</h5>
+      <div class="note" style="font-size:12px;opacity:.8;margin-bottom:8px">Get free S3-like keys at <b>archive.org/account/s3.php</b>. Files are stored encrypted.</div>
+      <label>Access key</label><input class="text" id="swAccess" autocomplete="off" spellcheck="false">
+      <label>Secret key</label><div class="pw"><input class="text" id="swSecret" type="password" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>
+      <label>Bucket (item) name</label><input class="text" id="swBucket" placeholder="my-block-storage" autocomplete="off" spellcheck="false">
+      <label>Encryption key</label><div class="pw"><input class="text" id="swEnc" type="password" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>
+      ${SW.err ? `<div class="note warn">${esc(SW.err)}</div>` : ''}
+    </div>
+    <div class="cl-foot2"><button class="btn" id="swCancel">Cancel</button><button class="btn primary" id="swGo" ${SW.busy?'disabled':''}>Add</button></div>`;
+  $('#swX').onclick = $('#swCancel').onclick = swClose;
+  sh.querySelectorAll('[data-eye]').forEach(b => b.onclick = () => { const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; });
+  $('#swGo').onclick = async () => {
+    const name = $('#swName').value.trim(), label = $('#swLabel').value.trim(),
+      access = $('#swAccess').value.trim(), secret = $('#swSecret').value.trim(),
+      bucket = $('#swBucket').value.trim(), enc = $('#swEnc').value.trim();
+    if (!name) { SW.err = 'Name is required'; swSheet(); return; }
+    if (!/^[a-z0-9_-]+$/i.test(name)) { SW.err = 'Name must be letters, numbers, hyphens and underscores only'; swSheet(); return; }
+    if (!access || !secret || !bucket || !enc) { SW.err = 'All Archive.org fields are required'; swSheet(); return; }
+    SW.busy = true; SW.err = ''; swSheet();
+    try {
+      await call('swarm_add', { name, label: label || name, archive_access: access, archive_secret: secret, archive_bucket: bucket, archive_enc_key: enc });
+      SW.busy = false; SW.sheet = null; swSheet(); toast(`Added swarm "${label || name}"`);
+      await loadSwarm();
+    } catch (e) { SW.busy = false; SW.err = errText(e); swSheet(); }
+  };
+}
+
+function swFormAcct(sh) {
+  const a = SW.accounts.find(x => x.name === SW.sheet.name); if (!a) { swClose(); return; }
+  sh.innerHTML = `<div class="cl-head"><a class="cl-back" id="swX">${ic('left', 'xs')} Swarm accounts</a></div>
+    <div class="cl-who"><span class="clogo" style="--h:30"><i>${esc((a.label||a.name).slice(0,2).toUpperCase())}</i></span>
+    <div><b>${esc(a.label)}</b><div class="cl-sub">Archive.org · encrypted</div></div></div>
+    <div class="cl-body">
+      <label>Label</label><input class="text" id="swLabel" value="${esc(a.label)}">
+      ${SW.err ? `<div class="note warn">${esc(SW.err)}</div>` : ''}${SW.ok ? `<div class="note ok">${esc(SW.ok)}</div>` : ''}
+      <h5>Remove</h5><button class="btn danger" id="swRm">Remove account</button>
+      <div class="cl-hint">Only removes from Block. Files on Archive.org stay untouched.</div>
+    </div>
+    <div class="cl-foot2"><button class="btn" id="swClose2">Close</button><button class="btn primary" id="swSave">Save</button></div>`;
+  $('#swX').onclick = $('#swClose2').onclick = swClose;
+  $('#swSave').onclick = async () => {
+    const label = $('#swLabel').value.trim();
+    try { await call('swarm_set_label', { name: a.name, label: label || a.name }); SW.ok = 'Saved.'; SW.err = ''; await loadSwarm(); swSheet(); } catch (e) { SW.err = errText(e); swSheet(); }
+  };
+  const rm = $('#swRm'); rm.onclick = async () => {
+    if (!rm.dataset.sure) { rm.dataset.sure = 1; rm.textContent = 'Click again to remove'; return; }
+    try { await call('swarm_remove', { name: a.name }); SW.sheet = null; swSheet(); toast('Removed'); await loadSwarm(); } catch (e) { SW.err = errText(e); swSheet(); }
+  };
+}
