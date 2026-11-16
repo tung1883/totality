@@ -666,7 +666,15 @@ impl Service {
                 });
             }
             let admin = block_win::is_admin();
-            for d in block_win::list_disks() {
+            let disks = block_win::list_disks();
+            // a disk that was pulled out leaves a dead handle behind; drop it, or the disk stays "connected" and
+            // fails the same way after it is plugged back in
+            let present: std::collections::HashSet<String> = disks.iter().flat_map(|d| d.partitions.iter().filter(|p| p.gpt_apfs).map(move |p| format!("disk:{}:{}", d.number, p.number))).collect();
+            let gone: Vec<String> = self.inner.vols.lock().unwrap().keys().filter(|k| k.starts_with("disk:") && !present.contains(*k)).cloned().collect();
+            for id in gone {
+                let _ = self.disconnect(&id);
+            }
+            for d in disks {
                 for p in d.partitions.iter().filter(|p| p.gpt_apfs) {
                     let id = format!("disk:{}:{}", d.number, p.number);
                     out.push(self.apfs_location(id, format!("{} ({} GB, APFS)", if d.name.is_empty() { "Disk" } else { &d.name }, (p.length as f64 / 1e9).round()), !admin));
