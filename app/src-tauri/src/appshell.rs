@@ -286,6 +286,11 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     if let Some(q) = &launch.search {
         show_quick(&handle, Some(q.clone()));
     } else if !launch.background {
+        // maximized before it's shown, so it never flashes windowed-then-maximized; later toggles from the
+        // tray/hotkey (show_main/toggle_main) leave the size alone, so resizing it mid-session still sticks
+        if let Some(w) = handle.get_webview_window("main") {
+            let _ = w.maximize();
+        }
         show_main(&handle);
     } else if let Some(m) = handle.get_webview_window("main") {
         trim_if_still_hidden(&m); // started in the background (e.g. with Windows): the main page is never looked at
