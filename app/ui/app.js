@@ -408,26 +408,33 @@ function loadIcon(ext, force = false) {
 const icoImg = u => `<img class="fi" src="${u}" alt="" draggable="false">`;
 const picImg = u => `<img src="${u}" alt="" draggable="false">`;
 const thumbQ = []; let thumbBusy = 0, thumbObs = null;
+/* local disk: decode is CPU/disk-bound, 2 in flight already saturates it. Remote (cloud/vault/Mac disk): each
+   read is a network round trip, not CPU — more in flight overlaps that latency instead of serializing behind it. */
 function pumpThumbs() {
-  while (thumbBusy < 2 && thumbQ.length) {
+  const cap = isPc(S.view.loc) ? 2 : 8;
+  while (thumbBusy < cap && thumbQ.length) {
     const j = thumbQ.shift(); if (j.cancel) continue;
     thumbBusy++; makeThumb(j).finally(() => { thumbBusy--; pumpThumbs(); });
   }
 }
-/* up to 2 of a folder's own files to preview: images first (newest), then anything else (newest), to fill. Only
-   immediate files count — a folder of folders shows no preview, same as an empty one. */
+/* up to 2 of a folder's own items to preview: images first (newest), then any other file (newest), then — only
+   once there is no file at all — its own subfolders (newest), so a folder of folders still shows something. */
 function pickPreviewFiles(entries) {
+  const byNew = (a, b) => b.mtime - a.mtime;
   const files = entries.filter(x => !x.is_dir);
-  const imgs = files.filter(x => IMG_EXT.has(extOf(x.name))).sort((a, b) => b.mtime - a.mtime);
-  const rest = files.filter(x => !IMG_EXT.has(extOf(x.name))).sort((a, b) => b.mtime - a.mtime);
-  return [...imgs, ...rest].slice(0, 2);
+  const imgs = files.filter(x => IMG_EXT.has(extOf(x.name))).sort(byNew);
+  const rest = files.filter(x => !IMG_EXT.has(extOf(x.name))).sort(byNew);
+  const dirs = entries.filter(x => x.is_dir).sort(byNew);
+  return [...imgs, ...rest, ...dirs].slice(0, 2);
 }
-/* one fanned card: a real (already-decoded) thumbnail for a picture, else a plain badge card with its extension
-   — folder previews never fetch a shell/Office/PDF thumbnail for their own sake, only a real picture's bytes. */
-function fcardHtml(pos, f, imgUrl) {
+/* one fanned card: a real (already-decoded) thumbnail for a picture, a bare mini folder (no card mat — it
+   already has its own shape) for a subfolder, else a plain badge card with the file's extension — folder
+   previews never fetch a shell/Office/PDF thumbnail for their own sake, only a real picture's bytes. */
+function fcardHtml(pos, f, r) {
+  if (f.is_dir) return `<div class="fcard ${pos} fsub" title="${esc(f.name)}">${folderIc()}</div>`;
   const ext = extOf(f.name);
-  if (imgUrl) return `<div class="fcard ${pos}">${picImg(imgUrl)}</div>`;
-  return `<div class="fcard ${pos} doccard"><span class="ftag" style="background:${kindColor(ext)}">${esc(ext ? ext.toUpperCase() : '?')}</span></div>`;
+  if (r.url) return `<div class="fcard ${pos}">${picImg(r.url)}</div>`;
+  return `<div class="fcard ${pos} doccard" title="${esc(f.name)}${r.why ? ' — ' + esc(r.why) : ''}"><span class="ftag" style="background:${kindColor(ext)}">${esc(ext ? ext.toUpperCase() : '?')}</span></div>`;
 }
 async function makeFolderPreview(j) {
   try {
@@ -435,17 +442,29 @@ async function makeFolderPreview(j) {
     const picks = pickPreviewFiles(entries);
     if (!picks.length) { folderPrevHtml.set(j.key, null); if (j.el.isConnected) j.el.innerHTML = folderIc(); return; }
     const positions = picks.length === 1 ? ['single'] : ['back', 'front'];
-    const urls = await Promise.all(picks.map(async f => {
+    const results = await Promise.all(picks.map(async f => {
+      if (f.is_dir) return { url: null, why: null };
       const ext = extOf(f.name);
-      if (!IMG_EXT.has(ext) || f.size <= 0 || f.size > THUMB_MAX) return null;
-      try {
-        const bmp = await createImageBitmap(new Blob([await call('read_bytes', { location: j.loc, path: j.path ? `${j.path}/${f.name}` : f.name })]));
+      if (!IMG_EXT.has(ext)) return { url: null, why: `not a picture type (.${ext || 'none'})` };
+      if (f.size <= 0) return { url: null, why: 'size 0' };
+      if (f.size > THUMB_MAX) return { url: null, why: `too large (${f.size} bytes, cap ${THUMB_MAX})` };
+      const fpath = j.path ? `${j.path}/${f.name}` : f.name;
+      const viaShell = async () => URL.createObjectURL(await rgbaBlob(await call('shell_thumb', { location: j.loc, path: fpath })));
+      const viaDecode = async () => {
+        const bmp = await createImageBitmap(new Blob([await call('read_bytes', { location: j.loc, path: fpath })]));
         const k = Math.min(1, THUMB_PX / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
         const c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(bmp, 0, 0, w, h); bmp.close();
         return URL.createObjectURL(await c.convertToBlob({ type: 'image/webp', quality: 0.8 }));
-      } catch (e) { return null; }
+      };
+      // on This PC, shell_thumb reads straight from the path — no whole file over IPC first, unlike decoding here
+      const [first, second] = isPc(j.loc) ? [viaShell, viaDecode] : [viaDecode, viaShell];
+      try { return { url: await first(), why: null }; }
+      catch (e) {
+        try { return { url: await second(), why: null }; }
+        catch (e2) { return { url: null, why: errText(e2) }; }
+      }
     }));
-    const html = `<span class="fprev"><span class="ftab2"></span><span class="fbody2"></span><span class="fcards">${picks.map((f, i) => fcardHtml(positions[i], f, urls[i])).join('')}</span></span>`;
+    const html = `<span class="fprev"><span class="ftab2"></span><span class="fbody2"></span><span class="fcards">${picks.map((f, i) => fcardHtml(positions[i], f, results[i])).join('')}</span></span>`;
     folderPrevHtml.set(j.key, html);
     if (j.el.isConnected) j.el.innerHTML = html;
   } catch (e) {
@@ -459,12 +478,24 @@ async function makeThumb(j) {
     let blob = await idbGet(j.key);
     if (blob === 'none') throw { kind: 'Unsupported' };
     if (!blob) {
-      if (j.kind === 'shell') blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path }));
-      else {
+      const decode = async () => {
         const bmp = await createImageBitmap(new Blob([await call('read_bytes', { location: j.loc, path: j.path })]));
         const k = Math.min(1, THUMB_PX / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
         const c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(bmp, 0, 0, w, h); bmp.close();
-        blob = await c.convertToBlob({ type: 'image/webp', quality: 0.8 });
+        return c.convertToBlob({ type: 'image/webp', quality: 0.8 });
+      };
+      if (j.kind === 'shell') blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path }));
+      else if (isPc(j.loc)) {
+        // on This PC, shell_thumb reads straight from the path — no whole file over IPC first, unlike decode()
+        try { blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path })); }
+        catch (e) { blob = await decode(); } // a type Explorer has no handler for: fall back to the browser
+      } else {
+        try { blob = await decode(); }
+        catch (decodeErr) {
+          // a "picture" extension the browser's own decoder refuses (corrupt file, an encoder quirk...): Windows'
+          // own codecs are often more forgiving, same fallback already used for HEIC/PDF/video
+          blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path }));
+        }
       }
       idbPut(j.key, blob);
     }
