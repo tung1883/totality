@@ -554,6 +554,11 @@ $$('#viewToggle button').forEach(b => b.onclick = () => { S.grid = b.dataset.v =
 $('#btnPrev').onclick = () => { S.previews = !S.previews; saveView(); syncView(); renderList(); };
 
 /* ---------- main list ---------- */
+/* the real filesystem path of the current folder (no trailing name) — same convention as fullPath() uses for a
+   file inside it, so Copy path and the address bar always agree. */
+function currentPath() {
+  return isPc(S.view.loc) ? S.view.loc.slice(3) + (S.view.path.length ? '\\' + S.view.path.join('\\') : '\\') : '/' + S.view.path.join('/');
+}
 function renderAddr() {
   const parts = [{ label: 'This PC', path: null }, { label: loc(S.view.loc)?.label || '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
   $('#addr').innerHTML = parts.map((p, i) => (i ? '<span class="sepc">›</span>' : '') + `<span class="crumb" data-i="${i}">${esc(p.label)}</span>`).join('');
@@ -563,6 +568,32 @@ function renderAddr() {
     const path = parts[i].path; c.onclick = () => go(S.view.loc, path);
     dropTarget(c, () => ({ loc: S.view.loc, path }), 'drop');
   });
+  // clicking empty space in the bar (not a crumb) turns it into the real path, selected, ready to copy — like
+  // Explorer's address bar. Escape or clicking away reverts to the breadcrumbs.
+  $('#addr').onclick = e => { if (e.target === e.currentTarget) openAddrEdit(); };
+}
+function openAddrEdit() {
+  const text = currentPath();
+  $('#addr').innerHTML = `<input class="addr-edit" id="addrEdit" value="${esc(text)}" spellcheck="false" autocomplete="off">`;
+  const i = $('#addrEdit'); i.focus(); i.select();
+  i.onblur = () => renderAddr();
+  i.onkeydown = e => {
+    if (e.key === 'Escape') { e.preventDefault(); i.blur(); return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const v = i.value.trim();
+    const drive = v.match(/^([A-Za-z]):[\\/]?(.*)$/); // "C:\Users\Tung" or "C:/Users/Tung"
+    // go()'s own render replaces this input with fresh breadcrumbs once it's done — disarm onblur first, or the
+    // input being removed from the document mid-navigation re-enters renderAddr() while go()'s own call is still
+    // running, racing it
+    i.onblur = null;
+    const id = drive ? `pc:${drive[1].toUpperCase()}:` : v.startsWith('/') ? S.view.loc : null;
+    const path = drive ? drive[2].split(/[\\/]/).filter(Boolean) : id ? v.slice(1).split('/').filter(Boolean) : null;
+    if (!id) { renderAddr(); return; } // nothing recognisable to go on: back to breadcrumbs, no toast for no reason
+    // a typo'd path must not land us on a broken folder — check it resolves before go() ever touches S.view,
+    // same as Explorer rejecting a bad address instead of "navigating" to nowhere
+    call('list_dir', { location: id, path: pstr(path) }).then(() => go(id, path)).catch(e => { fail(e); renderAddr(); });
+  };
 }
 function visible() { return S.entries.filter(e => !S.filter || e.name.toLowerCase().includes(S.filter)); }
 function renderStatus() {
