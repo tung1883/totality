@@ -359,12 +359,22 @@ function renderTree() {
    Explorer file-type icon. Results are cached in IndexedDB, so a disk file is read once. */
 const IMG_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'ico']);
 const SHELL_EXT = new Set('heic heif hif tif tiff jxl dng cr2 cr3 nef arw orf rw2 raf psd pdf mp4 m4v mov mkv avi wmv webm mpg mpeg 3gp mts m2ts docx xlsx pptx doc xls ppt odt ods odp mp3 m4a flac'.split(' '));
+/* colour for a folder-preview badge card, by file type; nothing recognised falls back to the neutral grey, with
+   the file's own extension as the label (rather than a generic "?") */
+const KIND_COLOR = { pdf: '#e5484d', doc: '#2b579a', docx: '#2b579a', xls: '#1f7244', xlsx: '#1f7244', ppt: '#c6410a', pptx: '#c6410a',
+  zip: '#8a8f9c', '7z': '#8a8f9c', rar: '#8a8f9c',
+  mp4: '#7b4fe0', m4v: '#7b4fe0', mov: '#7b4fe0', mkv: '#7b4fe0', avi: '#7b4fe0', webm: '#7b4fe0', wmv: '#7b4fe0', mpg: '#7b4fe0', mpeg: '#7b4fe0',
+  mp3: '#1f9e8f', m4a: '#1f9e8f', flac: '#1f9e8f', wav: '#1f9e8f', ogg: '#1f9e8f' };
+const kindColor = ext => KIND_COLOR[ext] || '#6b7280';
 const THUMB_PX = 192, THUMB_MAX = 32 * MB, SHELL_MAX = 96 * MB;
 const extOf = n => { const i = n.lastIndexOf('.'); return i > 0 ? n.slice(i + 1).toLowerCase() : ''; };
 const canThumb = e => !e.is_dir && e.size > 0 && e.size <= THUMB_MAX && IMG_EXT.has(extOf(e.name));
 /* 'img' = decode in the webview, 'shell' = ask Windows, 'icon' = file-type icon only, null = folder / no extension */
 const thumbKind = e => e.is_dir || !extOf(e.name) ? null : canThumb(e) ? 'img' : (SHELL_EXT.has(extOf(e.name)) && e.size > 0 && e.size <= SHELL_MAX) ? 'shell' : 'icon';
 const thumbUrl = new Map(), thumbBad = new Set(), iconUrl = new Map(), iconWait = new Map();
+/* a folder's own preview (Thumbnails view only): key -> the fanned-cards HTML, or null for "no files to show,
+   plain folder icon". List view keeps the plain folder icon regardless (it has no room for this). */
+const folderPrevHtml = new Map();
 /* the 2 marks cloud keys made after previews worked there: an earlier build cached "no thumbnail" for every cloud picture */
 const thumbKey = (l, dir, e) => `${l.startsWith('cloud:') ? '2|' : ''}${l}|${dir}|${e.name}|${e.mtime}|${e.size}`;
 let idbP = null;
@@ -404,7 +414,47 @@ function pumpThumbs() {
     thumbBusy++; makeThumb(j).finally(() => { thumbBusy--; pumpThumbs(); });
   }
 }
+/* up to 2 of a folder's own files to preview: images first (newest), then anything else (newest), to fill. Only
+   immediate files count — a folder of folders shows no preview, same as an empty one. */
+function pickPreviewFiles(entries) {
+  const files = entries.filter(x => !x.is_dir);
+  const imgs = files.filter(x => IMG_EXT.has(extOf(x.name))).sort((a, b) => b.mtime - a.mtime);
+  const rest = files.filter(x => !IMG_EXT.has(extOf(x.name))).sort((a, b) => b.mtime - a.mtime);
+  return [...imgs, ...rest].slice(0, 2);
+}
+/* one fanned card: a real (already-decoded) thumbnail for a picture, else a plain badge card with its extension
+   — folder previews never fetch a shell/Office/PDF thumbnail for their own sake, only a real picture's bytes. */
+function fcardHtml(pos, f, imgUrl) {
+  const ext = extOf(f.name);
+  if (imgUrl) return `<div class="fcard ${pos}">${picImg(imgUrl)}</div>`;
+  return `<div class="fcard ${pos} doccard"><span class="ftag" style="background:${kindColor(ext)}">${esc(ext ? ext.toUpperCase() : '?')}</span></div>`;
+}
+async function makeFolderPreview(j) {
+  try {
+    const entries = await call('list_dir', { location: j.loc, path: j.path });
+    const picks = pickPreviewFiles(entries);
+    if (!picks.length) { folderPrevHtml.set(j.key, null); if (j.el.isConnected) j.el.innerHTML = folderIc(); return; }
+    const positions = picks.length === 1 ? ['single'] : ['back', 'front'];
+    const urls = await Promise.all(picks.map(async f => {
+      const ext = extOf(f.name);
+      if (!IMG_EXT.has(ext) || f.size <= 0 || f.size > THUMB_MAX) return null;
+      try {
+        const bmp = await createImageBitmap(new Blob([await call('read_bytes', { location: j.loc, path: j.path ? `${j.path}/${f.name}` : f.name })]));
+        const k = Math.min(1, THUMB_PX / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+        const c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(bmp, 0, 0, w, h); bmp.close();
+        return URL.createObjectURL(await c.convertToBlob({ type: 'image/webp', quality: 0.8 }));
+      } catch (e) { return null; }
+    }));
+    const html = `<span class="fprev"><span class="ftab2"></span><span class="fbody2"></span><span class="fcards">${picks.map((f, i) => fcardHtml(positions[i], f, urls[i])).join('')}</span></span>`;
+    folderPrevHtml.set(j.key, html);
+    if (j.el.isConnected) j.el.innerHTML = html;
+  } catch (e) {
+    folderPrevHtml.set(j.key, null); // the folder couldn't be listed (permissions, vanished...): fall back quietly
+    if (j.el.isConnected) j.el.innerHTML = folderIc();
+  }
+}
 async function makeThumb(j) {
+  if (j.kind === 'folder') return makeFolderPreview(j);
   try {
     let blob = await idbGet(j.key);
     if (blob === 'none') throw { kind: 'Unsupported' };
@@ -429,7 +479,12 @@ async function makeThumb(j) {
 }
 /* an icon slot: folder icon, the Explorer file-type icon, or (images, PDF, video...) the picture once it is ready */
 function thumbSpan(cls, e, l, dir) {
-  if (e.is_dir) return `<span class="${cls}">${folderIc()}</span>`;
+  if (e.is_dir) {
+    if (cls !== 'pic' || !S.previews) return `<span class="${cls}">${folderIc()}</span>`; // List view stays plain
+    const k = thumbKey(l, pstr(dir), e);
+    if (folderPrevHtml.has(k)) { const h = folderPrevHtml.get(k); return `<span class="${cls}">${h || folderIc()}</span>`; }
+    return `<span class="${cls} fp" data-fk="${esc(k)}" data-fl="${esc(l)}" data-fp="${esc(pstr([...dir, e.name]))}">${folderIc()}</span>`;
+  }
   const x = extOf(e.name), kind = thumbKind(e), iu = x ? iconUrl.get(x) : null;
   const inner = iu ? icoImg(iu) : fileIc(), ie = x && iu === undefined ? ` data-ie="${esc(x)}"` : '';
   if (!kind) return `<span class="${cls}">${inner}</span>`;
@@ -443,10 +498,15 @@ function watchThumbs() {
   if (thumbObs) thumbObs.disconnect();
   thumbQ.forEach(j => j.cancel = true); thumbQ.length = 0;
   $$('#list [data-ie]').forEach(el => loadIcon(el.dataset.ie).then(u => { if (u && el.isConnected && !el.querySelector('img:not(.fi)')) el.innerHTML = icoImg(u); }));
-  const els = $$('#list .tp'); if (!els.length) return;
+  const els = $$('#list .tp, #list .fp'); if (!els.length) return;
   thumbObs = new IntersectionObserver(es => es.forEach(en => {
     const el = en.target;
-    if (en.isIntersecting) { if (!el.__j) { el.__j = { key: el.dataset.tk, loc: el.dataset.tl, path: el.dataset.tp, kind: el.dataset.tx, el }; thumbQ.push(el.__j); pumpThumbs(); } }
+    if (en.isIntersecting) {
+      if (!el.__j) {
+        el.__j = el.classList.contains('fp') ? { key: el.dataset.fk, loc: el.dataset.fl, path: el.dataset.fp, kind: 'folder', el } : { key: el.dataset.tk, loc: el.dataset.tl, path: el.dataset.tp, kind: el.dataset.tx, el };
+        thumbQ.push(el.__j); pumpThumbs();
+      }
+    }
     else if (el.__j) { el.__j.cancel = true; el.__j = null; }
   }), { root: $('#list'), rootMargin: '120px' });
   els.forEach(el => thumbObs.observe(el));
