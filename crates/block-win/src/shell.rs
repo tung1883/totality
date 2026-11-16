@@ -117,6 +117,11 @@ pub fn shell_thumbnail(path: &Path, px: u32) -> Option<Rgba> {
     shell_image(path, px, THUMBNAIL_ONLY)
 }
 
+/// The icon Explorer shows for this very file (an app's own icon for an .exe).
+pub fn shell_file_icon(path: &Path, px: u32) -> Option<Rgba> {
+    shell_image(path, px, ICON_ONLY)
+}
+
 /// The file-type icon Explorer shows for files with this extension (an empty placeholder file is used to ask).
 pub fn shell_icon(ext: &str, px: u32) -> Option<Rgba> {
     let ext: String = ext.chars().filter(char::is_ascii_alphanumeric).take(12).collect();

@@ -224,6 +224,30 @@ tr.row{user-select:none;cursor:default}tr.row:hover td{background:var(--glass3)}
 tr.row.sel td{background:var(--sel);box-shadow:inset 0 1px 0 var(--stroke2),inset 0 -1px 0 var(--stroke2)}
 tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .fileic{color:var(--muted)}
+.ctx .ow-app{display:inline-flex;align-items:center;gap:8px}.ctx .ow-app .ico{width:18px;height:18px;display:inline-block}
+.pr-dlg{width:min(470px,92vw)}
+.pr-head{display:flex;align-items:center;gap:12px;padding:16px 20px 4px}.pr-head h3{padding:0;word-break:break-all}
+.pr-icon{width:32px;height:32px;flex:none;display:grid;place-items:center;color:var(--muted)}.pr-icon img{width:32px;height:32px}
+.tabs.pr-tabs{padding:8px 14px 8px}
+.props tr.pr-sep td{padding:0;height:13px;background:linear-gradient(var(--stroke2),var(--stroke2)) center/100% 1px no-repeat}
+.props tr.pr-h td{padding:12px 0 4px;color:var(--head);font-weight:600;font-size:12px;width:auto}
+.pr-row{display:flex;align-items:center;gap:10px}.pr-row .btn{margin-left:auto;flex:none}
+.pr-app{display:inline-flex;align-items:center;gap:8px;word-break:normal}.pr-app img,.pr-app .ico{width:18px;height:18px}
+.pr-dlg .btn.sm{padding:3px 10px;font-size:12px}
+.dlg label.pr-attr{display:inline-flex;gap:6px;align-items:center;margin:0 16px 0 0;cursor:pointer;font-size:inherit;color:inherit;vertical-align:top}
+.pr-attr input{margin:0}
+.ow-dlg{width:min(460px,92vw)}
+.ow-list{height:280px}
+.ow-list .ow-sec{padding:8px 10px 4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);cursor:default}
+.ow-list .it.on{background:var(--sel)}
+.ow-list .it img,.ow-list .it .ico{width:20px;height:20px;flex:none}
+.ow-list .it .tag{margin-left:auto;font-size:11px;color:var(--muted)}
+.ow-list .it.miss{opacity:.5}
+.ow-foot .spacer{flex:1}
+.pr-attr.dis{opacity:.5;cursor:default}
+.pr-hash{font-family:Consolas,"Cascadia Mono",monospace;font-size:12px;word-break:break-all}
+.pr-ok{color:var(--ok)}.pr-bad{color:var(--err)}
+.pr-note{color:var(--muted);font-size:12px;margin-top:10px}
 .props{border-spacing:0;width:100%}.props td{padding:5px 0;vertical-align:top;white-space:normal}.props td:first-child{color:var(--muted);width:110px;padding-right:12px}.props td:last-child{word-break:break-all}
 .addrow{display:flex;align-items:center;gap:8px;padding:7px 12px 7px 14px;margin:2px 4px;border-radius:9px;color:var(--muted);cursor:pointer;font-size:12.5px}.addrow:hover{background:var(--glass3);color:var(--text)}
 .tn .rm{margin-left:6px;opacity:0;padding:0 5px;border-radius:5px;color:var(--muted)}.tn:hover .rm{opacity:1}.tn .rm:hover{background:var(--glass3);color:var(--text)}
@@ -501,8 +525,23 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="foot"><button class="btn primary" id="vmClose">Close</button></div></div></div>
 <div class="overlay" id="ovRename"><div class="dlg"><h3>Rename</h3><div class="dbody"><input class="text" id="renName"><div id="renNote" style="color:var(--muted);margin-top:8px"></div></div>
   <div class="foot"><button class="btn" id="renCancel">Cancel</button><button class="btn primary" id="renOk">Rename</button></div></div></div>
-<div class="overlay" id="ovProps"><div class="dlg"><h3 id="prTitle">Properties</h3><div class="dbody"><table class="props" id="prBody"></table></div>
-  <div class="foot"><button class="btn primary" id="prOk">Close</button></div></div></div>
+<div class="overlay" id="ovProps"><div class="dlg pr-dlg">
+  <div class="pr-head"><span class="pr-icon" id="prIcon"></span><h3 id="prTitle">Properties</h3></div>
+  <div class="tabs pr-tabs" id="prTabs"><button class="on" data-t="prGen">General</button><button data-t="prDet">Details</button><button data-t="prSum">Checksums</button></div>
+  <div class="dbody">
+    <div id="prGen"><table class="props" id="prBody"></table></div>
+    <div id="prDet" hidden><table class="props" id="prDetBody"></table></div>
+    <div id="prSum" hidden></div>
+  </div>
+  <div class="foot"><button class="btn" id="prCancel">Cancel</button><button class="btn primary" id="prOk">OK</button></div></div></div>
+<div class="overlay" id="ovOw"><div class="dlg ow-dlg"><h3 id="owTitle">Open with</h3>
+  <div class="dbody">
+    <input class="text" id="owSearch" placeholder="Search apps" spellcheck="false" autocomplete="off">
+    <div class="picker ow-list" id="owList"></div>
+    <label class="vr-chk" id="owAlwaysL"><input type="checkbox" id="owAlways"> <span id="owAlwaysT">Always use this app</span></label>
+    <div class="pr-note" id="owNote"></div>
+  </div>
+  <div class="foot ow-foot"><button class="btn flat" id="owWin" title="Windows' own Open with box">Windows' list…</button><span class="spacer"></span><button class="btn" id="owCancel">Cancel</button><button class="btn primary" id="owOk">Open</button></div></div></div>
 <div class="overlay" id="ovConfirm"><div class="dlg"><h3 id="cfTitle">Confirm</h3><div class="dbody" id="cfBody"></div>
   <div class="foot"><button class="btn" id="cfNo">Cancel</button><button class="btn primary" id="cfYes">OK</button></div></div></div>
 <div class="overlay" id="ovConflict"><div class="dlg"><h3 id="cnTitle">Name conflict</h3><div class="dbody" id="cnBody"></div>

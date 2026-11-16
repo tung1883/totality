@@ -5,12 +5,14 @@
 //! is the one the caller explicitly asks for through [`RawDevice::open`] with `writable = true`.
 #![cfg(windows)]
 
+pub mod assoc;
 pub mod autostart;
 pub mod locks;
 pub mod ntfs;
 pub mod pipe;
 pub mod places;
 pub mod shell;
+pub mod userchoice;
 pub mod walk;
 pub mod watch;
 

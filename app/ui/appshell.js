@@ -16,6 +16,8 @@ async function quickCopyPath(h) {
   try { await navigator.clipboard.writeText(hitFull(h)); toast('Path copied'); } catch (e) { toast(hitFull(h)); }
 }
 async function quickProps(h) {
+  PR.tok++; PR.one = null; $('#prIcon').innerHTML = ''; // only the General tab here
+  document.querySelectorAll('#prTabs button').forEach(b => b.hidden = b.dataset.t !== 'prGen'); prTab('prGen');
   $('#prTitle').textContent = h.name;
   const row = (k, v, id) => `<tr><td>${k}</td><td${id ? ` id="${id}"` : ''}>${v}</td></tr>`;
   $('#prBody').innerHTML = row('Type', esc(kindOf(h))) + row('Location', esc(hitFull(h).slice(0, -h.name.length).replace(/[\\/]$/, '') || '')) + row('Size', h.is_dir ? 'Calculating…' : esc(`${fmt(h.size)} (${h.size.toLocaleString()} bytes)`), 'prSize') + row('Modified', esc(h.mtime ? new Date(h.mtime * 1000).toLocaleString() : '—'));

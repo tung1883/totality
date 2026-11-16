@@ -376,12 +376,22 @@ async function rgbaBlob(buf, type = 'image/webp') {
   c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
   return c.convertToBlob({ type, quality: 0.85 });
 }
-function loadIcon(ext) {
-  if (iconUrl.has(ext)) return Promise.resolve(iconUrl.get(ext));
-  if (!iconWait.has(ext)) iconWait.set(ext, (async () => {
-    try { const u = URL.createObjectURL(await rgbaBlob(await call('file_icon', { ext }), 'image/png')); iconUrl.set(ext, u); return u; }
-    catch (e) { iconUrl.set(ext, null); return null; }
-  })());
+/* `force`: skip the cache and ask Windows again (the file list never does — it renders this per row, often, and
+   the generic icon for a type almost never changes; Properties does, since the default app can change between
+   two separate times it's opened, and that one call is cheap next to opening a whole dialog). */
+function loadIcon(ext, force = false) {
+  if (!force && iconUrl.has(ext)) return Promise.resolve(iconUrl.get(ext));
+  if (force || !iconWait.has(ext)) {
+    const old = iconUrl.get(ext);
+    iconWait.set(ext, (async () => {
+      try {
+        const u = URL.createObjectURL(await rgbaBlob(await call('file_icon', { ext }), 'image/png'));
+        iconUrl.set(ext, u);
+        if (old && old !== u) URL.revokeObjectURL(old); // the refreshed icon replaces it everywhere (file list rows included)
+        return u;
+      } catch (e) { iconUrl.set(ext, null); return null; }
+    })());
+  }
   return iconWait.get(ext);
 }
 const icoImg = u => `<img class="fi" src="${u}" alt="" draggable="false">`;
@@ -566,12 +576,12 @@ async function ctxMenu(x, y) {
   if (ctxMenu.tok !== tok) return; // another menu was requested meanwhile
   const m = $('#ctx'), sel = selEntries(), n = sel.length, one = n === 1 ? sel[0] : null, pc = isPc(S.view.loc), ro = roDisk();
   const it = (a, label, o = {}) => ({ a, label, ...o });
-  const row = i => i === 'hr' ? '<hr>' : `<div data-a="${i.a}" class="${i.dis ? 'dis' : ''}"><span>${i.bold ? `<b>${i.label}</b>` : i.label}</span>${i.kb ? `<span class="kb">${i.kb}</span>` : ''}</div>`;
+  const row = i => i === 'hr' ? '<hr>' : i.html ? i.html : `<div data-a="${i.a}" class="${i.dis ? 'dis' : ''}"><span>${i.bold ? `<b>${i.label}</b>` : i.label}</span>${i.kb ? `<span class="kb">${i.kb}</span>` : ''}</div>`;
   let items;
   if (!n) items = [it('new', 'New folder', { dis: ro }), it('paste', 'Paste', { kb: 'Ctrl+V', dis: !S.clip || ro }), 'hr', it('selall', 'Select all', { kb: 'Ctrl+A' }), it('refresh', 'Refresh', { kb: 'F5' }), 'hr', it('props', 'Properties', { kb: 'Alt+Enter' })];
   else items = [
     it('open', 'Open', { bold: true, kb: 'Enter' }),
-    ...(one && !one.is_dir ? [it('openwith', 'Open with…')] : []),
+    ...(one && !one.is_dir ? [{ html: '<div class="hs" data-ow="1"><div class="hh"><span>Open with</span><span class="kb">▸</span></div><div class="subctx"><div class="dis sub-note">Loading…</div></div></div>' }] : []),
     'hr',
     it('copy', 'Copy', { kb: 'Ctrl+C' }), it('copyto', 'Copy to…'), it('copypath', 'Copy path'),
     'hr',
@@ -594,12 +604,22 @@ async function ctxMenu(x, y) {
   /* a fading chevron at the bottom while there is more to scroll to */
   m.insertAdjacentHTML('beforeend', '<div class="dn"><i><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></i></div>');
   m.onscroll = () => syncMore(m); syncMore(m);
-  const acts = { open: openSel, openwith: () => openSel(true), copy: doCopy, paste: doPaste, copyto: openCopyTo, copypath: copyPath, rename: openRename, del: askDelete, new: openNew, selall: selectAll, refresh: () => refreshAll(), reveal: revealSel, props: openProps };
+  if (one && !one.is_dir) owApps(one.name).catch(() => { }); // the app list is usually ready before the sub-menu opens
+  const acts = { open: openSel, openwith: () => owPicker('open'), owother: () => owPicker('open'), copy: doCopy, paste: doPaste, copyto: openCopyTo, copypath: copyPath, rename: openRename, del: askDelete, new: openNew, selall: selectAll, refresh: () => refreshAll(), reveal: revealSel, props: openProps };
   m.onclick = e => {
     if (e.target.closest('.dn')) { e.stopPropagation(); m.scrollBy({ top: 140, behavior: 'smooth' }); return; }
     const hh = e.target.closest('.hh');
     if (hh) { // sub-menus open in place; the shell reads their entries only now
       e.stopPropagation(); const hs = hh.parentElement; hs.classList.toggle('open'); syncMore(m);
+      if (hs.dataset.ow && hs.classList.contains('open') && one) {
+        delete hs.dataset.ow;
+        const box = hs.querySelector(':scope > .subctx');
+        owApps(one.name).then(r => {
+          box.innerHTML = r.apps.map(a => `<div data-owapp="${esc(a.id)}" class="${a.missing ? 'dis' : ''}" title="${a.missing ? 'This app is registered, but its program is no longer on this PC' : ''}"><span class="ow-app">${appIcon(a.icon)}${esc(a.name)}</span>${a.default || a.missing ? `<span class="kb">${[a.default && 'default', a.missing && 'not found'].filter(Boolean).join(' · ')}</span>` : ''}</div>`).join('')
+            + (r.apps.length ? '<hr>' : '') + '<div data-a="owother"><span>Choose another app…</span></div>';
+          syncMore(m);
+        }).catch(err => { box.innerHTML = `<div class="dis sub-note">${esc(errText(err))}</div><div data-a="owother"><span>Choose another app…</span></div>`; });
+      }
       if (hs.dataset.x && hs.classList.contains('open')) {
         const idx = +hs.dataset.x; delete hs.dataset.x;
         call('shell_menu_expand', { session: S.shellSession, idx }).then(items => {
@@ -611,9 +631,9 @@ async function ctxMenu(x, y) {
     }
     const k = e.target.closest('div[data-k]');
     if (k) { m.style.display = 'none'; endTask(k.dataset.k === 'all' ? 'all' : +k.dataset.k, k.dataset.kn); return; }
-    const d = e.target.closest('div[data-a],div[data-c]'); if (!d || d.classList.contains('dis')) return;
+    const d = e.target.closest('div[data-a],div[data-c],div[data-owapp]'); if (!d || d.classList.contains('dis')) return;
     m.style.display = 'none';
-    if (d.dataset.c) runShell(+d.dataset.c); else acts[d.dataset.a]?.();
+    if (d.dataset.owapp) openWithApp(d.dataset.owapp); else if (d.dataset.c) runShell(+d.dataset.c); else acts[d.dataset.a]?.();
   };
 }
 const syncMore = m => { const d = m.querySelector('.dn'); if (d) d.classList.toggle('on', m.scrollHeight - m.scrollTop - m.clientHeight > 4); };
@@ -683,26 +703,266 @@ const doRename = async () => {
 };
 $('#renOk').onclick = doRename; $('#renCancel').onclick = () => $('#ovRename').classList.remove('show');
 $('#renName').onkeydown = e => { if (e.key === 'Enter') doRename(); };
-/* properties: type, where, size (folders are summed in the background), dates */
-async function openProps() {
-  const sel = selEntries(), names = sel.map(e => e.name), one = sel.length === 1 ? sel[0] : null;
-  $('#prTitle').textContent = one ? one.name : sel.length ? `${sel.length} items` : (S.view.path.slice(-1)[0] || loc(S.view.loc)?.label || 'Folder');
-  const where = locLabel(S.view.loc, S.view.path);
-  const row = (k, v, id) => `<tr><td>${k}</td><td${id ? ` id="${id}"` : ''}>${v}</td></tr>`;
-  const target = sel.length ? names : null;
-  $('#prBody').innerHTML = row('Type', one ? esc(kindOf(one)) : sel.length ? 'Multiple items' : 'File folder') + row('Location', esc(where)) + row('Size', 'Calculating…', 'prSize') + (one ? row('Modified', esc(one.mtime ? new Date(one.mtime * 1000).toLocaleString() : '—')) : '') + (isApfs(S.view.loc) ? row('Stored on', 'Mac disk (APFS)') : '');
-  $('#ovProps').classList.add('show');
-  try {
-    const st = target ? await call('item_stats', { location: S.view.loc, path: pstr(S.view.path), names }) : await (async () => {
-      const up = S.view.path.slice(0, -1), me = S.view.path.slice(-1)[0];
-      return me ? call('item_stats', { location: S.view.loc, path: pstr(up), names: [me] }) : { files: S.entries.filter(e => !e.is_dir).length, folders: S.entries.filter(e => e.is_dir).length, bytes: S.entries.reduce((a, e) => a + (e.is_dir ? 0 : e.size), 0) };
-    })();
-    const el = $('#prSize'); if (!el) return;
-    const parts = [st.files ? `${st.files.toLocaleString()} file${st.files === 1 ? '' : 's'}` : '', st.folders - (one && one.is_dir ? 1 : 0) > 0 || (!one && st.folders) ? `${(one && one.is_dir ? st.folders - 1 : st.folders).toLocaleString()} folder${st.folders === 1 ? '' : 's'}` : ''].filter(Boolean);
-    el.textContent = `${fmt(st.bytes)} (${st.bytes.toLocaleString()} bytes)` + (parts.length && !(one && !one.is_dir) ? ' · ' + parts.join(', ') : '');
-  } catch (e) { const el = $('#prSize'); if (el) el.textContent = errText(e); }
+/* ---------- Open with: the apps Windows suggests for a file type ----------
+   Cached briefly per extension, only to avoid two calls firing at once (the submenu prefetch and the user opening
+   it right after). Not cached longer than that: the default can change outside Block too (Windows Settings), so
+   a stale answer must not survive past the moment that triggered this lookup. */
+const owCache = new Map();
+const OW_CACHE_MS = 2000;
+const owApps = name => {
+  const k = extOf(name), now = Date.now(), hit = owCache.get(k);
+  if (!hit || now - hit.t > OW_CACHE_MS) owCache.set(k, { t: now, p: call('open_with_apps', { name }).catch(e => { owCache.delete(k); throw e; }) });
+  return owCache.get(k).p;
+};
+const appIcon = ic => !ic ? '<span class="ico"></span>' : ic.png ? `<img class="ico" src="data:image/png;base64,${ic.png}" alt="">` : shellIcon(ic);
+const copyNote = name => { if (isCloudLoc(S.view.loc)) toast(`Downloading ${name}… (a copy; changes are not uploaded)`); else if (!isPc(S.view.loc)) toast(`Opening ${name}… (a read-only copy; changes are not saved to the disk)`); };
+async function openWithApp(id) {
+  const f = selEntries()[0]; if (!f || f.is_dir) return;
+  copyNote(f.name);
+  try { await call('open_with_app', { location: S.view.loc, path: pstr(S.view.path), name: f.name, app: id }); } catch (e) { fail(e); }
 }
-$('#prOk').onclick = () => $('#ovProps').classList.remove('show');
+/* Windows' own Open with box. setDefault: only choose the app for this file type (Windows lets no program set it
+   silently; the user confirms there). Returns true unless cancelled. */
+async function openWithDialog(setDefault, at = { loc: S.view.loc, path: S.view.path, name: selEntries()[0]?.name }) {
+  if (!at.name) return false;
+  if (!setDefault) copyNote(at.name);
+  try {
+    const ok = await call('open_with_dialog', { location: at.loc, path: pstr(at.path), name: at.name, setDefault });
+    owCache.delete(extOf(at.name)); // the default may have changed
+    return ok;
+  } catch (e) { fail(e); return false; }
+}
+
+/* ---------- Block's own app picker ----------
+   mode 'open': open the file with the app picked (and, with the box ticked, make it the default);
+   mode 'default': only make it the default for the file's type. Resolves true when something was done. */
+const OW = {};
+async function owPicker(mode, at = { loc: S.view.loc, path: S.view.path, name: selEntries()[0]?.name }) {
+  if (!at.name) return false;
+  OW.done?.(false);
+  const ext = extOf(at.name), dot = ext ? '.' + ext : '';
+  Object.assign(OW, { mode, at, sel: null, custom: null, apps: [], done: null, toSettings: false });
+  $('#owWin').textContent = "Windows' list…"; $('#owWin').title = "Windows' own Open with box";
+  $('#owTitle').textContent = mode === 'default' ? `Open ${dot || 'these'} files with` : `Open ${at.name} with`;
+  $('#owOk').textContent = mode === 'default' ? 'Set as default' : 'Open';
+  $('#owAlwaysL').style.display = mode === 'default' || !ext ? 'none' : ''; // (dialog labels are display:block, which beats [hidden])
+  $('#owAlways').checked = false;
+  $('#owAlwaysT').textContent = `Always use this app to open ${dot} files`;
+  $('#owSearch').value = ''; $('#owNote').textContent = '';
+  $('#owList').innerHTML = '<div class="ow-sec">Loading…</div>'; $('#owOk').disabled = true;
+  $('#ovOw').classList.add('show'); setTimeout(() => $('#owSearch').focus(), 30);
+  const done = new Promise(res => OW.done = res);
+  try {
+    const r = await call('open_with_apps', { name: at.name, all: true });
+    if (OW.at !== at) return done;
+    OW.apps = r.apps;
+    OW.sel = (r.apps.find(a => a.default && !a.missing) || r.apps.find(a => !a.missing))?.id ?? null;
+    OW.protectedType = !!r.protected;
+    if (r.protected) owToSettings(dot);
+    owRender();
+  } catch (e) { $('#owList').innerHTML = `<div class="ow-sec">${esc(errText(e))}</div>`; }
+  return done;
+}
+function owRender() {
+  const q = $('#owSearch').value.trim().toLowerCase();
+  const fit = a => !q || a.name.toLowerCase().includes(q);
+  const row = a => `<div class="it${a.id === OW.sel ? ' on' : ''}${a.missing ? ' miss' : ''}" data-id="${esc(a.id)}" title="${a.missing ? 'Its program is no longer on this PC' : esc(a.program || a.id)}">${appIcon(a.icon)}<span>${esc(a.name)}</span>${a.default || a.missing ? `<span class="tag">${[a.default && 'current default', a.missing && 'not found'].filter(Boolean).join(' · ')}</span>` : ''}</div>`;
+  const rec = OW.apps.filter(a => a.recommended && fit(a)), other = OW.apps.filter(a => !a.recommended && fit(a));
+  $('#owList').innerHTML = (OW.custom ? '<div class="ow-sec">Picked</div>' + row(OW.custom) : '')
+    + (rec.length ? '<div class="ow-sec">Suggested</div>' + rec.map(row).join('') : '')
+    + (other.length ? '<div class="ow-sec">Other apps</div>' + other.map(row).join('') : '')
+    + (!rec.length && !other.length && !OW.custom ? '<div class="ow-sec">No app matches</div>' : '')
+    + '<div class="it" data-browse="1"><span class="ico"></span><span>Browse for an app on this PC…</span></div>';
+  const pick = owPick();
+  $('#owOk').disabled = !pick || !!pick.missing;
+}
+/* Windows lets no other program change the default for this type: say so, and offer Settings instead of a dead box */
+function owToSettings(dot) {
+  OW.toSettings = true;
+  $('#owNote').textContent = `Windows lets only its own Settings change the default app for ${dot} files, so Block cannot do it. You can still open this file with any app from the list.`;
+  $('#owWin').textContent = 'Open Windows Settings'; $('#owWin').title = 'Settings › Apps › Default apps';
+}
+const owPick = () => OW.custom && OW.sel === OW.custom.id ? OW.custom : OW.apps.find(a => a.id === OW.sel);
+const owClose = v => { $('#ovOw').classList.remove('show'); const d = OW.done; OW.done = null; OW.at = null; d?.(v); };
+$('#owList').onclick = async e => {
+  const it = e.target.closest('.it'); if (!it) return;
+  if (it.dataset.browse) {
+    const f = await T.dialog.open({ multiple: false, title: 'Choose an app', filters: [{ name: 'Programs', extensions: ['exe'] }] }).catch(() => null);
+    if (!f) return;
+    const path = typeof f === 'string' ? f : f.path;
+    OW.custom = { id: 'program:' + path, name: path.split(/[\\/]/).pop().replace(/\.exe$/i, ''), program: path, icon: null };
+    OW.sel = OW.custom.id; owRender(); return;
+  }
+  OW.sel = it.dataset.id; owRender();
+};
+$('#owList').ondblclick = e => { if (e.target.closest('.it[data-id]') && !$('#owOk').disabled) owGo(); };
+$('#owSearch').oninput = owRender;
+$('#owSearch').onkeydown = e => { if (e.key === 'Enter' && !$('#owOk').disabled) owGo(); };
+$('#owCancel').onclick = () => owClose(false);
+$('#owWin').onclick = async () => {
+  if (OW.toSettings) { try { await call('open_default_apps_settings'); } catch (e) { fail(e); } owClose(false); return; }
+  const { mode, at } = OW; owClose(await openWithDialog(mode === 'default', at));
+};
+$('#owOk').onclick = () => owGo();
+async function owGo() {
+  const { mode, at } = OW, a = owPick(); if (!a || !at) return;
+  const ext = extOf(at.name);
+  $('#owOk').disabled = true; $('#owNote').textContent = '';
+  try {
+    if (ext && (mode === 'default' || $('#owAlways').checked)) {
+      try {
+        await call('set_default_app', a.program ? { name: at.name, program: a.program } : { name: at.name, app: a.id });
+        owCache.delete(ext);
+        toast(`${a.name} now opens .${ext} files`);
+      } catch (e) {
+        if (e.kind !== 'Protected') throw e;
+        /* Windows keeps this type for itself: only its Settings page can change it */
+        owToSettings('.' + ext);
+        if (mode === 'default') { $('#owOk').disabled = true; return; }
+      }
+    }
+    if (mode === 'open') {
+      copyNote(at.name);
+      const where = { location: at.loc, path: pstr(at.path), name: at.name };
+      if (a.program) await call('open_with_program', { ...where, program: a.program });
+      else await call('open_with_app', { ...where, app: a.id });
+    }
+    owClose(true);
+  } catch (e) { $('#owNote').textContent = errText(e); $('#owOk').disabled = false; }
+}
+
+/* ---------- Properties: General / Details / Checksums ---------- */
+const PR = { tok: 0 };
+const prRow = (k, v, id) => `<tr><td>${k}</td><td${id ? ` id="${id}"` : ''}>${v}</td></tr>`;
+const prSep = '<tr class="pr-sep"><td colspan="2"></td></tr>';
+const prWhen = s => s ? new Date(s * 1000).toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+const prBytes = n => `${fmt(n)} (${n.toLocaleString()} bytes)`;
+const FOLDER_SVG = '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+function prTab(id) {
+  document.querySelectorAll('#prTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === id));
+  ['prGen', 'prDet', 'prSum'].forEach(t => $('#' + t).hidden = t !== id);
+}
+$('#prTabs').onclick = e => { const b = e.target.closest('button'); if (b && !b.hidden) prTab(b.dataset.t); };
+async function openProps() {
+  const tok = ++PR.tok;
+  const sel = selEntries(), names = sel.map(e => e.name);
+  /* the one item described: the selected one, or (nothing selected) the open folder itself */
+  const me = S.view.path.slice(-1)[0];
+  const one = sel.length === 1 ? { ...sel[0], at: S.view.path } : !sel.length && me ? { name: me, is_dir: true, at: S.view.path.slice(0, -1) } : null;
+  const isFile = !!one && !one.is_dir;
+  Object.assign(PR, { one, loc: S.view.loc, attrs: null, set: null, sums: null });
+  $('#prTitle').textContent = one ? one.name : sel.length ? `${sel.length} items` : (loc(S.view.loc)?.label || 'Folder');
+  $('#prIcon').innerHTML = !one || one.is_dir ? FOLDER_SVG : '';
+  if (isFile) loadIcon(extOf(one.name), true).then(u => { if (u && PR.tok === tok) $('#prIcon').innerHTML = `<img src="${u}" alt="">`; });
+  document.querySelectorAll('#prTabs button').forEach(b => b.hidden = b.dataset.t === 'prDet' ? !one : b.dataset.t === 'prSum' ? !isFile : false);
+  prTab('prGen');
+  const where = locLabel(S.view.loc, one ? one.at : S.view.path);
+  const ext = isFile ? extOf(one.name) : '';
+  $('#prBody').innerHTML =
+    prRow('Type', one ? esc(kindOf(one)) + (ext ? ` (.${esc(ext)})` : '') : sel.length ? 'Multiple items' : 'Drive')
+    + (isFile ? prRow('Opens with', '<div class="pr-row"><span class="pr-app" id="prApp">…</span><button class="btn sm" id="prChange">Change…</button></div>') : '')
+    + prSep
+    + prRow('Location', esc(where))
+    + prRow('Size', 'Calculating…', 'prSize')
+    + (isFile ? prRow('Size on disk', '…', 'prDisk') : one ? prRow('Contains', '…', 'prCount') : '')
+    + (one ? prSep + prRow('Created', '…', 'prCreated') + prRow('Modified', esc(one.mtime ? prWhen(one.mtime) : '…'), 'prModified') + prRow('Accessed', '…', 'prAccessed') : '')
+    + (one ? prSep + prRow('Attributes', '<span id="prAttrs">…</span>') : '')
+    + (isApfs(S.view.loc) ? prRow('Stored on', 'Mac disk (APFS)') : '');
+  $('#prDetBody').innerHTML = one ? prRow('Name', esc(one.name)) : '';
+  $('#prSum').innerHTML = isFile ? `<table class="props">${['MD5', 'SHA-256', 'SHA-512'].map(h => prRow(h, '—', 'prH' + h.replace('-', ''))).join('')}</table>
+    <div class="pr-row" style="margin-top:12px"><input class="text" id="prCmp" placeholder="Paste a checksum to compare" spellcheck="false"><button class="btn" id="prCalc">Calculate</button></div>
+    <div class="pr-note" id="prSumNote">${isPc(S.view.loc) ? '' : 'The file is copied to this PC first to be read.'}</div>` : '';
+  $('#ovProps').classList.add('show');
+  if (isFile) {
+    const showApp = () => owApps(one.name).then(r => {
+      if (PR.tok !== tok) return;
+      const d = r.apps.find(a => a.default);
+      $('#prApp').innerHTML = d ? appIcon(d.icon) + esc(d.name) + (d.missing ? ' <span class="pr-bad" title="Its program is no longer on this PC, so these files do not open. Pick another app.">(not found)</span>' : '') : r.default ? esc(r.default) : '<span style="color:var(--muted)">No app chosen</span>';
+    }).catch(() => { if (PR.tok === tok) $('#prApp').textContent = '—'; });
+    showApp();
+    $('#prChange').onclick = async () => { if (await owPicker('default', { loc: PR.loc, path: one.at, name: one.name })) showApp(); };
+    $('#prCalc').onclick = () => prChecksums(tok);
+    $('#prCmp').oninput = prCompare;
+  }
+  /* The aggregate size (folders summed recursively) is the slow part on a Mac disk, and it holds the volume lock
+     while it runs, so it is started only AFTER the one quick lookup below, never before it. */
+  const sumSize = () => {
+    const statsP = sel.length ? call('item_stats', { location: S.view.loc, path: pstr(S.view.path), names })
+      : one ? call('item_stats', { location: S.view.loc, path: pstr(one.at), names: [one.name] })
+      : Promise.resolve({ files: S.entries.filter(e => !e.is_dir).length, folders: S.entries.filter(e => e.is_dir).length, bytes: S.entries.reduce((a, e) => a + (e.is_dir ? 0 : e.size), 0) });
+    statsP.then(st => {
+      if (PR.tok !== tok) return;
+      const folders = one && one.is_dir ? st.folders - 1 : st.folders;
+      const parts = [st.files ? `${st.files.toLocaleString()} file${st.files === 1 ? '' : 's'}` : '', folders > 0 ? `${folders.toLocaleString()} folder${folders === 1 ? '' : 's'}` : ''].filter(Boolean);
+      $('#prSize').textContent = prBytes(st.bytes) + (!one && parts.length ? ' · ' + parts.join(', ') : '');
+      if ($('#prCount')) $('#prCount').textContent = parts.join(', ') || 'Empty';
+    }).catch(e => { if (PR.tok === tok) $('#prSize').textContent = errText(e); });
+  };
+  if (!one) { sumSize(); return; }
+  /* dates, attributes, size on disk and Windows' Details — one quick lookup */
+  try {
+    const d = await call('item_details', { location: S.view.loc, path: pstr(one.at), name: one.name });
+    if (PR.tok !== tok) return;
+    const set = (id, v) => { const el = $('#' + id); if (el) el.textContent = v; };
+    set('prCreated', d.created ? prWhen(d.created) : 'Not known here');
+    set('prModified', d.modified ? prWhen(d.modified) : '—');
+    set('prAccessed', d.accessed ? prWhen(d.accessed) : 'Not known here');
+    set('prDisk', d.on_disk != null ? prBytes(d.on_disk) : 'Not known here');
+    if (isFile) $('#prSize').textContent = prBytes(d.size || 0); // a file's size is already known; no folder walk
+    PR.attrs = { readonly: !!d.readonly, hidden: !!d.hidden };
+    PR.set = { ...PR.attrs };
+    const box = (k, label) => `<label class="pr-attr${d.editable ? '' : ' dis'}"><input type="checkbox" data-attr="${k}"${d[k] ? ' checked' : ''}${d.editable ? '' : ' disabled'}> ${label}</label>`;
+    const extra = ['system', 'compressed', 'encrypted', 'archive'].filter(k => d[k]).map(k => k[0].toUpperCase() + k.slice(1));
+    $('#prAttrs').innerHTML = (one.is_dir ? '' : box('readonly', 'Read-only')) + box('hidden', 'Hidden')
+      + (extra.length ? `<div class="pr-note" style="margin-top:6px">Also: ${extra.join(', ')}</div>` : '')
+      + (d.editable ? '' : '<div class="pr-note" style="margin-top:6px">Can only be changed for files on this PC.</div>');
+    document.querySelectorAll('#prAttrs input').forEach(i => i.onchange = () => { PR.set[i.dataset.attr] = i.checked; });
+    /* Details: Explorer's own list for items on this PC, else what Block knows */
+    $('#prDetBody').innerHTML = d.props && d.props.length
+      ? d.props.map(p => p.heading ? `<tr class="pr-h"><td colspan="2">${esc(p.label)}</td></tr>` : prRow(esc(p.label), esc(p.value))).join('')
+      : prRow('Name', esc(one.name)) + prRow('Type', esc(kindOf(one))) + (one.is_dir ? '' : prRow('Size', prBytes(d.size || 0))) + prRow('Modified', esc(prWhen(d.modified))) + prRow('Location', esc(where))
+        + (isPc(S.view.loc) ? '' : '<tr><td colspan="2"><div class="pr-note">Windows adds more details (author, dimensions, duration…) only for files on this PC.</div></td></tr>');
+  } catch (e) {
+    if (PR.tok === tok) $('#prDetBody').innerHTML = prRow('Name', esc(one.name)) + `<tr><td colspan="2"><div class="pr-note">${esc(errText(e))}</div></td></tr>`;
+  }
+  if (one.is_dir) sumSize(); // only a folder needs the recursive walk, and only after the quick lookup is done
+}
+async function prChecksums(tok) {
+  const one = PR.one; if (!one) return;
+  $('#prCalc').disabled = true; $('#prSumNote').textContent = 'Reading the file…';
+  try {
+    const h = await call('item_checksums', { location: PR.loc, path: pstr(one.at), name: one.name });
+    if (PR.tok !== tok) return;
+    PR.sums = h;
+    $('#prHMD5').innerHTML = `<span class="pr-hash" title="Click to copy">${h.md5}</span>`;
+    $('#prHSHA256').innerHTML = `<span class="pr-hash" title="Click to copy">${h.sha256}</span>`;
+    $('#prHSHA512').innerHTML = `<span class="pr-hash" title="Click to copy">${h.sha512}</span>`;
+    $('#prSumNote').textContent = 'Click a checksum to copy it.';
+    document.querySelectorAll('#prSum .pr-hash').forEach(el => el.onclick = () => navigator.clipboard.writeText(el.textContent).then(() => toast('Checksum copied')).catch(() => { }));
+    prCompare();
+  } catch (e) { if (PR.tok === tok) $('#prSumNote').textContent = errText(e); }
+  finally { if (PR.tok === tok) $('#prCalc').disabled = false; }
+}
+function prCompare() {
+  const v = ($('#prCmp')?.value || '').trim().toLowerCase().replace(/\s+/g, '');
+  const els = [...document.querySelectorAll('#prSum .pr-hash')];
+  els.forEach(el => el.classList.remove('pr-ok'));
+  if (!v || !PR.sums) return;
+  const hit = els.find(el => el.textContent === v);
+  if (hit) { hit.classList.add('pr-ok'); $('#prSumNote').innerHTML = '<span class="pr-ok">✓ Matches</span>'; }
+  else $('#prSumNote').innerHTML = '<span class="pr-bad">✗ Does not match any of these</span>';
+}
+const prClose = () => { PR.tok++; $('#ovProps').classList.remove('show'); };
+$('#prCancel').onclick = prClose;
+$('#prOk').onclick = async () => {
+  const { one, attrs, set } = PR;
+  if (one && attrs && set && (attrs.readonly !== set.readonly || attrs.hidden !== set.hidden)) {
+    try { await call('set_item_attributes', { location: PR.loc, path: pstr(one.at), name: one.name, readonly: set.readonly, hidden: set.hidden }); }
+    catch (e) { fail(e); return; }
+    toast('Attributes saved');
+  }
+  prClose();
+};
 document.addEventListener('click', () => $('#ctx').style.display = 'none');
 function doCopy() {
   if (S.results) {

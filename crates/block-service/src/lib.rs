@@ -1156,21 +1156,7 @@ impl Service {
         #[cfg(windows)]
         {
             let verb = if with { "openas" } else { "open" };
-            let target = match parse_loc(location)? {
-                Loc::Pc(d) => Self::pc_path(&d, &join(&clean_rel(path)?, name))?,
-                _ => {
-                    let dir = std::env::temp_dir().join("block-open").join(self.inner.next_job.fetch_add(1, Ordering::SeqCst).to_string());
-                    std::fs::create_dir_all(&dir)?;
-                    self.pull_to_pc(location, &clean_rel(path)?, &[(name.to_string(), name.to_string())], &dir, &NoProgress, &CancelToken::new())?;
-                    let f = dir.join(name);
-                    if let Ok(md) = std::fs::metadata(&f) {
-                        let mut perm = md.permissions();
-                        perm.set_readonly(true);
-                        let _ = std::fs::set_permissions(&f, perm);
-                    }
-                    f
-                }
-            };
+            let (target, _) = self.local_file(location, path, name)?;
             block_win::shell::execute(verb, &target.to_string_lossy(), None).map_err(|m| ServiceError::new("Io", m))
         }
         #[cfg(not(windows))]
@@ -1179,6 +1165,231 @@ impl Service {
             Err(ServiceError::new("Unsupported", "opening files is Windows-only"))
         }
     }
+
+    /// A path on this PC for the item: the file itself on a PC drive, else a fresh read-only copy in the temp folder.
+    #[cfg(windows)]
+    fn local_file(&self, location: &str, path: &str, name: &str) -> SResult<(PathBuf, bool)> {
+        if let Loc::Pc(d) = parse_loc(location)? {
+            return Ok((Self::pc_path(&d, &join(&clean_rel(path)?, name))?, false));
+        }
+        let dir = std::env::temp_dir().join("block-open").join(self.inner.next_job.fetch_add(1, Ordering::SeqCst).to_string());
+        std::fs::create_dir_all(&dir)?;
+        self.pull_to_pc(location, &clean_rel(path)?, &[(name.to_string(), name.to_string())], &dir, &NoProgress, &CancelToken::new())?;
+        let f = dir.join(name);
+        if let Ok(md) = std::fs::metadata(&f) {
+            let mut perm = md.permissions();
+            perm.set_readonly(true);
+            let _ = std::fs::set_permissions(&f, perm);
+        }
+        Ok((f, true))
+    }
+
+    /// The apps Windows suggests for this file's type, the default first, with icons; and the default app's name.
+    pub fn open_with_apps(&self, name: &str, all: bool) -> SResult<Value> {
+        #[cfg(windows)]
+        {
+            use block_win::assoc::{self, AppIcon};
+            let ext = assoc::ext_of(name);
+            let apps: Vec<Value> = assoc::apps_for(&ext, all)
+                .into_iter()
+                .map(|a| {
+                    let icon = match a.icon {
+                        Some(AppIcon::Png(d)) if d.len() < 256 << 10 => json!({"png": b64(&d)}),
+                        Some(AppIcon::Rgba(ic)) if ic.w <= 256 && ic.h <= 256 => json!({"w": ic.w, "h": ic.h, "rgba": b64(&ic.data)}),
+                        _ => Value::Null,
+                    };
+                    json!({"id": a.id, "name": a.name, "default": a.default, "missing": a.missing, "recommended": a.recommended, "icon": icon})
+                })
+                .collect();
+            Ok(json!({"ext": ext, "apps": apps, "default": assoc::default_app_name(&ext), "protected": block_win::userchoice::protected(&ext)}))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (name, all);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Make an app from [`Self::open_with_apps`] (`app` = its id), or a program picked by hand (`program` = path
+    /// of an .exe), the default for files of this name's type. Error kind "Protected" when Windows does not let
+    /// programs change it (then only Windows' own Open with box can).
+    pub fn set_default_app(&self, name: &str, app: Option<&str>, program: Option<&str>) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            use block_win::{assoc, userchoice};
+            let ext = assoc::ext_of(name);
+            if ext.is_empty() {
+                return Err(ServiceError::new("Unsupported", "Files without an extension have no default app."));
+            }
+            let progid = match (app, program) {
+                (_, Some(exe)) => userchoice::register_program(Path::new(exe)).map_err(|m| ServiceError::new("Io", m))?,
+                (Some(id), None) => {
+                    let a = assoc::apps_for(&ext, true).into_iter().find(|a| a.id == id).ok_or_else(|| ServiceError::new("Io", "That app is no longer registered for this file type."))?;
+                    userchoice::progid_for(&ext, &a.id, &a.name).ok_or_else(|| ServiceError::new("Unsupported", format!("{} cannot be made the default from here.", a.name)))?
+                }
+                (None, None) => return Err(ServiceError::new("Io", "no app given")),
+            };
+            match userchoice::set_default(&ext, &progid) {
+                Ok(()) => Ok(()),
+                Err(Ok(userchoice::Refused)) => Err(ServiceError::new("Protected", format!("Windows does not let other programs change the default app for {ext} files."))),
+                Err(Err(m)) => Err(ServiceError::new("Io", m)),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (name, app, program);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Windows Settings, Default apps (the one place Windows lets the default for protected types such as .pdf change).
+    pub fn open_default_apps_settings(&self) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            block_win::shell::execute("open", "ms-settings:defaultapps", None).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Open the item with a program picked by hand (an .exe path).
+    pub fn open_with_program(&self, location: &str, path: &str, name: &str, program: &str) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            let (f, _) = self.local_file(location, path, name)?;
+            std::process::Command::new(program).arg(&f).spawn().map_err(|e| ServiceError::new("Io", format!("could not start {program}: {e}")))?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name, program);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Open the item with one app from [`Self::open_with_apps`].
+    pub fn open_with_app(&self, location: &str, path: &str, name: &str, app: &str) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            let (f, _) = self.local_file(location, path, name)?;
+            block_win::assoc::open_with(&f, app).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name, app);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Windows' Open with box over the app window (`owner`). `set_default`: choose the app for this file type
+    /// without opening the file (the only way Windows lets a program change the default app). False = cancelled.
+    pub fn open_with_dialog(&self, location: &str, path: &str, name: &str, owner: isize, set_default: bool) -> SResult<bool> {
+        #[cfg(windows)]
+        {
+            let (f, _) = self.local_file(location, path, name)?;
+            block_win::assoc::open_with_dialog(&f, owner, set_default).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name, owner, set_default);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Everything the Properties box shows for one item: dates, size on disk, attributes, and for items on this
+    /// PC the Details list Explorer shows.
+    pub fn item_details(&self, location: &str, path: &str, name: &str) -> SResult<Value> {
+        let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        match parse_loc(location)? {
+            Loc::Pc(d) => {
+                let p = Self::pc_path(&d, &join(&clean_rel(path)?, name))?;
+                let md = std::fs::metadata(&p)?;
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    let a = md.file_attributes();
+                    let on_disk = if md.is_dir() { None } else { block_win::assoc::size_on_disk(&p) };
+                    let props: Vec<Value> = block_win::assoc::details(&p).into_iter().map(|d| json!({"heading": d.heading, "label": d.label, "value": d.value})).collect();
+                    Ok(json!({
+                        "full": p.to_string_lossy(), "dir": md.is_dir(), "size": md.len(), "on_disk": on_disk,
+                        "created": secs(md.created()), "modified": secs(md.modified()), "accessed": secs(md.accessed()),
+                        "readonly": a & 0x1 != 0, "hidden": a & 0x2 != 0, "system": a & 0x4 != 0, "archive": a & 0x20 != 0,
+                        "compressed": a & 0x800 != 0, "encrypted": a & 0x4000 != 0, "editable": true, "props": props,
+                    }))
+                }
+                #[cfg(not(windows))]
+                Ok(json!({"full": p.to_string_lossy(), "dir": md.is_dir(), "size": md.len(), "modified": secs(md.modified()), "editable": false, "props": []}))
+            }
+            Loc::Cloud => {
+                // other places only know what their listing says
+                let e = self.list_dir(location, path)?.into_iter().find(|e| e.name == name).ok_or_else(|| ServiceError::new("Io", "That item is no longer there."))?;
+                Ok(json!({"dir": e.is_dir, "size": e.size, "modified": (e.mtime != 0).then_some(e.mtime), "editable": false, "props": []}))
+            }
+            _ => {
+                // Mac disks and vaults: one lookup for this item (listing its folder costs one read per item in it)
+                let vol = self.vol(location)?;
+                let (_, e) = vol.lock().unwrap().stat(&join(&clean_rel(path)?, name))?.ok_or_else(|| ServiceError::new("Io", "That item is no longer there."))?;
+                Ok(json!({"dir": e.is_dir(), "size": e.size, "modified": (e.mtime != 0).then_some(e.mtime), "editable": false, "props": []}))
+            }
+        }
+    }
+
+    /// Read-only / Hidden, for items on this PC.
+    pub fn set_item_attributes(&self, location: &str, path: &str, name: &str, readonly: bool, hidden: bool) -> SResult<()> {
+        let Loc::Pc(d) = parse_loc(location)? else { return Err(ServiceError::new("Unsupported", "Attributes can only be changed for files on this PC.")) };
+        let p = Self::pc_path(&d, &join(&clean_rel(path)?, name))?;
+        #[cfg(windows)]
+        {
+            Ok(block_win::assoc::set_attributes(&p, readonly, hidden)?)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (p, readonly, hidden);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// MD5, SHA-256 and SHA-512 of a file. Files not on this PC are copied to the temp folder first.
+    pub fn item_checksums(&self, location: &str, path: &str, name: &str) -> SResult<Value> {
+        use sha2::Digest;
+        #[cfg(windows)]
+        let (f, temp) = self.local_file(location, path, name)?;
+        #[cfg(not(windows))]
+        let (f, temp) = match parse_loc(location)? {
+            Loc::Pc(d) => (Self::pc_path(&d, &join(&clean_rel(path)?, name))?, false),
+            _ => return Err(ServiceError::new("Unsupported", "Windows-only")),
+        };
+        let r = (|| -> std::io::Result<Value> {
+            let mut file = std::fs::File::open(&f)?;
+            let (mut m5, mut s256, mut s512) = (md5::Md5::new(), sha2::Sha256::new(), sha2::Sha512::new());
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = std::io::Read::read(&mut file, &mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                m5.update(&buf[..n]);
+                s256.update(&buf[..n]);
+                s512.update(&buf[..n]);
+            }
+            Ok(json!({"md5": common::hex(&m5.finalize()), "sha256": common::hex(&s256.finalize()), "sha512": common::hex(&s512.finalize())}))
+        })();
+        if temp {
+            if let Some(dir) = f.parent() {
+                if let Ok(md) = std::fs::metadata(&f) {
+                    let mut perm = md.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perm.set_readonly(false);
+                    let _ = std::fs::set_permissions(&f, perm);
+                }
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+        Ok(r?)
+    }
+
 
     /// Show a PC item in an Explorer window.
     pub fn reveal_item(&self, location: &str, path: &str, name: &str) -> SResult<()> {
@@ -1280,10 +1491,9 @@ impl Service {
                 let vol = self.vol(location)?;
                 let mut vol = vol.lock().unwrap();
                 let base = clean_rel(path)?;
-                let listing = vol.listdir(&base)?;
                 for n in names {
-                    let key = common::key(n);
-                    let Some(e) = listing.iter().find(|e| common::key(&e.name) == key) else { continue };
+                    // one lookup per item, not a listing of the whole folder (one read per item in it)
+                    let Some((_, e)) = vol.stat(&join(&base, n))? else { continue };
                     if e.is_dir() {
                         folders += 1;
                         for s in vol.tree(&join(&base, n))?.values() {

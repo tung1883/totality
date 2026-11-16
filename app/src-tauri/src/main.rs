@@ -228,6 +228,59 @@ fn open_item(s: St, location: String, path: String, name: String, with: bool) ->
 }
 
 #[tauri::command(async)]
+fn open_with_apps(s: St, name: String, all: Option<bool>) -> SResult<Value> {
+    s.svc.open_with_apps(&name, all.unwrap_or(false))
+}
+
+#[tauri::command(async)]
+fn set_default_app(s: St, name: String, app: Option<String>, program: Option<String>) -> SResult<()> {
+    s.svc.set_default_app(&name, app.as_deref(), program.as_deref())
+}
+
+#[tauri::command(async)]
+fn open_default_apps_settings(s: St) -> SResult<()> {
+    s.svc.open_default_apps_settings()
+}
+
+#[tauri::command(async)]
+fn open_with_program(s: St, location: String, path: String, name: String, program: String) -> SResult<()> {
+    s.svc.open_with_program(&location, &path, &name, &program)
+}
+
+#[tauri::command(async)]
+fn open_with_app(s: St, location: String, path: String, name: String, app: String) -> SResult<()> {
+    s.svc.open_with_app(&location, &path, &name, &app)
+}
+
+/// Windows' Open with box, owned by the app window. `set_default`: only choose the default app.
+#[tauri::command(async)]
+fn open_with_dialog(s: St, window: tauri::WebviewWindow, location: String, path: String, name: String, set_default: bool) -> SResult<bool> {
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = window;
+        0
+    };
+    s.svc.open_with_dialog(&location, &path, &name, owner, set_default)
+}
+
+#[tauri::command(async)]
+fn item_details(s: St, location: String, path: String, name: String) -> SResult<Value> {
+    s.svc.item_details(&location, &path, &name)
+}
+
+#[tauri::command(async)]
+fn set_item_attributes(s: St, location: String, path: String, name: String, readonly: bool, hidden: bool) -> SResult<()> {
+    s.svc.set_item_attributes(&location, &path, &name, readonly, hidden)
+}
+
+#[tauri::command(async)]
+fn item_checksums(s: St, location: String, path: String, name: String) -> SResult<Value> {
+    s.svc.item_checksums(&location, &path, &name)
+}
+
+#[tauri::command(async)]
 fn shell_menu_items(s: St, location: String, path: String, names: Vec<String>) -> SResult<Value> {
     s.svc.shell_menu_items(&location, &path, &names)
 }
@@ -418,6 +471,15 @@ fn main() {
             disconnect,
             open_image,
             forget_image,
+            open_with_apps,
+            open_with_app,
+            set_default_app,
+            open_with_program,
+            open_default_apps_settings,
+            open_with_dialog,
+            item_details,
+            set_item_attributes,
+            item_checksums,
             vera_open,
             vera_choices,
             vera_make_keyfile,
