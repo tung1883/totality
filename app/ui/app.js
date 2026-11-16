@@ -101,6 +101,7 @@ async function loadDir() {
 async function go(id, path, push = true) {
   if (!(await ensureConnected(id))) return;
   S.view = { loc: id, path: [...path] }; S.sel.clear(); S.last = null; S.filter = ''; S.q = ''; S.results = null; S.rs.clear(); $('#search').value = '';
+  kbCursor = kbAnchor = null; // a new folder's rows have nothing to do with wherever the arrow keys were
   if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
   await loadDir(); renderAll();
 }
@@ -479,6 +480,50 @@ function renderStatus() {
   const l = loc(S.view.loc);
   $('#stFree').textContent = l && l.free != null ? `${fmt(l.free)} free of ${fmt(l.total)}` : '';
   $('#btnPaste').classList.toggle('off', !S.clip);
+}
+/* ---------- arrow-key movement in the list ----------
+   `kbCursor` is where the arrow keys currently are, independent of the click-based anchor (`S.last`), so that
+   holding Shift and pressing an arrow repeatedly keeps growing the selection from the same starting point
+   instead of from wherever the previous press left off. `kbAnchor` is that starting point, and is only set
+   while a Shift-extension is in progress; a plain arrow move (or a click, detected below) clears it. */
+let kbCursor = null, kbAnchor = null;
+function gridCols() {
+  const rows = $$('#list .row');
+  if (rows.length < 2) return 1;
+  const top0 = rows[0].offsetTop;
+  let n = 0;
+  for (const r of rows) { if (r.offsetTop !== top0) break; n++; }
+  return Math.max(1, n);
+}
+function navIndex(all) {
+  const lastIdx = S.last && all.includes(S.last) ? all.indexOf(S.last) : -1;
+  if (kbAnchor == null && lastIdx >= 0 && lastIdx !== kbCursor) kbCursor = lastIdx; // the selection moved some other way (a click) since the last arrow press
+  if (kbCursor != null && kbCursor >= 0 && kbCursor < all.length) return kbCursor;
+  if (lastIdx >= 0) return lastIdx;
+  const sel = [...S.sel].map(n => all.indexOf(n)).filter(i => i >= 0).sort((a, b) => a - b);
+  return sel.length ? sel[sel.length - 1] : -1;
+}
+function moveSel(delta, extend) {
+  if (S.results) return;
+  const rows = $$('#list .row'); if (!rows.length) return;
+  const all = rows.map(r => r.dataset.n);
+  const cur = navIndex(all);
+  const next = cur < 0 ? (delta > 0 ? 0 : all.length - 1) : Math.min(all.length - 1, Math.max(0, cur + delta));
+  kbCursor = next;
+  if (extend) {
+    if (kbAnchor == null) kbAnchor = cur < 0 ? next : cur;
+    S.sel = new Set(all.slice(Math.min(kbAnchor, next), Math.max(kbAnchor, next) + 1));
+  } else {
+    kbAnchor = null;
+    S.sel = new Set([all[next]]);
+    S.last = all[next];
+  }
+  /* a full renderList() (innerHTML rebuild + re-binding every row + the thumbnail watcher) per keystroke is fine
+     for a click, but arrow-key auto-repeat can fire 20-30 of these a second, and that's where it visibly lagged;
+     only the highlighted row(s) actually changed, so just flip the one CSS class instead. */
+  rows.forEach(r => r.classList.toggle('sel', S.sel.has(r.dataset.n)));
+  renderStatus(); prefetchShell();
+  rows[next]?.scrollIntoView({ block: 'nearest' });
 }
 function renderList() {
   if (S.results) return renderResults();
@@ -977,15 +1022,18 @@ function doPaste() {
   if (S.clip.loc === S.view.loc && pstr(S.clip.path) === pstr(S.view.path)) { toast('Already in this folder'); return; }
   startTransfer(S.clip.loc, S.clip.path, S.clip.names, S.view.loc, S.view.path);
 }
+const ARROWS = { ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1 };
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (document.querySelector('.overlay.show')) return; // a dialog owns the keyboard while it's open
   if ((e.ctrlKey || e.metaKey) && e.key === 'c') doCopy();
   if ((e.ctrlKey || e.metaKey) && e.key === 'v') doPaste();
-  if (e.key === ' ' && S.sel.size === 1 && !S.results && isCloudLoc(S.view.loc) && !document.querySelector('.overlay.show')) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
+  if (e.key === ' ' && S.sel.size === 1 && !S.results && isCloudLoc(S.view.loc)) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
   if (e.key === 'Delete') askDelete();
   if (e.key === 'F5') refreshAll();
   if (S.results) return;
-  if (e.key === 'Enter' && e.altKey) { e.preventDefault(); openProps(); }
+  if (ARROWS[e.key]) { e.preventDefault(); const cols = S.grid ? gridCols() : 1; moveSel(e.key === 'ArrowUp' ? -cols : e.key === 'ArrowDown' ? cols : e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey); }
+  else if (e.key === 'Enter' && e.altKey) { e.preventDefault(); openProps(); }
   else if (e.key === 'Enter') openSel();
   else if (e.key === 'F2') openRename();
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); }
@@ -1083,6 +1131,7 @@ async function openCopyTo() {
   $('#ctCount').textContent = S.sel.size === 1 ? '“' + [...S.sel][0] + '”' : S.sel.size + ' items';
   $('#ctDisk').innerHTML = S.locs.map(l => `<option value="${esc(l.id)}" ${l.id === ct.loc ? 'selected' : ''}>${esc(l.label)}${l.kind === 'apfs' && !l.connected ? ' (not opened)' : ''}</option>`).join('');
   await drawCt(); $('#ovCopyTo').classList.add('show');
+  setTimeout(() => $('#ctOk').focus(), 30); // so Enter copies to the destination shown, same as clicking OK
 }
 async function drawCt() {
   if (!(await ensureConnected(ct.loc))) { ct.dirs = []; }
@@ -1113,6 +1162,7 @@ $('#newOk').onclick = doNew; $('#newName').onkeydown = e => { if (e.key === 'Ent
 function confirmDlg(title, body, yes, cb) {
   $('#cfTitle').textContent = title; $('#cfBody').innerHTML = body; $('#cfYes').textContent = yes; $('#ovConfirm').classList.add('show');
   $('#cfNo').onclick = () => $('#ovConfirm').classList.remove('show'); $('#cfYes').onclick = () => { $('#ovConfirm').classList.remove('show'); cb(); };
+  setTimeout(() => $('#cfYes').focus(), 30); // so Enter does the confirmed action (e.g. Delete), not whatever key the list would otherwise do with it
 }
 function askDelete() {
   if (!S.sel.size) { toast('Select something first'); return; }
