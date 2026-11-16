@@ -117,7 +117,9 @@ td.w{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;w
 .tn:hover{background:var(--glass3)}
 .tn.cur{background:var(--sel);border-color:var(--stroke2)}
 .tn.drop{background:var(--drop);border-color:var(--blue)}
-.tn .car{width:14px;text-align:center;color:var(--muted);flex:none;font-size:10px}
+.tn .car{width:14px;text-align:center;color:var(--muted);flex:none;display:inline-flex;align-items:center;justify-content:center}
+.tn .car svg{width:10px;height:10px;transition:transform .12s}
+.tn .car.open svg{transform:rotate(90deg)}
 .tn .lbl{overflow:hidden;text-overflow:ellipsis}
 .tn .free{margin-left:auto;color:var(--muted);font-size:11px;padding-left:8px}
 .fold{color:#ffc46b}
