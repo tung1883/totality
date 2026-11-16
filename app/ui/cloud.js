@@ -1,4 +1,18 @@
 /* Settings > Cloud: accounts as tiles, a slide-up sheet to add one or manage it. Talks to rclone through the cloud_* commands. */
+
+/* Every `.cl-sheet` (this one, plus the PNG-store and swarm "add account" panels, which share its CSS) slides up
+   from translateY(102%) over .22s inside `.dlg.settings`, which clips it with overflow:hidden — still a valid
+   scroll target even with no visible scrollbar. Focusing an input in there while the slide is still in progress
+   makes the browser "helpfully" scroll that whole container to reveal the (still off-screen) input, which looks
+   like the entire dialog jumping. Fixed once, here, for every focus call inside a `.cl-sheet`, present or future,
+   instead of relying on each call site to remember `{ preventScroll: true }`. */
+(() => {
+  const nativeFocus = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (opts) {
+    return this.closest?.('.cl-sheet') ? nativeFocus.call(this, { ...opts, preventScroll: true }) : nativeFocus.call(this, opts);
+  };
+})();
+
 const CL = { info: null, accounts: [], status: {}, providers: null, sheet: null, vals: {}, adv: false, busy: false, err: '', ok: '', encOpen: false, ev: {}, q: '', cat: 'All', checking: false };
 
 /* backends users do not pick directly (wrappers, test backends); encryption has its own switch */
@@ -119,8 +133,8 @@ async function clCheckAll(names) {
 function clSheet() {
   const sh = $('#clSheet'); const s = CL.sheet;
   sh.classList.toggle('show', !!s);
-  if (s) $('.dlg.settings').classList.add('sheeted');
-  else { setTimeout(() => { if (!CL.sheet) $('.dlg.settings').classList.remove('sheeted'); }, 230); sh.innerHTML = ''; return; }
+  $('.dlg.settings').classList.toggle('sheeted', !!s);
+  if (!s) { sh.innerHTML = ''; return; }
   if (s.mode === 'pick') clPick(sh); else if (s.mode === 'form') clForm(sh); else clAcct(sh);
 }
 const clClose = () => { if (CL.busy) return; CL.sheet = null; clSheet(); };
@@ -287,8 +301,8 @@ function pngDraw() {
 function pngSheet() {
   const sh = $('#pngSheet'); const s = PNG.sheet;
   sh.classList.toggle('show', !!s);
-  if (s) sh.closest('.dlg')?.classList.add('sheeted');
-  else { setTimeout(() => { if (!PNG.sheet) sh.closest('.dlg')?.classList.remove('sheeted'); }, 230); sh.innerHTML = ''; return; }
+  sh.closest('.dlg')?.classList.toggle('sheeted', !!s);
+  if (!s) { sh.innerHTML = ''; return; }
   if (s.mode === 'add') pngFormAdd(sh);
   else pngFormAcct(sh);
 }
@@ -365,8 +379,8 @@ function swDraw() {
 function swSheet() {
   const sh = $('#swSheet'); const s = SW.sheet;
   sh.classList.toggle('show', !!s);
-  if (s) sh.closest('.dlg')?.classList.add('sheeted');
-  else { setTimeout(() => { if (!SW.sheet) sh.closest('.dlg')?.classList.remove('sheeted'); }, 230); sh.innerHTML = ''; return; }
+  sh.closest('.dlg')?.classList.toggle('sheeted', !!s);
+  if (!s) { sh.innerHTML = ''; return; }
   if (s.mode === 'add') swFormAdd(sh);
   else swFormAcct(sh);
 }
