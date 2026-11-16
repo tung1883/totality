@@ -331,7 +331,10 @@ trait IndexSource: Send {
     /// (stable key naming the saved file, freshness stamp). A saved index with a different stamp is served
     /// while the source is rescanned.
     fn identity(&mut self) -> (String, u64);
-    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error>;
+    /// `old`, when given, is the index being served right now (the saved copy on a stale restart, or whatever a
+    /// forced rescan already had): a source that can tell an unchanged part of its volume from a changed one may
+    /// reuse it from there instead of reading it again. Ignoring it is always correct, just more work.
+    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize), old: Option<&Index>) -> Result<Index, Error>;
     /// What the previous index of this volume looked like (`Index::capacity_hint`), so the next scan can reserve room.
     fn size_hint(&mut self, _hint: (usize, usize, usize)) {}
     /// How the last `full_scan` read the volume.
@@ -359,7 +362,10 @@ impl IndexSource for ApfsSource {
         self.vol.lock().unwrap().identity()
     }
 
-    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error> {
+    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize), _old: Option<&Index>) -> Result<Index, Error> {
+        // APFS already has a real freshness signal (the container xid), so it is only ever rescanned when
+        // something genuinely changed; reusing `_old`'s unchanged parts too is a possible future improvement,
+        // not done here.
         let vol = &self.vol;
         Index::walk(
             uuid,
@@ -424,10 +430,12 @@ impl IndexSource for WalkSource {
         (self.key.clone(), stamp)
     }
 
-    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize)) -> Result<Index, Error> {
+    fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize), old: Option<&Index>) -> Result<Index, Error> {
         self.method = "walk";
         self.note.clear();
         if let Some(drive) = ntfs_drive(&self.opts, block_win::is_admin(), &self.root) {
+            // reads the $MFT directly: already fast regardless of how much changed, so there is nothing for
+            // `old` to usefully shortcut here (unlike the plain walk below)
             let opts = &self.opts;
             let r = with_progress(progress, |p| block_win::ntfs::scan(&drive, uuid, xid, opts, &|| cancel.is_cancelled(), p));
             match r {
@@ -440,7 +448,13 @@ impl IndexSource for WalkSource {
             }
         }
         let (root, opts) = (&self.root, &self.opts);
-        let res = with_progress(progress, |p| block_win::walk::walk(root, uuid, xid, opts, &|| cancel.is_cancelled(), p));
+        // a plain walk has to open and read every single folder; reusing whatever `old` already has for the
+        // ones that did not change (by their own modified time) is the difference between that and a rescan
+        // that mostly just confirms nothing moved
+        let res = match old {
+            Some(old) => with_progress(progress, |p| block_win::walk::walk_incremental(root, uuid, xid, opts, old, &|| cancel.is_cancelled(), p)),
+            None => with_progress(progress, |p| block_win::walk::walk(root, uuid, xid, opts, &|| cancel.is_cancelled(), p)),
+        };
         res.map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { Error::Cancelled } else { Error::Io(e) })
     }
 
@@ -2845,13 +2859,24 @@ impl Service {
         }
         let mut last = Instant::now();
         let scan_started = Instant::now();
-        let built = src.full_scan(&uuid, xid, &slot.cancel, &mut |n| {
-            if last.elapsed().as_millis() > 250 {
-                last = Instant::now();
-                let st = IndexStatus { location: loc.into(), state: if stale { "stale" } else { "building" }.into(), count: n, message: String::new(), ..Default::default() };
-                self.emit("index:update", json!(st));
-            }
-        });
+        // whatever the slot is already serving (the stale saved copy just loaded above, or an older scan still
+        // live during a forced rescan) is `full_scan`'s chance to skip the parts that did not actually change;
+        // held only for the scan itself, well clear of the write lock taken once it is done, below
+        let g = slot.idx.read().unwrap();
+        let built = src.full_scan(
+            &uuid,
+            xid,
+            &slot.cancel,
+            &mut |n| {
+                if last.elapsed().as_millis() > 250 {
+                    last = Instant::now();
+                    let st = IndexStatus { location: loc.into(), state: if stale { "stale" } else { "building" }.into(), count: n, message: String::new(), ..Default::default() };
+                    self.emit("index:update", json!(st));
+                }
+            },
+            g.as_ref(),
+        );
+        drop(g);
         match built {
             Ok(mut i) => {
                 i.compute_folder_sizes(); // folders carry the size of what is in them (size: and sorting see it)

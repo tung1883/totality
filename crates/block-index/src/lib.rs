@@ -434,6 +434,27 @@ impl Index {
         Ok(idx)
     }
 
+    /// A standalone copy of everything below `id` (not `id` itself), shaped like a walked folder fragment so it
+    /// can be reattached elsewhere with [`graft`](Self::graft) or [`merge`](Self::merge). Lets a rescan carry
+    /// an unchanged subtree over from the previous scan instead of reading it from disk again.
+    pub fn extract(&self, id: u32) -> Index {
+        let mut frag = Index::new(self.uuid.clone(), self.xid);
+        let mut map: HashMap<u32, u32> = HashMap::new();
+        map.insert(id, ROOT);
+        let mut stack = vec![id];
+        while let Some(p) = stack.pop() {
+            let np = map[&p];
+            for c in self.children(p) {
+                let nc = frag.push_a(np, self.name(c), self.is_dir(c), self.size.get(c as usize), self.mtime.get(c as usize), self.flags[c as usize] & ATTR_MASK);
+                map.insert(c, nc);
+                if self.is_dir(c) {
+                    stack.push(c);
+                }
+            }
+        }
+        frag
+    }
+
     /// Attach every item of `frag` (a walked folder) below `parent`.
     pub fn graft(&mut self, parent: u32, frag: &Index) {
         let mut map = vec![NONE; frag.parent.len()];

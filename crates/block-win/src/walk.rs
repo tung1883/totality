@@ -126,8 +126,16 @@ pub(crate) fn unix_secs(filetime: u64) -> i64 {
     (filetime / 10_000_000) as i64 - 11_644_473_600
 }
 
+/// How many folders were actually read from disk by `list`, this process lifetime (tests only: proves the
+/// incremental walk really does skip the folders it claims to, independent of how fast this machine's disk
+/// happens to be right now).
+#[cfg(test)]
+pub(crate) static DIR_READS: AtomicU64 = AtomicU64::new(0);
+
 /// One level of `dir`. `None` when the folder cannot be read (access denied, vanished): it is simply left out.
 fn list(dir: &Path, rules: &Rules, at_root: bool) -> Option<Vec<Entry>> {
+    #[cfg(test)]
+    DIR_READS.fetch_add(1, Ordering::Relaxed);
     let mut out = Vec::new();
     for ent in std::fs::read_dir(dir).ok()?.flatten() {
         let Ok(md) = ent.metadata() else { continue };
@@ -194,14 +202,29 @@ impl Filter {
     }
 }
 
+/// A job's 4th field: the id in `old` (the previous scan) that this folder corresponds to, when one is known.
+/// `None` once a path has no match there any more (new folder, renamed, or `old` not used at all).
 struct Queue {
-    jobs: VecDeque<(PathBuf, u32, bool)>,
+    jobs: VecDeque<(PathBuf, u32, bool, Option<u32>)>,
     busy: usize,
 }
 
 /// Walk `root` into a new index (`uuid`/`xid` are stored in it as given). `cancelled` is polled between folders
 /// (an `Interrupted` error comes back once it is true); `progress` gets the item count about every 150 ms.
 pub fn walk(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(usize) + Sync)) -> io::Result<Index> {
+    walk_impl(root, uuid, xid, opts, None, cancelled, progress)
+}
+
+/// Like [`walk`], but a folder whose own modified time still matches `old` (the previous scan) is carried over
+/// from there (via [`Index::extract`] + [`Index::graft`]) instead of being read from disk; the same check runs
+/// again inside every folder that *did* change, so only what actually changed costs any I/O. A rename is not
+/// recognised as "unchanged" (it's matched by name, not by identity), so a renamed folder is read fresh like a
+/// new one — correct, just not free. Everything else behaves exactly like `walk`.
+pub fn walk_incremental(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, old: &Index, cancelled: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(usize) + Sync)) -> io::Result<Index> {
+    walk_impl(root, uuid, xid, opts, Some(old), cancelled, progress)
+}
+
+fn walk_impl(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, old: Option<&Index>, cancelled: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(usize) + Sync)) -> io::Result<Index> {
     let root = extended(root);
     std::fs::read_dir(&root)?; // report an unreadable root as an error instead of an empty index
     let rules = Rules::new(opts);
@@ -211,7 +234,8 @@ pub fn walk(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(
     }
     idx.built_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let index = Mutex::new(idx);
-    let queue = Mutex::new(Queue { jobs: VecDeque::from([(root, 0u32, true)]), busy: 0 });
+    let root_old = old.map(|_| block_index::ROOT);
+    let queue = Mutex::new(Queue { jobs: VecDeque::from([(root, 0u32, true, root_old)]), busy: 0 });
     let wake = Condvar::new();
     let stop = AtomicBool::new(false);
     let started = Instant::now();
@@ -241,7 +265,7 @@ pub fn walk(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(
                             q = wake.wait(q).unwrap();
                         }
                     };
-                    let Some((dir, id, at_root)) = job else { return };
+                    let Some((dir, id, at_root, old_id)) = job else { return };
                     if cancelled() {
                         stop.store(true, Ordering::Relaxed);
                     }
@@ -250,9 +274,19 @@ pub fn walk(root: &Path, uuid: &str, xid: u64, opts: &WalkOptions, cancelled: &(
                         if let Some(entries) = list(&dir, &rules, at_root) {
                             let mut ix = index.lock().unwrap();
                             for e in entries {
+                                // a folder `old` still has, unmoved, unrenamed, with the same modified time: its
+                                // whole subtree is reused wholesale and never touches the disk again. The lookup
+                                // only runs for directories: a file has no children to pass it down to, and it
+                                // can be a sizeable fraction of a folder's entries, where it would buy nothing.
+                                let old_here = if e.is_dir { old_id.and_then(|p| old.unwrap().child(p, &e.name)).filter(|&o| old.unwrap().is_dir(o)) } else { None };
+                                if e.is_dir && e.enter && old_here.is_some_and(|o| old.unwrap().meta(o).1 == e.mtime) {
+                                    let cid = ix.add_attrs(id, &e.name, e.is_dir, e.size, e.mtime, e.attrs);
+                                    ix.graft(cid, &old.unwrap().extract(old_here.unwrap()));
+                                    continue;
+                                }
                                 let cid = ix.add_attrs(id, &e.name, e.is_dir, e.size, e.mtime, e.attrs);
                                 if e.enter {
-                                    next.push((dir.join(&e.name), cid, false));
+                                    next.push((dir.join(&e.name), cid, false, old_here));
                                 }
                             }
                             let n = ix.count();
@@ -368,6 +402,83 @@ mod tests {
         let r = walk(&root, "t", 1, &WalkOptions::default(), &|| true, &|_| {});
         assert!(matches!(r, Err(e) if e.kind() == io::ErrorKind::Interrupted));
         assert!(t.elapsed().as_secs() < 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn incremental_reuses_unchanged_subtree_and_catches_real_changes() {
+        let root = scratch("incr");
+        std::fs::create_dir_all(root.join("untouched/sub")).unwrap();
+        std::fs::write(root.join("untouched/a.txt"), b"same").unwrap();
+        std::fs::write(root.join("untouched/sub/b.txt"), b"same too").unwrap();
+        std::fs::create_dir_all(root.join("changing")).unwrap();
+        std::fs::write(root.join("changing/c.txt"), b"before").unwrap();
+        std::fs::write(root.join("changing/to-delete.txt"), b"gone soon").unwrap();
+
+        let old = walk(&root, "t", 1, &WalkOptions::default(), &no_cancel, &|_| {}).unwrap();
+        let old_sub_file = old.find("untouched/sub/b.txt").unwrap();
+        let (old_size, old_mtime) = old.meta(old_sub_file);
+
+        // give "changing"'s own mtime a chance to actually move forward a whole second before touching it
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::remove_file(root.join("changing/to-delete.txt")).unwrap();
+        std::fs::write(root.join("changing/d-new.txt"), b"after").unwrap();
+        // "untouched" and everything in it is never touched at all
+
+        let incr = walk_incremental(&root, "t", 2, &WalkOptions::default(), &old, &no_cancel, &|_| {}).unwrap();
+        let fresh = walk(&root, "t", 2, &WalkOptions::default(), &no_cancel, &|_| {}).unwrap();
+        assert_eq!(names(&incr), names(&fresh), "incremental walk disagrees with a fresh one");
+        assert!(!names(&incr).iter().any(|p| p.ends_with("to-delete.txt")), "a real deletion was missed");
+        assert!(names(&incr).iter().any(|p| p.ends_with("d-new.txt")), "a real addition was missed");
+
+        // the untouched file's metadata came from `old`, unchanged, not reread from disk
+        let new_sub_file = incr.find("untouched/sub/b.txt").unwrap();
+        assert_eq!(incr.meta(new_sub_file), (old_size, old_mtime));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What actually costs time on a real drive is each separate folder read (a syscall, slower still under
+    /// antivirus), not the handful of in-memory operations behind it — and this machine's disk is fast and
+    /// already has every one of these folders in its cache, so a wall-clock race here would mostly measure
+    /// that, not the thing being tested. Counting the folders `list` really reads proves the actual mechanism
+    /// (unaffected by how fast or cached this particular disk is) instead.
+    /// Slow: `cargo test --release -p block-win -- --ignored incremental_rereads_far_fewer_folders`
+    #[test]
+    #[ignore]
+    fn incremental_rereads_far_fewer_folders() {
+        let root = scratch("incr-perf");
+        let mut dirs = 0u64;
+        for d in 0..50 {
+            for e in 0..10 {
+                let dir = root.join(format!("d{d}/e{e}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                dirs += 1;
+                for f in 0..20 {
+                    std::fs::write(dir.join(format!("file{f}.dat")), b"").unwrap();
+                }
+            }
+            dirs += 1; // d{d} itself
+        }
+        let old = walk(&root, "t", 1, &WalkOptions::default(), &no_cancel, &|_| {}).unwrap();
+        let total_dirs = dirs + 1; // + root
+
+        DIR_READS.store(0, Ordering::Relaxed);
+        let t0 = Instant::now();
+        let full_again = walk(&root, "t", 2, &WalkOptions::default(), &no_cancel, &|_| {}).unwrap();
+        let full_ms = t0.elapsed().as_millis();
+        let full_reads = DIR_READS.load(Ordering::Relaxed);
+
+        DIR_READS.store(0, Ordering::Relaxed);
+        let t1 = Instant::now();
+        let incr = walk_incremental(&root, "t", 3, &WalkOptions::default(), &old, &no_cancel, &|_| {}).unwrap();
+        let incr_ms = t1.elapsed().as_millis();
+        let incr_reads = DIR_READS.load(Ordering::Relaxed);
+
+        println!("nothing changed, {total_dirs} folders: full rewalk read {full_reads} folders in {full_ms} ms, incremental read {incr_reads} in {incr_ms} ms ({} items)", incr.count());
+        assert_eq!(incr.count(), full_again.count());
+        assert_eq!(full_reads, total_dirs, "a plain walk should read every folder");
+        assert_eq!(incr_reads, 1, "nothing changed below the root, so the incremental walk should read only the root itself");
         let _ = std::fs::remove_dir_all(&root);
     }
 
