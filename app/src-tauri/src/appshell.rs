@@ -289,7 +289,7 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
         // maximized before it's shown, so it never flashes windowed-then-maximized; later toggles from the
         // tray/hotkey (show_main/toggle_main) leave the size alone, so resizing it mid-session still sticks
         if let Some(w) = handle.get_webview_window("main") {
-            let _ = w.maximize();
+            fill_work_area(&w);
         }
         show_main(&handle);
     } else if let Some(m) = handle.get_webview_window("main") {
@@ -322,6 +322,72 @@ pub fn second_launch(app: &AppHandle, launch: &Launch) {
 }
 
 // -- commands ----------------------------------------------------------------------------------------------
+/// The main window has no Windows title bar (the page draws its own). A native maximize of a frameless window overshoots
+/// the work area by the invisible resize border (about 9 px per side), so "maximized" here is simply: exactly the work area.
+fn fill_work_area(w: &tauri::WebviewWindow) {
+    match w.current_monitor() {
+        Ok(Some(m)) => {
+            let wa = m.work_area();
+            // set_size is the page area, set_position the outer rectangle: the invisible resize border (about 9 px on the left,
+            // right and bottom) sits between them, so measure it and shift the window left by it, or the page starts that far in
+            // the first resize can come out a different size than asked (Windows counts a title bar we do not have), so check what
+            // the page area really is and correct by the difference until it is exactly the work area
+            let (tw, th) = (wa.size.width as i64, wa.size.height as i64);
+            let (mut aw, mut ah) = (tw, th);
+            for _ in 0..4 {
+                let _ = w.set_size(tauri::PhysicalSize::new(aw.max(200) as u32, ah.max(200) as u32));
+                let Ok(got) = w.inner_size() else { break };
+                let (dw, dh) = (tw - got.width as i64, th - got.height as i64);
+                if dw == 0 && dh == 0 {
+                    break;
+                }
+                aw += dw;
+                ah += dh;
+            }
+            let _ = w.set_position(wa.position);
+            if let (Ok(op), Ok(ip)) = (w.outer_position(), w.inner_position()) {
+                let (dx, dy) = (ip.x - op.x, ip.y - op.y);
+                if dx != 0 || dy != 0 {
+                    let _ = w.set_position(PhysicalPosition::new(wa.position.x - dx, wa.position.y - dy));
+                }
+            }
+        }
+        _ => {
+            let _ = w.maximize();
+        }
+    }
+}
+
+/// where the main window was before it was filled to the work area (None: it started that way)
+static RESTORE: Mutex<Option<(PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>> = Mutex::new(None);
+
+/// The title bar's maximize button / double-click: fill the work area, or go back to the previous size.
+#[tauri::command]
+pub fn toggle_fill(app: AppHandle) -> Result<(), String> {
+    let w = app.get_webview_window("main").ok_or("no main window")?;
+    if w.is_maximized().unwrap_or(false) {
+        let _ = w.unmaximize();
+    }
+    let m = w.current_monitor().map_err(|e| e.to_string())?.ok_or("no monitor")?;
+    let wa = m.work_area();
+    let pos = w.outer_position().map_err(|e| e.to_string())?;
+    let size = w.inner_size().map_err(|e| e.to_string())?; // inner, because that is what set_size takes
+    if size.width >= wa.size.width && size.height >= wa.size.height {
+        let (p, s) = RESTORE.lock().unwrap().take().unwrap_or_else(|| {
+            let k = w.scale_factor().unwrap_or(1.0);
+            let s = tauri::PhysicalSize::new((1280.0 * k) as u32, (800.0 * k) as u32);
+            let p = PhysicalPosition::new(wa.position.x + (wa.size.width as i32 - s.width as i32) / 2, wa.position.y + (wa.size.height as i32 - s.height as i32) / 2);
+            (p, s)
+        });
+        w.set_size(s).map_err(|e| e.to_string())?;
+        w.set_position(p).map_err(|e| e.to_string())?;
+    } else {
+        *RESTORE.lock().unwrap() = Some((pos, size));
+        fill_work_area(&w);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn hide_quick_window(app: AppHandle) {
     hide_quick(&app);

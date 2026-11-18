@@ -622,6 +622,7 @@ fn main() {
             app_info,
             relaunch_admin,
             appshell::hide_quick_window,
+            appshell::toggle_fill,
             appshell::show_in_main,
             appshell::set_hotkey,
             appshell::app_prefs,

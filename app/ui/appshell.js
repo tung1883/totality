@@ -118,7 +118,7 @@ if (!QUICK) {
 }
 
 /* ---------- the Settings dialog: tabs, General defaults, About / diagnostics ---------- */
-const setTabs = ['general', 'index', 'cloud', 'app', 'look', 'about'];
+const setTabs = ['general', 'index', 'cloud', 'app', 'about'];
 function showTab(t) {
   S.setTab = setTabs.includes(t) ? t : 'general';
   $$('#setTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === S.setTab));

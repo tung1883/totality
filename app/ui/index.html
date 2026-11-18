@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="graphite" style="--a1:#c3cad6;--a2:#97a2b5;--a3:#6f7c92;--go:.6">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,28 +8,16 @@
 <style>
 @font-face{font-family:"Inter V";src:url(fonts/inter.woff2) format("woff2");font-weight:100 900;font-display:block}
 :root{
-  --gi:1; --go:1; --bl:28;
+  --gi:1; --bl:28;
   --gb:255,255,255; --ga1:.045; --ga2:.026; --ga3:.075;
   --glass:rgba(var(--gb),calc(var(--ga1)*var(--gi))); --glass2:rgba(var(--gb),calc(var(--ga2)*var(--gi))); --glass3:rgba(var(--gb),calc(var(--ga3)*var(--gi)));
   --teal:#4fbfa5; --amber:#eab05a; --err:#f08080; --ok:#5fd0a5; --blue:#7fa6f0;
   --stroke:rgba(255,255,255,.1); --stroke2:rgba(255,255,255,.055); --shine:rgba(255,255,255,.09);
-  --shadow:0 20px 50px rgba(0,0,0,.4); --pop:rgba(22,19,30,.82); --popt:#efe6da; --sb:rgba(255,255,255,.2); --sbh:rgba(255,255,255,.36); --ringin:#0e0c14;
-  /* Aurora (default) */
-  --bg:#08070f; --text:#efe6da; --head:#eee3d4; --muted:rgba(239,230,218,.56);
-  --a1:#e3ad8f; --a2:#c27ba0; --a3:#8d7be0; --sel:rgba(141,123,224,.2); --drop:rgba(127,166,240,.22);
-  --orb1:#4b3aa8; --orb2:#8a3a66; --orb3:#1d6f6a; --orb4:#2d4fa8; --orbop:.3;
+  --shadow:0 20px 50px rgba(0,0,0,.4); --pop:rgba(22,19,30,.82); --popt:#efe6da; --sb:rgba(255,255,255,.2); --sbh:rgba(255,255,255,.36);
+  /* Dark (the base): two looks only, dark and light */
+  --bg:#0f1012; --text:#e7e8ea; --head:#eceef0; --muted:rgba(231,232,234,.54); --ringin:#101113;
+  --a1:#c3cad6; --a2:#97a2b5; --a3:#6f7c92; --sel:rgba(111,124,146,.3); --drop:rgba(127,166,240,.22);
 }
-[data-theme=midnight]{--bg:#060a14;--text:#e6ecf7;--head:#e9effb;--muted:rgba(230,236,247,.56);--a1:#9dbcff;--a2:#5b8def;--a3:#6c63ff;--sel:rgba(91,141,239,.22);--orb1:#1e3fa8;--orb2:#3b2f9a;--orb3:#0e6f8f;--orb4:#2563eb;--orbop:.3;--ringin:#080c18}
-[data-theme=graphite]{--bg:#0f1012;--text:#e7e8ea;--head:#eceef0;--muted:rgba(231,232,234,.54);--a1:#b3bccb;--a2:#8793a8;--a3:#6d7a92;--sel:rgba(135,147,168,.2);--orb1:#3a3d45;--orb2:#2e3037;--orb3:#40434b;--orb4:#2a2c33;--orbop:.34;--ringin:#101113}
-[data-theme=forest]{--bg:#060e0b;--text:#e4efe8;--head:#e8f2ec;--muted:rgba(228,239,232,.56);--a1:#9be0b2;--a2:#4fbf8f;--a3:#2f9e8a;--sel:rgba(79,191,143,.2);--orb1:#14683f;--orb2:#2a7a5a;--orb3:#0f5f66;--orb4:#4a7c2f;--orbop:.3;--ringin:#08100d}
-[data-theme=sunset]{--bg:#100709;--text:#f1e4dc;--head:#f4e7df;--muted:rgba(241,228,220,.56);--a1:#f3b08a;--a2:#e07a6a;--a3:#c0508f;--sel:rgba(224,122,106,.2);--orb1:#a8432a;--orb2:#8a2f5a;--orb3:#b06a1a;--orb4:#5a2a8a;--orbop:.3;--ringin:#120a0c}
-[data-theme=light],[data-theme=sand]{
-  --gb:255,255,255; --ga1:.55; --ga2:.4; --ga3:.75; --stroke:rgba(255,255,255,.9); --stroke2:rgba(20,30,60,.08); --shine:rgba(255,255,255,.95);
-  --teal:#12a08a; --amber:#d97706; --err:#d93a3a; --ok:#14935f; --blue:#2f6bff; --shadow:0 30px 70px rgba(40,50,100,.25);
-  --pop:rgba(255,255,255,.88); --popt:#1c2133; --sb:rgba(20,30,60,.26); --sbh:rgba(20,30,60,.42); --ringin:#f4f6fc;
-}
-[data-theme=light]{--bg:#e9ecf6;--text:#1c2133;--head:#1a1530;--muted:rgba(28,33,51,.58);--a1:#ff9a6b;--a2:#e0559a;--a3:#6d4df0;--sel:rgba(109,77,240,.16);--drop:rgba(47,107,255,.2);--orb1:#b9a4ff;--orb2:#ffb0cf;--orb3:#8fe3d6;--orb4:#9ec1ff;--orbop:.5}
-[data-theme=sand]{--bg:#f3ece1;--text:#2b2419;--head:#2b2013;--muted:rgba(43,36,25,.58);--a1:#eaa57f;--a2:#d4766a;--a3:#b5655a;--sel:rgba(212,118,106,.16);--drop:rgba(181,101,90,.18);--orb1:#f0c9a0;--orb2:#e8b4a0;--orb3:#d9d8a8;--orb4:#e6c7b8;--orbop:.6;--ringin:#f6efe4;--shadow:0 30px 70px rgba(90,60,30,.22)}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--bg);color:var(--text);transition:background .4s,color .3s;font:13px/1.45 "Inter V","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-feature-settings:"cv11","ss03","calt";letter-spacing:-.006em;overflow:hidden}
 button,select,input{font:inherit;color:inherit}
@@ -37,16 +25,6 @@ svg{display:block}
 .ico{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .ico.sm{width:16px;height:16px}
 
-/* ambient glow */
-.orbs{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
-/* One static layer, no blur filter and no animation: the animated blurred circles kept the GPU process busy
-   (about 40 % of a core and 300 MB) and a blur over smooth gradients looks the same anyway. */
-.orbs{background:
-  radial-gradient(circle 23vw at 15vw 17vw,var(--orb1),transparent),
-  radial-gradient(circle 19vw at 75vw calc(12vh + 19vw),var(--orb2),transparent),
-  radial-gradient(circle 17vw at 45vw calc(100vh - 3vw),var(--orb3),transparent),
-  radial-gradient(circle 15vw at 63vw 5vw,var(--orb4),transparent);
-  opacity:calc(var(--orbop)*var(--go));transition:opacity .3s}
 [data-idle="1"] .bar i::after{animation-play-state:paused!important}
 
 .app{position:relative;z-index:1;display:flex;flex-direction:column;height:100vh;min-height:0;margin:0;border-radius:0;
@@ -55,6 +33,13 @@ svg{display:block}
 @keyframes rise{from{opacity:0;transform:translateY(10px) scale(.992)}}
 .spacer{flex:1}
 .titlebar{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--stroke2)}
+.wc{display:flex;gap:2px;margin:-6px -12px -6px 4px}
+[data-mode=quick] .wc{display:none}
+.wb{width:42px;height:30px;border:0;background:transparent;color:var(--muted);border-radius:8px;display:grid;place-items:center;cursor:pointer;padding:0}
+.wb:hover{background:var(--glass3);color:var(--text)}
+.wb.x:hover{background:#e5484d;color:#fff}
+.wb svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.4}
+.titlebar{user-select:none}
 .logo{width:22px;height:22px;display:block}
 .titlebar b{font-weight:650;color:var(--head);letter-spacing:.01em;font-size:14px}
 .pill{display:inline-flex;align-items:center;gap:7px;padding:3px 11px;border-radius:99px;font-size:12px;border:1px solid var(--stroke);background:var(--glass2);color:var(--muted)}
@@ -62,17 +47,21 @@ svg{display:block}
 .btn{border:1px solid var(--stroke);background:var(--glass2);border-radius:9px;padding:6px 13px;cursor:pointer;display:inline-flex;gap:8px;align-items:center;white-space:nowrap;transition:.15s;color:var(--text)}
 .btn:hover{background:var(--glass3);border-color:var(--stroke)}
 .btn:active{transform:translateY(0)}
-.btn.primary{border:0;color:#fff;font-weight:600;background:linear-gradient(135deg,var(--a2),var(--a3))}
+.btn.primary{border:0;color:#fff;font-weight:600;background:var(--a3)}
 .btn.primary:hover{filter:brightness(1.06)}
 .btn.flat{border-color:transparent;background:transparent;padding:6px 10px}.btn.flat:hover{background:var(--glass3);border-color:var(--stroke)}
 .btn.icon{padding:6px 8px}
 .btn:disabled,.btn.off{opacity:.42;cursor:not-allowed}
 
 /* transfers (top) */
-.transfers{border-bottom:1px solid var(--stroke2);background:linear-gradient(180deg,var(--glass2),transparent)}
+.transfers{border-bottom:1px solid var(--stroke2);background:var(--glass2)}
 .thead{display:flex;align-items:center;gap:12px;padding:10px 18px;cursor:pointer}
 .thead b{font-weight:650;color:var(--head);font-size:14px}
-.ring{--p:0;width:26px;height:26px;border-radius:50%;background:conic-gradient(var(--a1),var(--a2) calc(var(--p)*1%),var(--glass3) 0);display:grid;place-items:center;flex:none;transition:.2s}
+.thead .pill{position:relative;top:1px} /* both are centred in the row, but the bigger title sits 1px lower: bring the pill text onto its baseline */
+.thead .car{width:22px;color:var(--muted);flex:none;display:inline-flex;align-items:center;justify-content:center} /* as wide as the header's logo, so the chevron sits under it and "Transfers" starts where "Block" does */
+.thead .car svg{width:10px;height:10px;transition:transform .12s}
+.thead .car.open svg{transform:rotate(90deg)}
+.ring{--p:0;width:26px;height:26px;border-radius:50%;background:conic-gradient(var(--a2) calc(var(--p)*1%),var(--glass3) 0);display:grid;place-items:center;flex:none;transition:.2s}
 .ring::after{content:"";width:18px;height:18px;border-radius:50%;background:var(--ringin)}
 .tlist{padding:0 18px 14px;display:grid;gap:12px;max-height:250px;overflow:auto;grid-template-columns:repeat(auto-fit,minmax(430px,1fr))}
 .job{background:var(--glass);border:1px solid var(--stroke);border-radius:12px;padding:11px 14px}
@@ -80,7 +69,7 @@ svg{display:block}
 .job .title{font-weight:650;color:var(--head);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
 .job .route{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar{height:6px;background:var(--glass3);border-radius:99px;overflow:hidden;margin:9px 0 7px;position:relative}
-.bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--a2),var(--a3));transition:width .15s linear;position:relative;overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:99px;background:var(--a2);transition:width .15s linear;position:relative;overflow:hidden}
 .bar i::after{display:none;content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.45) 50%,transparent 70%);transform:translateX(-100%);animation:shim 1.4s linear infinite}
 @keyframes shim{to{transform:translateX(100%)}}
 .bar.verify i{background:var(--amber)}
@@ -109,7 +98,6 @@ td.w{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;w
 #stIndex{color:var(--muted)}#stIndex.busy{color:var(--amber)}
 .search::placeholder{color:var(--muted)}
 .cmdbar{display:flex;align-items:center;gap:4px;padding:2px 18px 12px;border-bottom:1px solid var(--stroke2);flex-wrap:wrap}
-.vsep{width:1px;height:22px;background:var(--stroke);margin:0 6px}
 .toggle{display:inline-flex;border:1px solid var(--stroke);border-radius:11px;overflow:hidden;background:var(--glass2)}
 .toggle button{border:0;background:transparent;padding:6px 12px;cursor:pointer;transition:.15s;color:var(--muted)}
 .toggle button.on{background:var(--a3);color:#fff}
@@ -123,8 +111,8 @@ td.w{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;w
 .tn .car{width:14px;text-align:center;color:var(--muted);flex:none;display:inline-flex;align-items:center;justify-content:center}
 .tn .car svg{width:10px;height:10px;transition:transform .12s}
 .tn .car.open svg{transform:rotate(90deg)}
-.tn .lbl{overflow:hidden;text-overflow:ellipsis}
-.tn .free{margin-left:auto;color:var(--muted);font-size:11px;padding-left:8px}
+.tn .lbl{overflow:hidden;text-overflow:ellipsis;align-self:baseline}
+.tn .free{margin-left:auto;color:var(--muted);font-size:11px;padding-left:8px;align-self:baseline} /* same baseline as the name, not just the same centre */
 .fold{color:#ffc46b}
 .diskc{color:var(--blue)}.diskc.apfs{color:var(--amber)}
 .main{display:flex;flex-direction:column;min-width:0;position:relative}
@@ -145,7 +133,7 @@ td.n span.nm{display:inline-flex;align-items:center;gap:10px;vertical-align:midd
 td.s,td.m,td.k{color:var(--muted)}td.s{text-align:right}
 /* quick search window: just the search box and the results, on a rounded glass card */
 html[data-mode=quick],html[data-mode=quick] body{background:transparent!important}
-[data-mode=quick] .orbs,[data-mode=quick] .titlebar,[data-mode=quick] .transfers,[data-mode=quick] .cmdbar,[data-mode=quick] .side,[data-mode=quick] #stFree,[data-mode=quick] #stNote,[data-mode=quick] #viewToggle,[data-mode=quick] #btnPrev,[data-mode=quick] .navbar>:not(#search):not(#scope){display:none!important}
+[data-mode=quick] .titlebar,[data-mode=quick] .transfers,[data-mode=quick] .cmdbar,[data-mode=quick] .side,[data-mode=quick] #stFree,[data-mode=quick] #stNote,[data-mode=quick] #viewToggle,[data-mode=quick] #btnPrev,[data-mode=quick] .navbar>:not(#search):not(#scope){display:none!important}
 [data-mode=quick] .app{height:calc(100vh - 2px);margin:1px;border-radius:16px;border:1px solid var(--stroke);background:var(--pop);box-shadow:none;animation:none}
 [data-mode=quick] .body{grid-template-columns:1fr}
 [data-mode=quick] .navbar{padding:14px 14px 8px}
@@ -259,7 +247,9 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .pr-ok{color:var(--ok)}.pr-bad{color:var(--err)}
 .pr-note{color:var(--muted);font-size:12px;margin-top:10px}
 .props{border-spacing:0;width:100%}.props td{padding:5px 0;vertical-align:top;white-space:normal}.props td:first-child{color:var(--muted);width:110px;padding-right:12px}.props td:last-child{word-break:break-all}
-.addrow{display:flex;align-items:center;gap:8px;padding:7px 12px 7px 14px;margin:2px 4px;border-radius:9px;color:var(--muted);cursor:pointer;font-size:12.5px}.addrow:hover{background:var(--glass3);color:var(--text)}
+/* laid out like a .tn row (8px + 1px border, 36px for the chevron + icon columns, 6px gaps): the plus sits where an icon would and the text lines up with the names above */
+.addrow{display:flex;align-items:center;gap:6px;padding:5px 8px 5px 9px;margin:0;border:1px solid transparent;border-radius:10px;color:var(--muted);cursor:pointer;font-size:13px}
+.addrow>span{width:36px;padding-left:20px;display:inline-flex;justify-content:center;flex:none}.addrow:hover{background:var(--glass3);color:var(--text)}
 .tn .rm{margin-left:6px;opacity:0;padding:0 5px;border-radius:5px;color:var(--muted)}.tn:hover .rm{opacity:1}.tn .rm:hover{background:var(--glass3);color:var(--text)}
 .loc-dot{display:inline-block;width:5px;height:5px;border-radius:50%;margin-left:auto;flex:none}.loc-dot-cloud{background:#38bdf8}.loc-dot-pngstore{background:#4ade80}.loc-dot-swarm{background:#fb923c}
 .th img.fi,.tile .pic img.fi{object-fit:contain;box-shadow:none;border-radius:0}.tile .pic img.fi{width:68px;height:68px}
@@ -315,14 +305,14 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 @keyframes qpop{from{opacity:0;transform:scale(.97) translateY(6px)}}
 .ql .sp{flex:1}.qi{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .qh{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--stroke2)}
-.qb{width:30px;height:30px;border-radius:7px;display:grid;place-items:center;font-size:9px;font-weight:700;background:linear-gradient(135deg,var(--a1),var(--a3));color:#10101a;flex:none}
+.qb{width:30px;height:30px;border-radius:7px;display:grid;place-items:center;font-size:9px;font-weight:700;background:var(--a2);color:#10101a;flex:none}
 .qn{display:flex;flex-direction:column;min-width:0}.qn b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qn span{color:var(--muted);font-size:12px}
 .qbody{flex:1;min-height:0;background:rgba(127,127,127,.08);display:flex;align-items:center;justify-content:center;overflow:hidden}
 .qbody>img{max-width:94%;max-height:94%;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
 .qbody>iframe{width:100%;height:100%;border:0;background:#fff}
 .qbody>video{max-width:96%;max-height:96%;border-radius:10px;background:#000}
 .qbody>pre{margin:0;padding:18px 22px;width:100%;height:100%;overflow:auto;font:12px/1.65 Consolas,monospace;color:var(--text);white-space:pre-wrap;word-break:break-word;align-self:flex-start}
-.qaud{display:flex;flex-direction:column;align-items:center;gap:18px}.qaud .cov{width:150px;height:150px;border-radius:16px;background:linear-gradient(135deg,var(--a3),var(--a1));box-shadow:0 12px 40px rgba(0,0,0,.4)}
+.qaud{display:flex;flex-direction:column;align-items:center;gap:18px}.qaud .cov{width:150px;height:150px;border-radius:16px;background:var(--a3);box-shadow:0 12px 40px rgba(0,0,0,.4)}
 .qmsg{color:var(--muted)}.qmsg.none{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}.qmsg.none b{color:var(--text)}
 .qbig{width:60px;height:60px;border-radius:16px;background:var(--glass3);display:grid;place-items:center;color:var(--text)}.qbig .qi{width:26px;height:26px}
 .qf{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--stroke2);color:var(--muted);font-size:12px}
@@ -361,7 +351,7 @@ input.text:focus{border-color:var(--a3)}
 .appear{position:fixed;top:58px;right:24px;z-index:75;width:360px;max-height:calc(100vh - 90px);overflow:auto;display:none;background:var(--pop);color:var(--popt);backdrop-filter:blur(30px) saturate(150%);border:1px solid var(--stroke);border-radius:16px;box-shadow:var(--shadow);padding:14px 16px 16px}
 .appear.show{display:block;animation:fade .15s}
 .appear h4{margin:14px 0 8px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:650}.appear h4:first-child{margin-top:0}
-.themes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.themes{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 .tile{border:1px solid var(--stroke);border-radius:12px;padding:6px;cursor:pointer;background:var(--glass2);transition:.15s;text-align:left}
 .tile:hover{background:var(--glass3)}.tile.on{border-color:var(--a3);box-shadow:0 0 0 1px var(--a3) inset}
 .tile .pv{height:46px;border-radius:8px;position:relative;overflow:hidden;border:1px solid var(--stroke2)}
@@ -369,9 +359,6 @@ input.text:focus{border-color:var(--a3)}
 .tile .pv b{position:absolute;left:8px;top:8px;width:34%;height:6px;border-radius:9px;background:rgba(255,255,255,.55)}
 .tile span{display:block;margin-top:6px;font-size:12px;text-align:center}
 .themes .tile{display:block}
-.swatches{display:flex;gap:9px;flex-wrap:wrap}
-.sw{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid transparent;box-shadow:0 0 0 1px var(--stroke);transition:.15s}.sw:hover{transform:scale(1.08)}.sw.on{border-color:var(--popt)}
-.sw.auto{background:conic-gradient(var(--a1),var(--a2),var(--a3),var(--a1));display:grid;place-items:center;font-size:10px;color:#fff}
 .arow{display:flex;align-items:center;gap:10px;margin:8px 0}.arow label{flex:1}.arow .val{width:42px;text-align:right;color:var(--muted)}
 input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 .sw2{position:relative;width:38px;height:22px;border-radius:99px;background:var(--glass3);border:1px solid var(--stroke);cursor:pointer;transition:.2s;flex:none}
@@ -391,16 +378,16 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <svg width="0" height="0" style="position:absolute"><defs>
   <linearGradient id="gF" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd27a"/><stop offset="1" stop-color="#ff9f4a"/></linearGradient>
 </defs></svg>
-<div class="orbs"></div>
 
 <div class="app">
   <div class="titlebar"><img class="logo" src="logo.svg" alt=""><b>Block</b>
-    <span class="pill" id="adminPill" style="display:none"><span class="dot"></span>Administrator</span><span class="spacer"></span>
+    <span class="pill" id="adminPill" style="display:none"><span class="dot"></span>Admin</span><span class="spacer"></span>
     <span class="pill" id="journalPill" title="Interrupted writes are rolled back automatically">Undo journal: clean</span>
-    <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button></div>
+    <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button>
+    <span class="wc"><button class="wb" id="wMin" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button><button class="wb" id="wMax" title="Maximize / restore"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx=".5"/></svg></button><button class="wb x" id="wClose" title="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></span></div>
 
   <section class="transfers" id="transfers">
-    <div class="thead" id="thead"><span id="tcaret" style="width:12px;color:var(--muted)">▾</span><b id="ttitle">Transfers</b><span class="pill" id="tsummary">No transfers</span>
+    <div class="thead" id="thead"><span class="car" id="tcaret"></span><b id="ttitle">Transfers</b><span class="pill" id="tsummary">No transfers</span>
       <span class="spacer"></span><button class="btn flat" id="btnClear">Clear finished</button></div>
     <div class="tlist" id="tlist" style="display:none"></div>
   </section>
@@ -411,11 +398,11 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <input class="search" id="search" placeholder="Search this disk" title="Ctrl+K"><button class="btn flat" id="scope" title="Where to search: this folder, this disk (instant, from the index), or all Mac disks">This disk</button><button class="btn flat" id="btnContent" title="Look for the words inside the files (not in their names). Add ext:, folder:, parent: ... to say which files">In files</button><button class="btn flat icon" id="btnStar" title="Saved and recent searches">&#9733;</button><button class="btn flat icon" id="btnHelp" title="Search syntax">?</button>
   </div>
   <div class="cmdbar">
-    <button class="btn primary" id="btnNew"><span data-i="plus"></span>New folder</button><span class="vsep"></span>
+    <button class="btn primary" id="btnNew"><span data-i="plus"></span>New folder</button>
     <button class="btn flat" id="btnCopy" title="Ctrl+C"><span data-i="copy"></span>Copy</button>
     <button class="btn flat" id="btnPaste" title="Ctrl+V"><span data-i="paste"></span>Paste</button>
     <button class="btn flat" id="btnCopyTo" title="Copy the selection to a folder you choose"><span data-i="to"></span>Copy to…</button>
-    <button class="btn flat" id="btnDelete"><span data-i="trash"></span>Delete</button><span class="vsep"></span>
+    <button class="btn flat" id="btnDelete"><span data-i="trash"></span>Delete</button>
     <button class="btn flat" id="btnSync"><span data-i="sync"></span>Sync…</button>
     <button class="btn flat" id="btnMount"><span data-i="mount"></span>Mount as drive</button>
     <span class="spacer"></span><span id="rwLbl" style="color:var(--muted)">Mac disks</span>
@@ -432,7 +419,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <div class="overlay" id="ovSettings"><div class="dlg settings">
   <h3>Settings</h3>
   <div class="tabs" id="setTabs">
-    <button data-t="general" class="on">General</button><button data-t="index">Search index</button><button data-t="cloud">Cloud</button><button data-t="app">Background</button><button data-t="look">Appearance</button><button data-t="about">About</button>
+    <button data-t="general" class="on">General</button><button data-t="index">Search index</button><button data-t="cloud">Cloud</button><button data-t="app">Background</button><button data-t="about">About</button>
   </div>
   <div class="dbody setbody">
     <section data-p="general" class="on">
@@ -461,14 +448,6 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div class="arow"><label>Closing the window keeps Block in the tray</label><div class="sw2" id="swTray"></div></div>
       <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
     </section>
-    <section data-p="look">
-      <h4>Theme</h4><div class="themes" id="themeGrid"></div>
-      <div class="arow" style="margin-top:12px"><label>Match Windows light / dark</label><div class="sw2" id="swSystem"></div></div>
-      <h4>Accent colour</h4><div class="swatches" id="accentRow"></div>
-      <h4>Glass</h4>
-      <div class="arow"><label>Glass strength</label><input type="range" id="rGlass" min="0" max="150" step="5"><span class="val" id="vGlass"></span></div>
-      <div class="arow"><label>Background glow</label><input type="range" id="rGlow" min="0" max="150" step="5"><span class="val" id="vGlow"></span></div>
-    </section>
     <section data-p="cloud">
       <div id="clBody"></div>
       <h4 style="margin-top:20px">PNG Stores</h4>
@@ -487,7 +466,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div class="arow"><span class="val" id="abMem" style="width:auto;text-align:left"></span><span class="spacer"></span><button class="btn" id="abCopy">Copy diagnostics</button></div>
     </section>
   </div>
-  <div class="foot"><button class="btn" id="apReset" title="Theme, glass, accent and Quick access go back to their defaults">Reset appearance</button><span class="spacer"></span><button class="btn primary" id="apDone">Done</button></div>
+  <div class="foot"><button class="btn" id="apReset" title="Quick access goes back to its defaults">Reset Quick access</button><span class="spacer"></span><button class="btn primary" id="apDone">Done</button></div>
 <div class="cl-sheet" id="clSheet"></div><div class="cl-sheet" id="pngSheet"></div><div class="cl-sheet" id="swSheet"></div></div></div>
 <div class="spop" id="helpPop">
   <h5>Search syntax</h5>

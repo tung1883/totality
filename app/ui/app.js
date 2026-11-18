@@ -6,6 +6,20 @@ const T = window.__TAURI__;
 const QUICK = new URLSearchParams(location.search).get('mode') === 'quick';
 const call = (cmd, args) => T.core.invoke(cmd, args || {});
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+/* the main window has no Windows title bar: the page's own title bar drags it, double-click maximizes, and it has its own buttons */
+if (!QUICK && T.window) {
+  const win = T.window.getCurrentWindow();
+  document.addEventListener('DOMContentLoaded', () => {
+    const toggleMax = () => call('toggle_fill').catch(e => toast('Could not resize the window: ' + e));
+    $('#wMin').onclick = () => win.minimize();
+    $('#wMax').onclick = toggleMax;
+    $('#wClose').onclick = () => win.close();
+    $('.titlebar').addEventListener('mousedown', e => {
+      if (e.button !== 0 || e.target.closest('button, .wc')) return;
+      if (e.detail === 2) toggleMax(); else win.startDragging();
+    });
+  });
+}
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* vector icons (24px grid, currentColor) */
@@ -1400,6 +1414,7 @@ function drawJob(j) {
   card.querySelector('.cur').textContent = active && j.current ? '● ' + j.current + (extra ? ' — ' + extra : '') : extra;
   summarize();
 }
+let tOpen = true; // whether the transfers list is expanded when there is something in it
 function summarize() {
   const all = [...S.jobs.values()], act = all.filter(j => !finishedPhase(j.phase));
   const tot = act.reduce((a, j) => a + j.bytes_total, 0), dn = act.reduce((a, j) => a + Math.min(j.bytes_done, j.bytes_total), 0);
@@ -1407,9 +1422,11 @@ function summarize() {
   $('#ttitle').textContent = 'Transfers' + (all.length ? ` (${all.length})` : '');
   $('#journalPill').textContent = act.some(j => j.to_apfs) ? 'Undo journal: armed' : 'Undo journal: clean';
   $('#stNote').textContent = act.some(j => j.to_apfs) ? 'Do not unplug the disk' : 'Write verification is on';
-  const l = $('#tlist'); if (!all.length) l.style.display = 'none'; else if ($('#tcaret').textContent === '▾') l.style.display = 'grid';
+  const open = tOpen && all.length > 0; // with nothing to show the list stays shut, whatever the chevron was last set to
+  $('#tlist').style.display = open ? 'grid' : 'none'; $('#tcaret').classList.toggle('open', open);
 }
-$('#thead').onclick = e => { if (e.target.closest('#btnClear')) return; const l = $('#tlist'), hide = l.style.display !== 'none'; l.style.display = hide ? 'none' : 'grid'; $('#tcaret').textContent = hide ? '▸' : '▾'; };
+$('#tcaret').innerHTML = ic('right', 'sm');
+$('#thead').onclick = e => { if (e.target.closest('#btnClear') || !S.jobs.size) return; tOpen = !tOpen; summarize(); };
 $('#btnClear').onclick = e => { e.stopPropagation(); [...S.jobs.values()].filter(j => finishedPhase(j.phase)).forEach(j => { document.getElementById('job' + j.id)?.remove(); S.jobs.delete(j.id); }); summarize(); };
 
 async function refreshAll() {
@@ -1586,37 +1603,10 @@ $('#btnMount').onclick = () => {
 $('#mountClose').onclick = () => $('#ovMount').classList.remove('show');
 $$('.overlay').forEach(o => o.addEventListener('mousedown', e => { if (e.target === o) o.classList.remove('show'); }));
 
-/* ---------- appearance (persisted in the app's settings file, not localStorage) ---------- */
-const THEMES = { aurora: { n: 'Aurora', bg: '#08070f', o: ['#4b3aa8', '#8a3a66', '#1d6f6a'], a: ['#e3ad8f', '#8d7be0'] }, midnight: { n: 'Midnight', bg: '#060a14', o: ['#1e3fa8', '#3b2f9a', '#0e6f8f'], a: ['#9dbcff', '#6c63ff'] },
-  graphite: { n: 'Graphite', bg: '#0f1012', o: ['#3a3d45', '#2e3037', '#40434b'], a: ['#b3bccb', '#6d7a92'] }, forest: { n: 'Forest', bg: '#060e0b', o: ['#14683f', '#2a7a5a', '#0f5f66'], a: ['#9be0b2', '#2f9e8a'] },
-  sunset: { n: 'Sunset', bg: '#100709', o: ['#a8432a', '#8a2f5a', '#b06a1a'], a: ['#f3b08a', '#c0508f'] }, light: { n: 'Light', bg: '#e9ecf6', o: ['#b9a4ff', '#ffb0cf', '#8fe3d6'], a: ['#ff9a6b', '#6d4df0'] }, sand: { n: 'Sand', bg: '#f3ece1', o: ['#f0c9a0', '#e8b4a0', '#d9d8a8'], a: ['#eaa57f', '#b5655a'] } };
-const ACCENTS = { default: null, violet: ['#c8b3ff', '#a78bfa', '#7c5cf0'], blue: ['#a9c8ff', '#6ea0ff', '#4f7df2'], teal: ['#9fe6d5', '#4fc9b0', '#2aa395'], green: ['#b5e8a8', '#6fcf80', '#3fa95a'], amber: ['#ffd28a', '#f2a948', '#d98412'], rose: ['#ffb3c7', '#f07aa0', '#d4508a'], steel: ['#c3cad6', '#97a2b5', '#6f7c92'] };
-const DEF = { theme: 'graphite', accent: 'steel', glass: 100, glow: 60, motion: true, system: false };
-let ap = Object.assign({}, DEF), saveT = null;
-function applyAppearance(save = true) {
-  const r = document.documentElement; let theme = ap.theme;
-  if (ap.system) theme = (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'aurora';
-  r.dataset.theme = theme; r.dataset.motion = ap.motion ? 'on' : 'off';
-  r.style.setProperty('--gi', ap.glass / 100); r.style.setProperty('--go', ap.glow / 100);
-  const ac = ACCENTS[ap.accent]; ['--a1', '--a2', '--a3'].forEach((k, i) => ac ? r.style.setProperty(k, ac[i]) : r.style.removeProperty(k));
-  if (ac) r.style.setProperty('--sel', ac[2] + '33'); else r.style.removeProperty('--sel');
-  $('#vGlass').textContent = ap.glass + '%'; $('#vGlow').textContent = ap.glow + '%'; $('#rGlass').value = ap.glass; $('#rGlow').value = ap.glow;
-  $('#swSystem').classList.toggle('on', ap.system);
-  $$('#themeGrid .tile').forEach(x => x.classList.toggle('on', !ap.system && x.dataset.k === ap.theme));
-  $$('#accentRow .sw').forEach(x => x.classList.toggle('on', x.dataset.k === ap.accent));
-  if (save) { clearTimeout(saveT); saveT = setTimeout(() => call('set_settings', { settings: { ...S.settings, appearance: ap } }).catch(() => { }), 400); }
-}
-function buildAppearance() {
-  $('#themeGrid').innerHTML = Object.entries(THEMES).map(([k, v]) => `<div class="tile" data-k="${k}"><div class="pv" style="background:radial-gradient(70% 90% at 15% 20%,${v.o[0]}cc,transparent 70%),radial-gradient(60% 80% at 90% 30%,${v.o[1]}cc,transparent 70%),radial-gradient(70% 90% at 50% 110%,${v.o[2]}cc,transparent 70%),${v.bg}"><b></b><i style="background:linear-gradient(90deg,${v.a[0]},${v.a[1]})"></i></div><span>${v.n}</span></div>`).join('');
-  $('#accentRow').innerHTML = Object.entries(ACCENTS).map(([k, v]) => `<div class="sw ${k === 'default' ? 'auto' : ''}" data-k="${k}" title="${k === 'default' ? 'Theme default' : k[0].toUpperCase() + k.slice(1)}" ${v ? `style="background:linear-gradient(135deg,${v[0]},${v[2]})"` : ''}>${k === 'default' ? 'A' : ''}</div>`).join('');
-  $$('#themeGrid .tile').forEach(x => x.onclick = () => { ap.theme = x.dataset.k; ap.system = false; applyAppearance(); });
-  $$('#accentRow .sw').forEach(x => x.onclick = () => { ap.accent = x.dataset.k; applyAppearance(); });
-}
-$('#rGlass').oninput = e => { ap.glass = +e.target.value; applyAppearance(); }; $('#rGlow').oninput = e => { ap.glow = +e.target.value; applyAppearance(); };
+/* ---------- idle (the page is dark only: no themes, no appearance settings) ---------- */
 const syncIdle = () => { document.documentElement.dataset.idle = document.hidden || !document.hasFocus() ? '1' : '0'; };
 ['focus', 'blur', 'visibilitychange'].forEach(e => addEventListener(e, syncIdle)); syncIdle();
-$('#swSystem').onclick = () => { ap.system = !ap.system; applyAppearance(); };
-/* Quick access options live in the settings file next to the appearance (all on by default) */
+/* Quick access options live in the settings file (all on by default) */
 const quickOpts = () => ({ on: true, cloud: true, folders: true, ...(S.settings.quick || {}) });
 function syncQuickSwitches() { const q = quickOpts(); $('#swQuick').classList.toggle('on', q.on); $('#swQCloud').classList.toggle('on', q.cloud); $('#swQFolders').classList.toggle('on', q.folders); }
 [['#swQuick', 'on'], ['#swQCloud', 'cloud'], ['#swQFolders', 'folders']].forEach(([sel, k]) => $(sel).onclick = () => {
@@ -1646,9 +1636,8 @@ async function saveIndexSettings(patch, rescan = false) {
 $('#swHidden').onclick = () => $('#swHidden').classList.toggle('on');
 $('#swNtfs').onclick = () => $('#swNtfs').classList.toggle('on');
 $('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), ntfs: $('#swNtfs').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
-$('#apReset').onclick = () => { ap = Object.assign({}, DEF); S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); applyAppearance(); }; $('#apDone').onclick = () => $('#ovSettings').classList.remove('show');
+$('#apReset').onclick = () => { S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); call('set_settings', { settings: S.settings }).catch(() => { }); }; $('#apDone').onclick = () => $('#ovSettings').classList.remove('show');
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.overlay').forEach(o => o.classList.remove('show')); });
-if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (ap.system) applyAppearance(false); });
 
 /* When running as Administrator, open physical Mac disks automatically (read-only, whatever the Read / write
    switch says: writing always needs the explicit switch). At startup the first one is also shown. */
@@ -1667,8 +1656,7 @@ async function autoOpenDisks(show) {
 
 /* ---------- boot ---------- */
 (async function boot() {
-  buildAppearance(); applyAppearance(false);
-  try { S.settings = await call('get_settings'); if (S.settings.appearance) { ap = Object.assign({}, DEF, S.settings.appearance); applyAppearance(false); } } catch (e) { }
+  try { S.settings = await call('get_settings'); } catch (e) { }
   syncQuickSwitches();
   { const sr = S.settings.search || {}; if (sr.limit) RES_LIMIT = sr.limit; if (!QUICK && sr.default_scope) S.sMode = sr.default_scope; }
   if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; }
