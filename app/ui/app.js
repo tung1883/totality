@@ -136,6 +136,20 @@ async function recycleAction(item, verb) {
   if (verb === 'undelete') return run();
   confirmDlg('Delete "' + item.name + '" forever?', 'This item is already in the Recycle Bin - deleting it here cannot be undone.', 'Delete forever', run);
 }
+/* The column header is its own strip above the scroller, so a row can never slide underneath it. Both tables use
+   fixed layout and the same <colgroup> (0 = take the remaining width), which keeps header and rows aligned. */
+function syncHead() { const L = $('#list'), H = $('#lhead'); if (H) H.style.paddingRight = (10 + L.offsetWidth - L.clientWidth) + 'px'; }
+function splitHead(widths) {
+  const L = $('#list'), H = $('#lhead'), t = L.querySelector('table');
+  if (!H) return;
+  if (!t || !widths || !t.querySelector('thead')) { H.style.display = 'none'; H.innerHTML = ''; return; }
+  const cg = '<colgroup>' + widths.map(w => w ? `<col style="width:${w}px">` : '<col>').join('') + '</colgroup>';
+  t.classList.add('fx'); t.insertAdjacentHTML('afterbegin', cg);
+  H.innerHTML = `<table class="fx">${cg}</table>`;
+  H.firstChild.appendChild(t.querySelector('thead'));
+  H.style.display = 'block'; syncHead();
+}
+new ResizeObserver(syncHead).observe($('#list'));
 function renderRecycleList() {
   const items = S.recycleItems;
   let empty = '';
@@ -153,6 +167,7 @@ function renderRecycleList() {
       <td class="s" style="text-align:right">${actions(i)}</td></tr>`).join('');
     $('#list').innerHTML = (items && items.length ? `<table><thead><tr><th>Name</th><th>Original location</th><th>Date deleted</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '') + empty;
   }
+  splitHead(!S.grid && items && items.length ? [0, 260, 150, 230] : null);
   $$('#list [data-act]').forEach(b => b.onclick = e => { e.stopPropagation(); recycleAction(items[+b.dataset.ri], b.dataset.act); });
   watchRecycleThumbs(items || []);
 }
@@ -263,7 +278,7 @@ function updateResultsStatus() {
 function ensureResultVisible(n) {
   const L = $('#list');
   if (n * ROW < L.scrollTop) L.scrollTop = n * ROW;
-  else if ((n + 1) * ROW + (L.querySelector('thead')?.offsetHeight || 34) > L.scrollTop + L.clientHeight) L.scrollTop = (n + 1) * ROW + (L.querySelector('thead')?.offsetHeight || 34) - L.clientHeight;
+  else if ((n + 1) * ROW > L.scrollTop + L.clientHeight) L.scrollTop = (n + 1) * ROW - L.clientHeight;
   drawResults(); updateResultsStatus();
 }
 /* only the rows around the viewport are in the DOM; spacer rows stand in for the rest */
@@ -271,7 +286,7 @@ function drawResults(top) {
   const L = $('#list'), tb = $('#list tbody.rs'), hs = S.results;
   if (!tb || !hs) return;
   if (top == null) top = L.scrollTop;
-  const hh = L.querySelector('thead')?.offsetHeight || 34, vh = L.clientHeight || 600;
+  const hh = 0 /* the header lives outside the scroller */, vh = L.clientHeight || 600;
   const first = Math.max(0, Math.floor((top - hh) / ROW) - 10), last = Math.min(hs.length, Math.ceil((top + vh - hh) / ROW) + 10);
   const all = multiScope();
   const where = h => { const p = hitDir(h), root = all ? (loc(h.location)?.label || h.location) : ''; return [root, ...p].filter(Boolean).join(' › ') || (loc(h.location)?.label || ''); };
@@ -303,10 +318,11 @@ function renderResults(reset) {
   }
   const so = sortOf(), th = (k, label, style = '') => `<th data-s="${k}" title="Sort by ${label.toLowerCase()}" style="cursor:pointer;${style}">${label}${so.key === k ? (so.desc ? ' ▼' : ' ▲') : ''}</th>`;
   L.innerHTML = `<table class="res"><thead><tr>${th('name', 'Name')}${th('path', 'Folder')}${th('date', 'Date modified')}${th('size', 'Size', 'text-align:right')}</tr></thead><tbody class="rs"></tbody></table>` + empty;
+  splitHead([0, 260, 150, 100]);
   drawResults(prev); L.scrollTop = prev;
   updateResultsStatus();
   /* a header click cycles ascending, descending, back to relevance */
-  $$('#list th[data-s]').forEach(h => h.onclick = () => {
+  $$('#lhead th[data-s]').forEach(h => h.onclick = () => {
     const k = h.dataset.s;
     S.sort = so.key !== k ? { key: k, desc: false } : !so.desc ? { key: k, desc: true } : { key: 'rank', desc: false };
     runSearch();
@@ -733,6 +749,7 @@ function renderList() {
   else if (S.loadErr) empty = `<div class="msg">${esc(errText(S.loadErr))}</div>`;
   else if (!names.length) empty = `<div class="empty">${S.filter ? 'No matches.' : 'This folder is empty. Drag files here, or press Paste.'}</div>`;
   $('#list').innerHTML = (S.grid ? `<div class="grid">${tiles}</div>` : `<table><thead><tr><th>Name</th><th>Date modified</th><th>Type</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>`) + empty;
+  splitHead(S.grid ? null : [0, 150, 130, 100]);
   watchThumbs();
   const cb = $('#btnConnectHere'); if (cb) cb.onclick = () => go(S.view.loc, S.view.path);
   renderStatus();

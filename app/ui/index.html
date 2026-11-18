@@ -130,6 +130,11 @@ td.w{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;w
 .list{flex:1;overflow:auto;padding:4px 10px 10px}
 table{border-collapse:separate;border-spacing:0 2px;width:100%}
 th{white-space:nowrap;position:sticky;top:0;background:color-mix(in srgb,var(--bg),var(--text) 9%);text-align:left;font-weight:600;color:var(--muted);padding:8px 12px;font-size:12px;z-index:2;box-shadow:0 1px 0 var(--stroke2)}
+.lhead{flex:none;padding:4px 10px 0;border-bottom:1px solid var(--stroke2)}
+.lhead table{border-spacing:0;margin-bottom:4px}
+table.fx{table-layout:fixed}table.fx td,table.fx th{overflow:hidden;text-overflow:ellipsis}
+.lhead th{position:static}
+.list{scroll-padding-top:4px}
 th:first-child{border-radius:10px 0 0 10px}th:last-child{border-radius:0 10px 10px 0}
 td{padding:7px 12px;white-space:nowrap}
 td:first-child{border-radius:10px 0 0 10px}td:last-child{border-radius:0 10px 10px 0}
@@ -417,7 +422,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 
   <div class="body">
     <nav class="side" id="side"></nav>
-    <section class="main" id="main"><div class="list" id="list"></div></section>
+    <section class="main" id="main"><div class="lhead" id="lhead" style="display:none"></div><div class="list" id="list"></div></section>
   </div>
   <div class="status"><span id="stItems"></span><span id="stIndex" title="Search index of this disk"></span><span class="spacer"></span><span id="stFree"></span><span id="stNote">Write verification is on</span><div class="toggle sm" id="viewToggle"><button data-v="list">List</button><button data-v="grid">Thumbnails</button></div><button class="btn flat sm" id="btnPrev" title="Show image previews. They are read from the files, so on a slow USB disk they take a moment the first time.">Previews: on</button></div>
 </div>
