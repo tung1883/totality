@@ -44,11 +44,11 @@ mod tests {
     #[test]
     fn flags_and_query() {
         assert_eq!(p(&[]), Launch::default());
-        assert_eq!(p(&["--background"]), Launch { background: true, search: None });
-        assert_eq!(p(&["--search", "report", "2026"]), Launch { background: false, search: Some("report 2026".into()) });
-        assert_eq!(p(&["--background", "--search", "ext:pdf", "--unknown"]), Launch { background: true, search: Some("ext:pdf".into()) });
-        assert_eq!(p(&["--search=a b"]), Launch { background: false, search: Some("a b".into()) });
-        assert_eq!(p(&["--search"]), Launch { background: false, search: Some(String::new()) }); // opens the window, no text
+        assert_eq!(p(&["--background"]), Launch { background: true, search: None, ..Default::default() });
+        assert_eq!(p(&["--search", "report", "2026"]), Launch { background: false, search: Some("report 2026".into()), ..Default::default() });
+        assert_eq!(p(&["--background", "--search", "ext:pdf", "--unknown"]), Launch { background: true, search: Some("ext:pdf".into()), ..Default::default() });
+        assert_eq!(p(&["--search=a b"]), Launch { background: false, search: Some("a b".into()), ..Default::default() });
+        assert_eq!(p(&["--search"]), Launch { background: false, search: Some(String::new()), ..Default::default() }); // opens the window, no text
         assert_eq!(p(&["--weird", "x"]), Launch::default());
     }
 }

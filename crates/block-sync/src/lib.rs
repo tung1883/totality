@@ -100,6 +100,67 @@ fn changed(x: &Entry, base: Option<&Base>, side_local: bool) -> bool {
     }
 }
 
+/// Which way changes flow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Changes on either side are carried over (the default).
+    #[default]
+    Both,
+    /// The PC folder is the source: the other side is made to match it.
+    ToRemote,
+    /// The other side is the source: the PC folder is made to match it.
+    ToLocal,
+}
+
+/// One-way planner: `src` always wins, nothing is ever copied back. A file that exists only on the
+/// destination is deleted only if an earlier sync put it there (it is in `base`); files the user
+/// created on the destination by themselves are left alone.
+fn compute_one_way(local: &BTreeMap<String, Entry>, remote: &BTreeMap<String, Entry>, base: &BaseMap, to_remote: bool, max_delete_frac: f64, force: bool) -> std::result::Result<Plan, SyncAborted> {
+    let (src, dst) = if to_remote { (local, remote) } else { (remote, local) };
+    let mut p = Plan::default();
+    let keys: BTreeSet<&String> = src.keys().chain(dst.keys()).collect();
+    for k in keys {
+        let (s, d, b) = (src.get(k), dst.get(k), base.get(k));
+        let is_dir = s.is_some_and(|e| e.is_dir()) || d.is_some_and(|e| e.is_dir());
+        let (copy, del, mkdir, rmdir) = if to_remote {
+            (&mut p.push, &mut p.del_remote, &mut p.mkdir_remote, &mut p.rmdir_remote)
+        } else {
+            (&mut p.pull, &mut p.del_local, &mut p.mkdir_local, &mut p.rmdir_local)
+        };
+        match (s, d) {
+            (Some(s), Some(d)) if s.kind != d.kind => p.warnings.push(format!("type mismatch (file vs folder), skipped: {k}")),
+            (Some(_), Some(_)) if is_dir => {}
+            (Some(s), Some(d)) => {
+                if same(s, d) {
+                    p.unchanged += 1;
+                } else {
+                    copy.push(k.clone());
+                }
+            }
+            (Some(_), None) => if is_dir { mkdir } else { copy }.push(k.clone()),
+            (None, Some(_)) if b.is_some() => if is_dir { rmdir } else { del }.push(k.clone()),
+            _ => {}
+        }
+    }
+    let ndel = p.del_local.len() + p.del_remote.len();
+    if !force && ndel > 20 && ndel as f64 > max_delete_frac * base.len().max(1) as f64 {
+        return Err(SyncAborted(format!(
+            "refusing: would delete {ndel} of {} tracked files (is a drive missing or a folder empty?). Use force to override.",
+            base.len()
+        )));
+    }
+    Ok(p)
+}
+
+pub fn compute_plan_mode(local: &BTreeMap<String, Entry>, remote: &BTreeMap<String, Entry>, base: &BaseMap, mode: Mode, max_delete_frac: f64, force: bool) -> std::result::Result<Plan, SyncAborted> {
+    match mode {
+        Mode::Both => compute_plan(local, remote, base, max_delete_frac, force),
+        Mode::ToRemote => compute_one_way(local, remote, base, true, max_delete_frac, force),
+        Mode::ToLocal => compute_one_way(local, remote, base, false, max_delete_frac, force),
+    }
+}
+
 /// Pure planner. `max_delete_frac` guards against a missing drive / emptied folder.
 pub fn compute_plan(
     local: &BTreeMap<String, Entry>,
@@ -176,6 +237,7 @@ pub struct Pair {
     pub local: PathBuf,
     pub remote: String,
     pub state_path: PathBuf,
+    pub mode: Mode,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -188,7 +250,7 @@ struct StateFile {
 impl Pair {
     pub fn new(local_dir: impl AsRef<Path>, remote_rel: &str, state_path: impl Into<PathBuf>) -> Result<Pair> {
         let local = std::path::absolute(local_dir.as_ref())?;
-        Ok(Pair { local, remote: clean_rel(remote_rel)?, state_path: state_path.into() })
+        Ok(Pair { local, remote: clean_rel(remote_rel)?, state_path: state_path.into(), mode: Mode::Both })
     }
 
     pub fn load(&self) -> BaseMap {
@@ -244,6 +306,94 @@ impl<D: BlockDevice> Remote for Session<D> {
     }
 }
 
+/// A plain folder on this PC as the "other side" of a sync (PC folder <-> PC folder, also other drives).
+pub struct LocalRemote {
+    pub root: PathBuf,
+}
+
+fn copy_keep_time(src: &Path, dst: &Path) -> Result<u64> {
+    if let Some(d) = dst.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    // write beside the target and rename, so a cancelled copy never leaves a half-written file behind
+    let mut tmp = dst.as_os_str().to_owned();
+    tmp.push(".block-tmp");
+    let tmp = PathBuf::from(tmp);
+    let n = std::fs::copy(src, &tmp)?;
+    let mtime = std::fs::metadata(src)?.modified()?;
+    std::fs::OpenOptions::new().write(true).open(&tmp)?.set_modified(mtime)?;
+    std::fs::rename(&tmp, dst).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(n)
+}
+
+impl LocalRemote {
+    fn copy_all(&self, jobs: &[(PathBuf, PathBuf)], progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        use block_core::session::{Phase, ProgressInfo};
+        let total: u64 = jobs.iter().map(|(s, _)| std::fs::metadata(s).map_or(0, |m| m.len())).sum();
+        let mut done = 0u64;
+        for (i, (src, dst)) in jobs.iter().enumerate() {
+            cancel.check()?;
+            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            progress.update(&ProgressInfo { phase: Phase::Copying, bytes_done: done, bytes_total: total, files_done: i as u32, files_total: jobs.len() as u32, current: &name });
+            if src.is_dir() {
+                std::fs::create_dir_all(dst)?;
+            } else {
+                done += copy_keep_time(src, dst)?;
+            }
+        }
+        progress.update(&ProgressInfo { phase: Phase::Copying, bytes_done: done, bytes_total: total, files_done: jobs.len() as u32, files_total: jobs.len() as u32, current: "" });
+        Ok(())
+    }
+}
+
+impl Remote for LocalRemote {
+    fn tree(&mut self, rel: &str) -> Result<BTreeMap<String, Entry>> {
+        common::local_tree(&self.root.join(clean_rel(rel)?))
+    }
+    fn mkdir(&mut self, rel: &str) -> Result<()> {
+        Ok(std::fs::create_dir_all(self.root.join(clean_rel(rel)?))?)
+    }
+    fn push(&mut self, local_root: &Path, names: &[(String, String)], dest: &str, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        let dest = self.root.join(clean_rel(dest)?);
+        let jobs: Vec<_> = names.iter().map(|(a, b)| (local_root.join(a), dest.join(b))).collect();
+        self.copy_all(&jobs, progress, cancel)
+    }
+    fn pull(&mut self, names: &[String], local_root: &Path, src_rel: &str, rename: &BTreeMap<String, String>, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        let src = self.root.join(clean_rel(src_rel)?);
+        let jobs: Vec<_> = names.iter().map(|n| (src.join(n), local_root.join(rename.get(n).unwrap_or(n)))).collect();
+        self.copy_all(&jobs, progress, cancel)
+    }
+    /// The planner only asks for empty folders.
+    fn delete(&mut self, names: &[String], base: &str) -> Result<()> {
+        let base = self.root.join(clean_rel(base)?);
+        for n in names {
+            let p = base.join(n);
+            if p.is_dir() {
+                std::fs::remove_dir(&p)?;
+            } else if p.exists() {
+                std::fs::remove_file(&p)?;
+            }
+        }
+        Ok(())
+    }
+    fn trash(&mut self, names: &[String], base: &str, trash_rel: &str) -> Result<()> {
+        let (base, trash) = (self.root.join(clean_rel(base)?), self.root.join(clean_rel(trash_rel)?));
+        for n in names {
+            let (src, dst) = (base.join(n), trash.join(n));
+            if let Some(d) = dst.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            if std::fs::rename(&src, &dst).is_err() {
+                std::fs::copy(&src, &dst)?;
+                std::fs::remove_file(&src)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 type Tree = BTreeMap<String, Entry>;
 
 fn snapshot(remote: &mut dyn Remote, pair: &Pair) -> Result<(Tree, Tree)> {
@@ -255,7 +405,7 @@ fn snapshot(remote: &mut dyn Remote, pair: &Pair) -> Result<(Tree, Tree)> {
 /// Preview: what a sync would do.
 pub fn plan(remote: &mut dyn Remote, pair: &Pair, force: bool) -> Result<(Plan, Tree, Tree)> {
     let (local, rem) = snapshot(remote, pair)?;
-    let p = compute_plan(&local, &rem, &pair.load(), 0.5, force)?;
+    let p = compute_plan_mode(&local, &rem, &pair.load(), pair.mode, 0.5, force)?;
     Ok((p, local, rem))
 }
 
@@ -472,6 +622,60 @@ mod tests {
         assert_eq!(plan(&[], &remote, &bs, true).unwrap().del_remote.len(), 100);
         // small deletes are fine
         assert_eq!(plan(&[], &[("a", (1, 100))], &[("a", b(1, 100))], false).unwrap().del_remote, v("a"));
+    }
+
+    #[test]
+    fn one_way_to_remote_never_copies_back() {
+        let m = |l: &[(&str, (u64, i64))], r: &[(&str, (u64, i64))], bs: &[(&str, Base)]| compute_plan_mode(&tree(l), &tree(r), &base(bs), Mode::ToRemote, 0.5, false).unwrap();
+        // remote-only file the user made themselves: left alone, not pulled, not deleted
+        let p = m(&[], &[("a", (1, 100))], &[]);
+        assert!(p.is_empty());
+        // remote-only file that an earlier sync put there: removed
+        assert_eq!(m(&[], &[("a", (1, 100))], &[("a", b(1, 100))]).del_remote, v("a"));
+        // both changed: local wins, no conflict copy
+        let p = m(&[("a", (2, 300))], &[("a", (3, 200))], &[("a", b(1, 100))]);
+        assert_eq!(p.push, v("a"));
+        assert!(p.conflict_local.is_empty() && p.conflict_remote.is_empty() && p.pull.is_empty());
+        // deleted remotely: restored from the PC
+        assert_eq!(m(&[("a", (1, 100))], &[], &[("a", b(1, 100))]).push, v("a"));
+    }
+
+    #[test]
+    fn one_way_to_local_never_pushes() {
+        let m = |l: &[(&str, (u64, i64))], r: &[(&str, (u64, i64))], bs: &[(&str, Base)]| compute_plan_mode(&tree(l), &tree(r), &base(bs), Mode::ToLocal, 0.5, false).unwrap();
+        assert!(m(&[("a", (1, 100))], &[], &[]).is_empty());
+        assert_eq!(m(&[("a", (1, 100))], &[], &[("a", b(1, 100))]).del_local, v("a"));
+        let p = m(&[("a", (2, 300))], &[("a", (3, 200))], &[("a", b(1, 100))]);
+        assert_eq!(p.pull, v("a"));
+        assert!(p.push.is_empty());
+    }
+
+    #[test]
+    fn two_pc_folders_sync_and_keep_times() {
+        let root = std::env::temp_dir().join(format!("block-sync-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("one.txt"), "hello").unwrap();
+        std::fs::write(a.join("sub").join("two.txt"), "world!").unwrap();
+        std::fs::write(b.join("only-b.txt"), "mine").unwrap();
+        let mut remote = LocalRemote { root: b.clone() };
+        let mut pair = Pair::new(&a, "", root.join("state.json")).unwrap();
+        pair.mode = Mode::ToRemote;
+        let (p, l, r) = super::plan(&mut remote, &pair, false).unwrap();
+        assert_eq!(p.push.len(), 2, "{p:?}");
+        let mut log = |_: &str| {};
+        super::run(&mut remote, &pair, &p, &l, &r, &mut RunOptions { progress: &block_core::session::NoProgress, cancel: &CancelToken::new(), log: &mut log }).unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("sub").join("two.txt")).unwrap(), "world!");
+        assert!(b.join("only-b.txt").exists(), "a file the user made on the other side is left alone");
+        // same size and time afterwards: nothing left to do
+        assert!(super::plan(&mut remote, &pair, false).unwrap().0.is_empty());
+        // both ways: a change on the B side comes back to A
+        pair.mode = Mode::Both;
+        let (p, _, _) = super::plan(&mut remote, &pair, false).unwrap();
+        assert_eq!(p.pull, v("only-b.txt"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

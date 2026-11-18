@@ -125,6 +125,11 @@ fn check_conflicts(s: St, dst: PathRef, names: Vec<String>) -> SResult<Vec<Strin
 }
 
 #[tauri::command(async)]
+fn move_items(s: St, req: TransferReq) -> SResult<Value> {
+    s.svc.move_items(req)
+}
+
+#[tauri::command(async)]
 fn start_transfer(s: St, req: TransferReq) -> SResult<u64> {
     s.svc.start_transfer(req)
 }
@@ -566,6 +571,7 @@ fn main() {
             delete,
             check_conflicts,
             start_transfer,
+            move_items,
             cancel,
             sync_preview,
             sync_run,

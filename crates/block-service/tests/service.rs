@@ -196,7 +196,7 @@ fn sync_through_service() {
     let id = format!("img:{}", env.img);
     env.svc.open_image(&env.img).unwrap();
     env.svc.connect(&id, true).unwrap();
-    let pair = SyncPair { local: env.dir.join("local").to_string_lossy().into_owned(), location: id.clone(), remote: "mirror".into() };
+    let pair = SyncPair { local: env.dir.join("local").to_string_lossy().into_owned(), location: id.clone(), remote: "mirror".into(), mode: Default::default() };
     let prev = env.svc.sync_preview(&pair, false).unwrap();
     assert_eq!(prev["empty"], false);
     assert_eq!(prev["plan"]["push"].as_array().unwrap().len(), 2);

@@ -123,6 +123,9 @@ pub struct SyncPair {
     pub local: String,
     pub location: String,
     pub remote: String,
+    /// both (default) | to_remote | to_local
+    #[serde(default)]
+    pub mode: block_sync::Mode,
 }
 
 // -- search index -------------------------------------------------------------------------------------
@@ -318,6 +321,24 @@ fn is_swarm(id: &str) -> bool {
 
 fn is_remote(id: &str) -> bool {
     is_cloud(id) || is_pngstore(id) || is_swarm(id)
+}
+
+/// Sync location "pc:" = a plain folder on this PC (its full path is in `remote`).
+fn is_pc_sync(id: &str) -> bool {
+    id.starts_with("pc:")
+}
+
+/// Two folders that are the same or sit inside each other would copy into themselves.
+fn check_pc_pair(a: &str, b: &str) -> SResult<()> {
+    if b.trim().is_empty() {
+        return Err(ServiceError::new("Apfs", "Choose the second folder"));
+    }
+    let norm = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| std::path::PathBuf::from(p)).to_string_lossy().to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string();
+    let (a, b) = (norm(a), norm(b));
+    if a == b || a.starts_with(&format!("{b}\\")) || b.starts_with(&format!("{a}\\")) {
+        return Err(ServiceError::new("Apfs", "The two folders are the same, or one is inside the other"));
+    }
+    Ok(())
 }
 
 fn is_apfs(id: &str) -> bool {
@@ -2210,10 +2231,80 @@ impl Service {
         }
     }
 
+    /// The first source item whose own folder the destination lies in (or is): copying it there would copy it into itself.
+    fn dest_inside_source(req: &TransferReq) -> Option<&String> {
+        if req.src.location != req.dst.location {
+            return None;
+        }
+        let ci = req.dst.location.starts_with("pc:"); // Windows paths ignore case
+        let norm = |s: &str| -> Vec<String> { s.split('/').filter(|p| !p.is_empty()).map(|p| if ci { p.to_lowercase() } else { p.to_string() }).collect() };
+        let (sp, dp) = (norm(&req.src.path), norm(&req.dst.path));
+        req.names.iter().find(|n| {
+            let mut whole = sp.clone();
+            whole.push(if ci { n.to_lowercase() } else { (*n).clone() });
+            dp.starts_with(&whole)
+        })
+    }
+
+    /// Moving inside one PC drive is a rename, as in Explorer: the data stays where it is and only the folder entry changes,
+    /// so it is instant whatever the size. Everything else (another drive, Mac disks, cloud, vaults) is refused here: the
+    /// page copies those and removes the originals afterwards. Name clashes follow the same policies as a copy.
+    pub fn move_items(&self, req: TransferReq) -> SResult<Value> {
+        const ONLY_SAME_DRIVE: &str = "Only a move inside one PC drive is instant; other moves copy first.";
+        let (Loc::Pc(sd), Loc::Pc(dd)) = (parse_loc(&req.src.location)?, parse_loc(&req.dst.location)?) else {
+            return Err(ServiceError::new("Unsupported", ONLY_SAME_DRIVE));
+        };
+        if !sd.eq_ignore_ascii_case(&dd) {
+            return Err(ServiceError::new("Unsupported", ONLY_SAME_DRIVE));
+        }
+        if req.names.is_empty() {
+            return Err(ServiceError::new("Apfs", "Select something first."));
+        }
+        if let Some(n) = Self::dest_inside_source(&req) {
+            return Err(ServiceError::new("Unsupported", format!("“{n}” cannot be moved into itself.")));
+        }
+        let (sdir, ddir) = (Self::pc_path(&sd, &req.src.path)?, Self::pc_path(&dd, &req.dst.path)?);
+        if sdir.to_string_lossy().eq_ignore_ascii_case(&ddir.to_string_lossy()) {
+            return Err(ServiceError::new("Unsupported", "Already in this folder."));
+        }
+        let mut taken: HashSet<String> = std::fs::read_dir(&ddir)?.filter_map(|e| e.ok()).map(|e| common::key(&e.file_name().to_string_lossy()).to_lowercase()).collect();
+        let (mut moved, mut skipped) = (0usize, Vec::new());
+        for n in &req.names {
+            let mut target = n.clone();
+            if taken.contains(&common::key(n).to_lowercase()) {
+                match req.policy.as_deref() {
+                    Some("skip") => {
+                        skipped.push(n.clone());
+                        continue;
+                    }
+                    Some("keep") => target = unique_name(&taken, n),
+                    // the item being replaced goes to the Recycle Bin, so it can still be brought back
+                    Some("replace") => {
+                        #[cfg(windows)]
+                        block_win::locks::recycle(&[ddir.join(n)]).map_err(|m| ServiceError::new("Io", m))?;
+                        #[cfg(not(windows))]
+                        {
+                            let p = ddir.join(n);
+                            if std::fs::symlink_metadata(&p)?.is_dir() { std::fs::remove_dir_all(&p)? } else { std::fs::remove_file(&p)? }
+                        }
+                    }
+                    _ => return Err(ServiceError::new("Io", format!("“{n}” already exists there."))),
+                }
+            }
+            std::fs::rename(sdir.join(n), ddir.join(&target)).map_err(|e| ServiceError::new("Io", format!("Could not move “{n}”: {e}")))?;
+            taken.insert(common::key(&target).to_lowercase());
+            moved += 1;
+        }
+        Ok(json!({"moved": moved, "skipped": skipped}))
+    }
+
     /// Start a copy on a worker thread; progress arrives as `job:update` events.
     pub fn start_transfer(&self, req: TransferReq) -> SResult<u64> {
         if req.names.is_empty() {
             return Err(ServiceError::new("Apfs", "Select something first."));
+        }
+        if let Some(n) = Self::dest_inside_source(&req) {
+            return Err(ServiceError::new("Unsupported", format!("“{n}” cannot be copied into itself.")));
         }
         let id = self.inner.next_job.fetch_add(1, Ordering::SeqCst);
         let cancel = CancelToken::new();
@@ -2509,7 +2600,14 @@ impl Service {
         for b in key.bytes() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
-        Ok(Pair::new(&p.local, &p.remote, self.inner.dir.join("sync").join(format!("{h:016x}.json")))?)
+        // other side is a PC folder: its full path is the root of the LocalRemote, the pair's own path stays empty
+        let remote_rel = if is_pc_sync(&p.location) { "" } else { p.remote.as_str() };
+        let mut pair = Pair::new(&p.local, remote_rel, self.inner.dir.join("sync").join(format!("{h:016x}.json")))?;
+        pair.mode = p.mode;
+        if is_pc_sync(&p.location) {
+            check_pc_pair(&p.local, &p.remote)?;
+        }
+        Ok(pair)
     }
 
     // -- cloud (rclone) ------------------------------------------------------------------------------
@@ -2715,7 +2813,10 @@ impl Service {
     /// What a sync would do, as grouped lists of relative paths.
     pub fn sync_preview(&self, p: &SyncPair, force: bool) -> SResult<Value> {
         let pair = self.pair_of(p)?;
-        let (plan, _, _) = if is_cloud(&p.location) {
+        let (plan, _, _) = if is_pc_sync(&p.location) {
+            let mut lr = block_sync::LocalRemote { root: std::path::PathBuf::from(&p.remote) };
+            block_sync::plan(&mut lr, &pair, force)?
+        } else if is_cloud(&p.location) {
             let mut cloud = self.cloud_remote(&p.location)?;
             block_sync::plan(&mut cloud, &pair, force)?
         } else if is_pngstore(&p.location) {
@@ -2734,15 +2835,19 @@ impl Service {
 
     pub fn sync_run(&self, p: &SyncPair, force: bool) -> SResult<u64> {
         let pair = self.pair_of(p)?;
-        let remote_loc = is_remote(&p.location);
+        let pc_loc = is_pc_sync(&p.location);
+        let remote_loc = is_remote(&p.location) || pc_loc;
         let vol = if remote_loc { None } else { Some(self.vol(&p.location)?) };
+        let mut pc_remote: Option<block_sync::LocalRemote> = pc_loc.then(|| block_sync::LocalRemote { root: std::path::PathBuf::from(&p.remote) });
         let mut cloud_remote: Option<block_cloud::CloudRemote> = if is_cloud(&p.location) { Some(self.cloud_remote(&p.location)?) } else { None };
         let mut png_remote: Option<PngStoreRemote> = if is_pngstore(&p.location) { Some(self.pngstore_remote(&p.location)?) } else { None };
         let mut swarm_remote: Option<SwarmRemote> = if is_swarm(&p.location) { Some(self.swarm_remote(&p.location)?) } else { None };
         let id = self.inner.next_job.fetch_add(1, Ordering::SeqCst);
         let cancel = CancelToken::new();
         self.inner.jobs.lock().unwrap().insert(id, cancel.clone());
-        let (to_loc, to_path) = if is_cloud(&p.location) {
+        let (to_loc, to_path) = if pc_loc {
+            (String::new(), p.remote.clone())
+        } else if is_cloud(&p.location) {
             (String::new(), join(p.location.trim_start_matches(block_cloud::PREFIX), &p.remote))
         } else if is_pngstore(&p.location) {
             (String::new(), join(p.location.trim_start_matches(block_pngstore::PREFIX), &p.remote))
@@ -2760,6 +2865,11 @@ impl Service {
             let res: SResult<()> = (|| {
                 let sink = svc.progress_sink(&base, &last);
                 let mut log = |_: &str| {};
+                if let Some(lr) = pc_remote.as_mut() {
+                    let (plan, l, r) = block_sync::plan(lr, &pair, force)?;
+                    block_sync::run(lr, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
+                    return Ok(());
+                }
                 if let Some(cloud) = cloud_remote.as_mut() {
                     let (plan, l, r) = block_sync::plan(cloud, &pair, force)?;
                     block_sync::run(cloud, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
@@ -3529,5 +3639,84 @@ mod ntfs_choice_tests {
         assert_eq!(ntfs_drive(&off, true, Path::new(r"C:\")), None, "index.ntfs=false: walk");
         assert_eq!(ntfs_drive(&on, true, Path::new(r"C:\Users")), None, "folder: walk");
         assert_eq!(ntfs_drive(&on, true, &std::env::temp_dir()), None, "dir: test roots walk");
+    }
+}
+
+#[cfg(test)]
+mod copy_into_itself_tests {
+    use super::*;
+
+    fn req(loc: &str, src: &str, names: &[&str], dst_loc: &str, dst: &str) -> TransferReq {
+        TransferReq {
+            src: PathRef { location: loc.into(), path: src.into() },
+            names: names.iter().map(|s| s.to_string()).collect(),
+            dst: PathRef { location: dst_loc.into(), path: dst.into() },
+            policy: None,
+        }
+    }
+
+    #[test]
+    fn a_folder_cannot_go_into_itself_or_below_itself() {
+        for dst in ["a/proj", "a/proj/sub", "a/proj/sub/deeper", "A/PROJ/Sub"] {
+            let r = req("pc:C:", "a", &["proj"], "pc:C:", dst);
+            assert_eq!(Service::dest_inside_source(&r).map(String::as_str), Some("proj"), "{dst} is inside a/proj");
+        }
+        // the root of a drive is not "inside" a folder, and neither are siblings or look-alike names
+        for dst in ["", "a", "a/proj2", "a/other", "a/proj-copy/x", "b/proj"] {
+            let r = req("pc:C:", "a", &["proj"], "pc:C:", dst);
+            assert_eq!(Service::dest_inside_source(&r), None, "{dst} is not inside a/proj");
+        }
+        // another drive (same path) is a different folder; Mac disks are case-sensitive
+        assert_eq!(Service::dest_inside_source(&req("pc:C:", "a", &["proj"], "pc:D:", "a/proj")), None);
+        assert_eq!(Service::dest_inside_source(&req("img:x", "a", &["proj"], "img:x", "A/proj")), None);
+        // with several items, the one that contains the destination is the one reported
+        assert_eq!(Service::dest_inside_source(&req("pc:C:", "", &["x", "proj"], "pc:C:", "proj/in")).map(String::as_str), Some("proj"));
+    }
+
+    #[test]
+    fn moving_inside_a_drive_is_a_rename() {
+        let tmp = std::env::temp_dir().join(format!("block-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("a/dir")).unwrap();
+        std::fs::create_dir_all(tmp.join("b")).unwrap();
+        std::fs::write(tmp.join("a/x.txt"), b"x").unwrap();
+        std::fs::write(tmp.join("a/dir/y.txt"), b"y").unwrap();
+        std::fs::write(tmp.join("a/c.txt"), b"new").unwrap();
+        std::fs::write(tmp.join("b/c.txt"), b"old").unwrap();
+        let svc = Service::new(tmp.join("app"), std::sync::Arc::new(|_, _| {}));
+        // the temp dir sits on a lettered drive: split it into location + path
+        let full = tmp.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = full.split_at(2);
+        let loc = format!("pc:{drive}");
+        let rel = |sub: &str| format!("{}/{sub}", rest.trim_start_matches('/'));
+        let req = |src: &str, names: &[&str], dst: &str, policy: Option<&str>| TransferReq {
+            src: PathRef { location: loc.clone(), path: rel(src) },
+            names: names.iter().map(|s| s.to_string()).collect(),
+            dst: PathRef { location: loc.clone(), path: rel(dst) },
+            policy: policy.map(String::from),
+        };
+        // a file and a folder move; the originals are gone and the contents arrived
+        let r = svc.move_items(req("a", &["x.txt", "dir"], "b", None)).unwrap();
+        assert_eq!(r["moved"], 2);
+        assert!(!tmp.join("a/x.txt").exists() && !tmp.join("a/dir").exists());
+        assert_eq!(std::fs::read(tmp.join("b/x.txt")).unwrap(), b"x");
+        assert_eq!(std::fs::read(tmp.join("b/dir/y.txt")).unwrap(), b"y");
+        // a clash with no policy is refused and nothing is lost
+        assert!(svc.move_items(req("a", &["c.txt"], "b", None)).unwrap_err().message.contains("already exists"));
+        assert_eq!(std::fs::read(tmp.join("a/c.txt")).unwrap(), b"new");
+        // skip leaves the original; keep both renames the newcomer
+        let r = svc.move_items(req("a", &["c.txt"], "b", Some("skip"))).unwrap();
+        assert_eq!((r["moved"].clone(), r["skipped"].clone()), (json!(0), json!(["c.txt"])));
+        assert!(tmp.join("a/c.txt").exists());
+        svc.move_items(req("a", &["c.txt"], "b", Some("keep"))).unwrap();
+        assert_eq!(std::fs::read(tmp.join("b/c (2).txt")).unwrap(), b"new");
+        assert_eq!(std::fs::read(tmp.join("b/c.txt")).unwrap(), b"old");
+        // same folder, into itself and across drives are refused
+        assert!(svc.move_items(req("b", &["x.txt"], "b", None)).is_err());
+        assert!(svc.move_items(req("b", &["dir"], "b/dir", None)).unwrap_err().message.contains("into itself"));
+        let mut other = req("b", &["x.txt"], "a", None);
+        other.dst.location = "pc:Z:".into();
+        assert_eq!(svc.move_items(other).unwrap_err().kind, "Unsupported");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
