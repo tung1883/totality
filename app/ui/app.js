@@ -1291,13 +1291,18 @@ function doPaste() {
 }
 const ARROWS = { ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1 };
 document.addEventListener('keydown', e => {
+  /* Ctrl+R / F5 would reload the whole webview (losing every open disk and the view); make them a refresh instead */
+  if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
+    e.preventDefault();
+    if (e.target.tagName !== 'INPUT' && !document.querySelector('.overlay.show')) S.recycleView ? openRecycleBin() : refreshAll();
+    return;
+  }
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (document.querySelector('.overlay.show')) return; // a dialog owns the keyboard while it's open
   if ((e.ctrlKey || e.metaKey) && e.key === 'c') doCopy();
   if ((e.ctrlKey || e.metaKey) && e.key === 'v') doPaste();
   if (e.key === ' ' && S.sel.size === 1 && !S.results && isCloudLoc(S.view.loc)) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
   if (e.key === 'Delete') askDelete();
-  if (e.key === 'F5') refreshAll();
   if (S.results) return;
   if (ARROWS[e.key]) { e.preventDefault(); const cols = S.grid ? gridCols() : 1; moveSel(e.key === 'ArrowUp' ? -cols : e.key === 'ArrowDown' ? cols : e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey); }
   else if (e.key === 'Enter' && e.altKey) { e.preventDefault(); openProps(); }
@@ -1432,7 +1437,21 @@ function confirmDlg(title, body, yes, cb) {
   $('#cfNo').onclick = () => $('#ovConfirm').classList.remove('show'); $('#cfYes').onclick = () => { $('#ovConfirm').classList.remove('show'); cb(); };
   setTimeout(() => $('#cfYes').focus(), 30); // so Enter does the confirmed action (e.g. Delete), not whatever key the list would otherwise do with it
 }
+/* Del in the Recycle Bin: delete the selected items for good (after a confirmation) */
+function recycleDeleteSelected() {
+  const items = [...(S.recSel || [])].sort((a, b) => a - b).map(i => S.recycleItems?.[i]).filter(Boolean);
+  if (!items.length) { toast('Select something first'); return; }
+  confirmDlg(items.length === 1 ? 'Delete "' + items[0].name + '" forever?' : 'Delete ' + items.length + ' items forever?', 'These items are already in the Recycle Bin - deleting them here cannot be undone.', 'Delete forever', async () => {
+    for (const it of items) {
+      try { await call('recycle_bin_delete', { name: it.name, original: it.original, deleted: it.deleted }); } catch (e) { fail(e); break; }
+    }
+    S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin);
+    renderTree();
+    if (S.recycleView) openRecycleBin();
+  });
+}
 function askDelete() {
+  if (S.recycleView) return recycleDeleteSelected();
   if (!S.sel.size) { toast('Select something first'); return; }
   const apfs = isApfs(S.view.loc), cloud = isCloudLoc(S.view.loc), names = [...S.sel];
   if (apfs && S.rw === 'ro') { toast('Mac disks are read-only'); return; }

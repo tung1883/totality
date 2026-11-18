@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP};
-use windows_sys::Win32::System::Com::CoInitializeEx;
+use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx};
 use windows_sys::Win32::UI::Shell::SHCreateItemFromParsingName;
 
 const IID_FACTORY: GUID = GUID { data1: 0xbcc18b79, data2: 0xba16, data3: 0x442f, data4: [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b] };
@@ -455,9 +455,93 @@ pub fn recycle_item_thumbnail(name: &str, original: &str, deleted: Option<i64>, 
     }
 }
 
+/// Erase one bin item for good through `IFileOperation`. Explorer's own "delete" verb on the bin always shows
+/// Windows' "are you sure" box (it ignores the no-UI flag); the file-operation API honours `FOF_NOCONFIRMATION`,
+/// and Block has already asked with its own dialog.
+fn recycle_bin_erase(name: &str, original: &str, deleted: Option<i64>) -> Result<(), String> {
+    const CLSID_FILE_OPERATION: GUID = GUID { data1: 0x3ad05575, data2: 0x8857, data3: 0x4850, data4: [0x92, 0x77, 0x11, 0xb8, 0x5b, 0xdb, 0x8e, 0x09] };
+    const IID_FILE_OPERATION: GUID = GUID { data1: 0x947aab5f, data2: 0x0a5c, data3: 0x4c13, data4: [0xb4, 0xd6, 0x4b, 0xf7, 0x83, 0x6f, 0xc9, 0xf8] };
+    const IID_ISHELLITEM: GUID = GUID { data1: 0x43826d1e, data2: 0xe718, data3: 0x42ee, data4: [0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe] };
+    // IUnknown (3) + Advise, Unadvise, SetOperationFlags, ... DeleteItem is slot 18, PerformOperations 21, GetAnyOperationsAborted 22
+    #[repr(C)]
+    struct FileOpVtbl {
+        _iunknown: [usize; 2],
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        _advise_unadvise: [usize; 2],
+        set_operation_flags: unsafe extern "system" fn(*mut c_void, u32) -> i32,
+        _between: [usize; 12], // SetProgressMessage .. CopyItems (slots 6-17)
+        delete_item: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32,
+        _delete_items_new_item: [usize; 2],
+        perform_operations: unsafe extern "system" fn(*mut c_void) -> i32,
+        any_aborted: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32,
+    }
+    com();
+    unsafe {
+        let mut abs_bin: *mut ITEMIDLIST = std::ptr::null_mut();
+        if SHGetSpecialFolderLocation(std::ptr::null_mut(), CSIDL_BITBUCKET as i32, &mut abs_bin) < 0 || abs_bin.is_null() {
+            return Err("could not open the Recycle Bin".into());
+        }
+        let bin_sf = match bin_folder() {
+            Some(sf) => sf,
+            None => {
+                ILFree(abs_bin);
+                return Err("could not open the Recycle Bin".into());
+            }
+        };
+        let found = find_in_bin(bin_sf, name, original, deleted);
+        release(bin_sf);
+        let pidl = match found {
+            Ok(p) => p,
+            Err(e) => {
+                ILFree(abs_bin);
+                return Err(e);
+            }
+        };
+        let abs_item = ILCombine(abs_bin, pidl);
+        ILFree(pidl);
+        ILFree(abs_bin);
+        if abs_item.is_null() {
+            return Err("could not address that item".into());
+        }
+        let mut item: *mut c_void = std::ptr::null_mut();
+        let hr = SHCreateItemFromIDList(abs_item, &IID_ISHELLITEM, &mut item);
+        ILFree(abs_item);
+        if hr < 0 || item.is_null() {
+            return Err(format!("could not open the item (0x{:08x})", hr as u32));
+        }
+        let mut op: *mut c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(&CLSID_FILE_OPERATION, std::ptr::null_mut(), 1, &IID_FILE_OPERATION, &mut op);
+        if hr < 0 || op.is_null() {
+            release(item);
+            return Err(format!("Windows' file operation is unavailable (0x{:08x})", hr as u32));
+        }
+        let vt = *(op as *const *const FileOpVtbl);
+        // FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI: no progress box, no "are you sure", no error box
+        ((*vt).set_operation_flags)(op, 0x4 | 0x10 | 0x400);
+        let mut hr = ((*vt).delete_item)(op, item, std::ptr::null_mut());
+        if hr >= 0 {
+            hr = ((*vt).perform_operations)(op);
+        }
+        let mut aborted = 0i32;
+        ((*vt).any_aborted)(op, &mut aborted);
+        ((*vt).release)(op);
+        release(item);
+        if hr < 0 {
+            Err(format!("the delete failed (0x{:08x})", hr as u32))
+        } else if aborted != 0 {
+            Err("Windows did not delete the item".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Restore or permanently erase one bin item. `verb` is `"undelete"` or `"delete"` — the exact verbs Explorer's
 /// own Recycle Bin context menu uses, so a permanent delete still shows Windows' own confirmation.
 pub fn recycle_bin_action(name: &str, original: &str, deleted: Option<i64>, verb: &str) -> Result<(), String> {
+    if verb == "delete" {
+        return recycle_bin_erase(name, original, deleted);
+    }
     unsafe {
         let bin_sf = bin_folder().ok_or("could not open the Recycle Bin")?;
         let vt = *(bin_sf as *const *const SfVtbl2);
