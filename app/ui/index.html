@@ -13,7 +13,7 @@
   --glass:rgba(var(--gb),calc(var(--ga1)*var(--gi))); --glass2:rgba(var(--gb),calc(var(--ga2)*var(--gi))); --glass3:rgba(var(--gb),calc(var(--ga3)*var(--gi)));
   --teal:#4fbfa5; --amber:#eab05a; --err:#f08080; --ok:#5fd0a5; --blue:#7fa6f0;
   --stroke:rgba(255,255,255,.1); --stroke2:rgba(255,255,255,.055); --shine:rgba(255,255,255,.09);
-  --shadow:0 20px 50px rgba(0,0,0,.4); --pop:rgba(22,19,30,.82); --popt:#efe6da; --sb:rgba(255,255,255,.2); --sbh:rgba(255,255,255,.36);
+  --shadow:0 20px 50px rgba(0,0,0,.4); --pop:#1a1b1f; --popt:#efe6da; --sb:rgba(255,255,255,.2); --sbh:rgba(255,255,255,.36);
   /* Dark (the base): two looks only, dark and light */
   --bg:#0f1012; --text:#e7e8ea; --head:#eceef0; --muted:rgba(231,232,234,.54); --ringin:#101113;
   --a1:#c3cad6; --a2:#97a2b5; --a3:#6f7c92; --sel:rgba(111,124,146,.3); --drop:rgba(127,166,240,.22);
@@ -49,21 +49,27 @@ svg{display:block}
 .btn:active{transform:translateY(0)}
 .btn.primary{border:0;color:#fff;font-weight:600;background:var(--a3)}
 .btn.primary:hover{filter:brightness(1.06)}
+.btn>[data-i]{display:inline-flex;align-items:center;line-height:0}
+.btn.primary>[data-i]{margin-left:-2px}
+.btn>[data-i=plus]{transform:translateY(-1px)}.btn>[data-i=plus] svg.ico{width:14px;height:14px}
 .btn.flat{border-color:transparent;background:transparent;padding:6px 10px}.btn.flat:hover{background:var(--glass3);border-color:var(--stroke)}
 .btn.icon{padding:6px 8px}
 .btn:disabled,.btn.off{opacity:.42;cursor:not-allowed}
 
 /* transfers (top) */
-.transfers{border-bottom:1px solid var(--stroke2);background:var(--glass2)}
-.thead{display:flex;align-items:center;gap:12px;padding:10px 18px;cursor:pointer}
-.thead b{font-weight:650;color:var(--head);font-size:14px}
-.thead .pill{position:relative;top:1px} /* both are centred in the row, but the bigger title sits 1px lower: bring the pill text onto its baseline */
-.thead .car{width:22px;color:var(--muted);flex:none;display:inline-flex;align-items:center;justify-content:center} /* as wide as the header's logo, so the chevron sits under it and "Transfers" starts where "Block" does */
-.thead .car svg{width:10px;height:10px;transition:transform .12s}
-.thead .car.open svg{transform:rotate(90deg)}
-.ring{--p:0;width:26px;height:26px;border-radius:50%;background:conic-gradient(var(--a2) calc(var(--p)*1%),var(--glass3) 0);display:grid;place-items:center;flex:none;transition:.2s}
-.ring::after{content:"";width:18px;height:18px;border-radius:50%;background:var(--ringin)}
-.tlist{padding:0 18px 14px;display:grid;gap:12px;max-height:250px;overflow:auto;grid-template-columns:repeat(auto-fit,minmax(430px,1fr))}
+/* Transfers: one icon at the right end of the toolbar (a ring fills while something runs, the badge counts what is active); its list is a popover */
+.xferbtn{position:relative}
+.xring{position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;background:conic-gradient(var(--a2) calc(var(--p,0)*1%),transparent 0);-webkit-mask:radial-gradient(circle,transparent 60%,#000 63%);mask:radial-gradient(circle,transparent 60%,#000 63%);opacity:0;transition:opacity .2s;pointer-events:none}
+.xferbtn.xact .xring{opacity:1}
+.xbadge{position:absolute;right:-2px;top:-2px;min-width:15px;height:15px;border-radius:99px;background:var(--a3);color:#fff;font-size:10px;font-weight:700;line-height:1;display:none;place-items:center;padding:0 4px;pointer-events:none}
+.xferbtn.xact .xbadge{display:grid}
+.xferbtn.open{background:var(--glass3);border-color:var(--stroke)}
+.xpop{position:fixed;z-index:80;display:none;width:min(440px,94vw);background:var(--pop);color:var(--popt);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+.xpop.show{display:block}
+.xph{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 16px;border-bottom:1px solid var(--stroke2)}
+.xph b{font-weight:650;color:var(--head);font-size:14px}
+.xempty{padding:26px 16px;text-align:center;color:var(--muted)}
+.tlist{padding:10px;display:grid;gap:10px;max-height:min(60vh,440px);overflow:auto;grid-template-columns:1fr}.tlist:empty{display:none}
 .job{background:var(--glass);border:1px solid var(--stroke);border-radius:12px;padding:11px 14px}
 .job .top{display:flex;gap:10px;align-items:center}
 .job .title{font-weight:650;color:var(--head);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
@@ -88,12 +94,13 @@ svg{display:block}
 /* an invisible crumb-sized strut, so the address bar is full height before its first path arrives (no jump at startup) */
 .addr::before{content:"\200b";padding:3px 0;margin-right:-2px;flex:none}
 .crumb{padding:3px 9px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:.12s}.crumb:hover{background:var(--glass3)}
-.crumb.drop{background:var(--drop);box-shadow:0 0 0 1px var(--blue)}.sepc{color:var(--muted)}
+.crumb.drop{background:var(--drop);box-shadow:0 0 0 1px var(--blue)}.sepc{color:var(--muted);display:inline-flex;align-items:center;vertical-align:middle;margin:0 1px}.sepc svg.ico{width:10px;height:10px}
+svg.ico.sortic{width:10px;height:10px;display:inline-block;vertical-align:middle;margin-left:5px}
 .addr-edit{width:100%;border:0;background:transparent;color:inherit;font:inherit;outline:none;padding:3px 2px}
 .search{width:250px;padding:7px 12px 7px 34px;border:1px solid var(--stroke);border-radius:12px;background:var(--glass2) no-repeat 11px center;color:var(--text);outline:none;
   background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2' stroke-linecap='round'><circle cx='11' cy='11' r='7'/><path d='M20 20l-3.5-3.5'/></svg>")}
 .search:focus{border-color:var(--a3)}
-#scope{min-width:92px;justify-content:center}
+#scope{width:108px;justify-content:center;flex:none}
 td.w{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #stIndex{color:var(--muted)}#stIndex.busy{color:var(--amber)}
 .search::placeholder{color:var(--muted)}
@@ -133,7 +140,7 @@ td.n span.nm{display:inline-flex;align-items:center;gap:10px;vertical-align:midd
 td.s,td.m,td.k{color:var(--muted)}td.s{text-align:right}
 /* quick search window: just the search box and the results, on a rounded glass card */
 html[data-mode=quick],html[data-mode=quick] body{background:transparent!important}
-[data-mode=quick] .titlebar,[data-mode=quick] .transfers,[data-mode=quick] .cmdbar,[data-mode=quick] .side,[data-mode=quick] #stFree,[data-mode=quick] #stNote,[data-mode=quick] #viewToggle,[data-mode=quick] #btnPrev,[data-mode=quick] .navbar>:not(#search):not(#scope){display:none!important}
+[data-mode=quick] .titlebar,[data-mode=quick] #xferBtn,[data-mode=quick] #xferPop,[data-mode=quick] .cmdbar,[data-mode=quick] .side,[data-mode=quick] #stFree,[data-mode=quick] #stNote,[data-mode=quick] #viewToggle,[data-mode=quick] #btnPrev,[data-mode=quick] .navbar>:not(#search):not(#scope){display:none!important}
 [data-mode=quick] .app{height:calc(100vh - 2px);margin:1px;border-radius:16px;border:1px solid var(--stroke);background:var(--pop);box-shadow:none;animation:none}
 [data-mode=quick] .body{grid-template-columns:1fr}
 [data-mode=quick] .navbar{padding:14px 14px 8px}
@@ -142,6 +149,7 @@ html[data-mode=quick],html[data-mode=quick] body{background:transparent!importan
 /* settings dialog */
 .dlg.settings{width:min(660px,94vw);height:min(640px,88vh)}
 .tabs{display:flex;gap:4px;padding:2px 20px 10px;border-bottom:1px solid var(--stroke2);flex-wrap:wrap}
+.settings .tabrow{display:flex;align-items:flex-start;gap:12px;padding:14px 20px 10px;border-bottom:1px solid var(--stroke2)}.settings .tabrow .tabs{flex:1;padding:0;border:0}
 .tabs button{border:0;background:transparent;color:var(--muted);padding:6px 13px;border-radius:9px;cursor:pointer;font:inherit}
 .tabs button:hover{background:var(--glass2)}.tabs button.on{background:var(--glass3);color:var(--text)}
 .setbody{flex:1}.setbody section{display:none}.setbody section.on{display:block}
@@ -205,7 +213,7 @@ html[data-mode=quick],html[data-mode=quick] body{background:transparent!importan
 mark{background:color-mix(in srgb,var(--a2,#ffc66a) 45%,transparent);color:inherit;border-radius:3px;padding:0 1px}
 .empty.err{color:var(--bad,#e66)}
 #btnContent.on{background:var(--a3);color:#fff}
-.spop{position:fixed;z-index:80;display:none;background:var(--pop);color:var(--popt);backdrop-filter:blur(30px) saturate(150%);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);padding:10px 12px;max-height:70vh;overflow:auto;font-size:12.5px}
+.spop{position:fixed;z-index:80;display:none;background:var(--pop);color:var(--popt);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);padding:10px 12px;max-height:70vh;overflow:auto;font-size:12.5px}
 .spop.show{display:block;animation:fade .12s}
 #helpPop{width:min(620px,92vw)}#savedPop{width:min(380px,92vw)}
 .spop h5{margin:2px 0 6px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:650}
@@ -247,9 +255,9 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .pr-ok{color:var(--ok)}.pr-bad{color:var(--err)}
 .pr-note{color:var(--muted);font-size:12px;margin-top:10px}
 .props{border-spacing:0;width:100%}.props td{padding:5px 0;vertical-align:top;white-space:normal}.props td:first-child{color:var(--muted);width:110px;padding-right:12px}.props td:last-child{word-break:break-all}
-/* laid out like a .tn row (8px + 1px border, 36px for the chevron + icon columns, 6px gaps): the plus sits where an icon would and the text lines up with the names above */
+/* laid out like a .tn row (8px + 1px border, a 14px chevron column, a 16px icon column, 6px gaps) */
 .addrow{display:flex;align-items:center;gap:6px;padding:5px 8px 5px 9px;margin:0;border:1px solid transparent;border-radius:10px;color:var(--muted);cursor:pointer;font-size:13px}
-.addrow>span{width:36px;padding-left:20px;display:inline-flex;justify-content:center;flex:none}.addrow:hover{background:var(--glass3);color:var(--text)}
+.addrow>span{width:14px;display:inline-flex;justify-content:center;flex:none} /* the plus is centred in the chevron column (14px) and the text starts right after it, in the icon column, like the content after a chevron */.addrow:hover{background:var(--glass3);color:var(--text)}
 .tn .rm{margin-left:6px;opacity:0;padding:0 5px;border-radius:5px;color:var(--muted)}.tn:hover .rm{opacity:1}.tn .rm:hover{background:var(--glass3);color:var(--text)}
 .loc-dot{display:inline-block;width:5px;height:5px;border-radius:50%;margin-left:auto;flex:none}.loc-dot-cloud{background:#38bdf8}.loc-dot-pngstore{background:#4ade80}.loc-dot-swarm{background:#fb923c}
 .th img.fi,.tile .pic img.fi{object-fit:contain;box-shadow:none;border-radius:0}.tile .pic img.fi{width:68px;height:68px}
@@ -259,7 +267,8 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .th img{width:100%;height:100%;object-fit:cover;display:block}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;padding:6px 2px}
 .tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 6px 6px;border-radius:12px;user-select:none;cursor:default;min-width:0}
-.tile:hover{background:var(--glass3)}.tile.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--stroke2)}.tile.drop{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
+.tile:hover{background:var(--glass3)}.row.cutd{opacity:.45}
+.tile.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--stroke2)}.tile.drop{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .tile .pic{width:100%;height:100px;display:grid;place-items:center;overflow:hidden}
 .tile .pic img{max-width:100%;max-height:100px;object-fit:contain;border-radius:7px;box-shadow:0 2px 10px rgba(0,0,0,.35)}
 .tile .pic svg{width:52px;height:52px}
@@ -282,7 +291,7 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .tile .cap{font-size:12px;text-align:center;width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
 .empty{padding:50px;text-align:center;color:var(--muted)}
 .status{display:flex;gap:16px;align-items:center;padding:9px 18px;border-top:1px solid var(--stroke2);font-size:12px;color:var(--muted)}
-.tip{position:fixed;z-index:90;pointer-events:none;background:var(--pop);color:var(--popt);border:1px solid var(--stroke);padding:5px 11px;border-radius:9px;font-size:12px;display:none;box-shadow:var(--shadow);backdrop-filter:blur(10px)}
+.tip{position:fixed;z-index:90;pointer-events:none;background:var(--pop);color:var(--popt);border:1px solid var(--stroke);padding:5px 11px;border-radius:9px;font-size:12px;display:none;box-shadow:var(--shadow)}
 .ghost{position:fixed;pointer-events:none;z-index:50;padding:7px 12px;border-radius:10px;background:var(--a3);color:#fff;box-shadow:var(--shadow);font-weight:650;left:-999px;top:-999px}
 /* VeraCrypt */
 .vr-file{background:var(--glass2);border:1px solid var(--stroke2);border-radius:10px;padding:8px 12px;margin-bottom:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
@@ -293,13 +302,13 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .vr-chk{display:flex;gap:8px;align-items:center;margin-top:14px;color:var(--muted);cursor:pointer}
 .vr-note{min-height:18px;margin-top:10px;color:var(--err)}.vr-note.busy{color:var(--muted)}
 .dlg.wide{width:min(560px,94vw)}.vr-scroll{overflow:auto;max-height:68vh}
-.vr-pick{display:flex;gap:8px;align-items:center}.vr-pick .text{flex:1}select.text{appearance:auto}
+.vr-pick{display:flex;gap:8px;align-items:center}.vr-pick .text{flex:1}
 .vr-sep{border-top:1px solid var(--stroke2);margin:16px 0 4px}
 .vr-warn{margin-top:12px;padding:9px 12px;border-radius:10px;background:rgba(234,176,90,.12);color:var(--amber);font-size:12px}
 .vr-bar{height:4px;border-radius:4px;background:var(--stroke);overflow:hidden;margin-top:12px}.vr-bar i{display:block;height:100%;width:0;background:var(--teal);transition:width .2s}
 .vr-note.ok{color:var(--ok)}
 /* Quick Look (cloud file preview) */
-#qlook{position:fixed;inset:0;background:color-mix(in srgb,var(--bg) 62%,transparent);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;z-index:70}
+#qlook{position:fixed;inset:0;background:color-mix(in srgb,var(--bg) 62%,transparent);display:none;align-items:center;justify-content:center;z-index:70}
 #qlook.on{display:flex;animation:fade .15s}
 .ql{width:min(86vw,820px);height:min(82vh,640px);background:var(--pop);color:var(--popt);border:1px solid var(--stroke);border-radius:16px;display:flex;flex-direction:column;box-shadow:var(--shadow);animation:qpop .18s}
 @keyframes qpop{from{opacity:0;transform:scale(.97) translateY(6px)}}
@@ -321,36 +330,47 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .qmenu{position:absolute;top:calc(100% + 6px);right:0;background:var(--pop);border:1px solid var(--stroke);border-radius:11px;padding:5px;min-width:220px;z-index:5;box-shadow:var(--shadow);display:none}.qmenu.open{display:block}
 .qmenu button{display:flex;gap:9px;align-items:center;width:100%;background:none;border:0;padding:8px 10px;border-radius:7px;text-align:left;color:var(--popt);cursor:pointer;font:inherit}.qmenu button:hover{background:var(--glass3)}
 .qmenu small{margin-left:auto;color:var(--muted)}.qmenu hr{border:0;border-top:1px solid var(--stroke2);margin:4px 2px}
-.overlay{position:fixed;inset:0;background:rgba(6,5,12,.5);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;z-index:60}
+.overlay{position:fixed;inset:0;background:rgba(6,5,12,.5);display:none;align-items:center;justify-content:center;z-index:60}
 .overlay.show{display:flex;animation:fade .15s}@keyframes fade{from{opacity:0}}
-.dlg{background:var(--glass);backdrop-filter:blur(40px) saturate(170%);border:1px solid var(--stroke);border-radius:16px;box-shadow:var(--shadow);width:min(540px,92vw);max-height:84vh;display:flex;flex-direction:column;background-color:var(--pop);color:var(--popt)}
-.dlg h3{margin:0;padding:18px 20px 8px;font-size:16px;color:var(--head);font-weight:650}.dlg .dbody{padding:6px 20px 14px;overflow:auto}
+.dlg{background:var(--glass);border:1px solid var(--stroke);border-radius:16px;box-shadow:var(--shadow);width:min(540px,92vw);max-height:84vh;display:flex;flex-direction:column;background-color:var(--pop);color:var(--popt)}
+.dlg h3{margin:0;padding:18px 20px 8px;font-size:16px;color:var(--head);font-weight:650}.dlg .dbody{padding:6px 20px 14px;overflow:auto}.dlg h3.hd{display:flex;align-items:center;justify-content:space-between;gap:12px}.dlg h3.hd .hb{display:flex;gap:8px}#ovSync .syf{margin-top:6px;margin-bottom:22px}#ovSync .syf label{margin:0 0 10px}#ovSync .syf .row2{margin-top:10px}#ovSync .dbody>label{margin:0 0 10px}.dlg h3.hd .btn{font-size:13px;font-weight:400}
 .dlg .foot{display:flex;gap:8px;justify-content:flex-end;padding:12px 20px;border-top:1px solid var(--stroke2);flex-wrap:wrap}
 .picker{border:1px solid var(--stroke);border-radius:14px;height:230px;overflow:auto;margin-top:10px;background:var(--glass2);padding:4px}
 .picker .it{padding:7px 10px;cursor:pointer;display:flex;gap:9px;align-items:center;border-radius:9px}.picker .it:hover{background:var(--glass3)}
 .note{border-radius:12px;padding:9px 12px;margin:10px 0;font-size:12px}
 .note.warn{background:rgba(255,180,84,.13);color:var(--amber);border:1px solid rgba(255,180,84,.22)}.note.ok{background:rgba(95,224,176,.12);color:var(--ok);border:1px solid rgba(95,224,176,.2)}
-.ctx{position:fixed;z-index:70;max-height:min(250px,calc(100vh - 12px));overflow-y:auto;scrollbar-width:thin;background:var(--pop);backdrop-filter:blur(30px) saturate(170%);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);padding:5px;min-width:220px;display:none;color:var(--popt)}
-.ctx div{padding:4px 11px;border-radius:8px;font-size:13px;cursor:pointer;display:flex;gap:24px;justify-content:space-between}.ctx div:hover{background:var(--glass3)}.ctx div.dis{opacity:.42;cursor:default}.ctx div.dis:hover{background:none}.ctx .kb{color:var(--muted);font-size:12px}.ctx .hs{padding:0;display:block}.ctx .hh{display:flex;justify-content:space-between;gap:24px;padding:4px 11px;border-radius:8px;font-size:13px;cursor:pointer}.ctx .hh:hover{background:var(--glass3)}.ctx .hs.open>.hh .kb{transform:rotate(90deg)}.ctx .subctx{display:none;padding:0 0 0 14px}.ctx .hs.open>.subctx{display:block}.ctx .hs.top>.subctx{padding-left:0}.ctx div.dn{position:sticky;bottom:0;height:0;padding:0;margin:0;display:block;pointer-events:none}.ctx div.dn:hover{background:none}.ctx .dn i{position:absolute;left:-4px;right:-4px;bottom:-4px;height:32px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;background:linear-gradient(transparent,var(--pop) 72%);border-radius:0 0 14px 14px;color:var(--muted);opacity:0;transition:opacity .15s;pointer-events:none}.ctx .dn.on i{opacity:1;pointer-events:auto;cursor:pointer}.ctx .dn i:hover{color:var(--text)}.ctx div.lbl{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--amber);padding:4px 11px 2px;cursor:default}.ctx div.lbl:hover{background:none}.ctx .inuse .endtask{color:#ff8f80;font-size:12px;font-weight:600}.ctx .ico{width:16px;height:16px;vertical-align:-3px;margin-right:8px}.ctx{padding:4px}.ctx .sub-note{color:var(--muted);font-size:12px;font-style:italic;cursor:default}.ctx .sub-note:hover{background:none}.ctx div b{font-weight:600}.ctx hr{border:0;border-top:1px solid var(--stroke2);margin:3px 0}
-.toast{position:fixed;left:50%;bottom:54px;transform:translateX(-50%) translateY(8px);background:var(--pop);color:var(--popt);border:1px solid var(--stroke);padding:9px 16px;border-radius:13px;opacity:0;transition:.25s;z-index:80;pointer-events:none;backdrop-filter:blur(14px)}
+.ctx{position:fixed;z-index:70;max-height:min(250px,calc(100vh - 12px));overflow-y:auto;scrollbar-width:thin;background:var(--pop);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);padding:5px;min-width:220px;display:none;color:var(--popt)}
+.ctx div{padding:4px 11px;border-radius:8px;font-size:13px;cursor:pointer;display:flex;gap:24px;justify-content:space-between}.ctx div:hover{background:var(--glass3)}.ctx div.dis{opacity:.42;cursor:default}.ctx div.dis:hover{background:none}.ctx .kb{color:var(--muted);font-size:12px;display:inline-flex;align-items:center}.kb svg.ico{width:10px;height:10px}.ctx .hs{padding:0;display:block}.ctx .hh{display:flex;justify-content:space-between;gap:24px;padding:4px 11px;border-radius:8px;font-size:13px;cursor:pointer}.ctx .hh:hover{background:var(--glass3)}.ctx .hs.open>.hh .kb{transform:rotate(90deg)}.ctx .subctx{display:none;padding:0 0 0 14px}.ctx .hs.open>.subctx{display:block}.ctx .hs.top>.subctx{padding-left:0}.ctx div.dn{position:sticky;bottom:0;height:0;padding:0;margin:0;display:block;pointer-events:none}.ctx div.dn:hover{background:none}.ctx .dn i{position:absolute;left:-4px;right:-4px;bottom:-4px;height:32px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;background:linear-gradient(transparent,var(--pop) 72%);border-radius:0 0 14px 14px;color:var(--muted);opacity:0;transition:opacity .15s;pointer-events:none}.ctx .dn.on i{opacity:1;pointer-events:auto;cursor:pointer}.ctx .dn i:hover{color:var(--text)}.ctx div.lbl{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--amber);padding:4px 11px 2px;cursor:default}.ctx div.lbl:hover{background:none}.ctx .inuse .endtask{color:#ff8f80;font-size:12px;font-weight:600}.ctx .ico{width:16px;height:16px;vertical-align:-3px;margin-right:8px}.ctx{padding:4px}.ctx .sub-note{color:var(--muted);font-size:12px;font-style:italic;cursor:default}.ctx .sub-note:hover{background:none}.ctx div b{font-weight:600}.ctx hr{border:0;border-top:1px solid var(--stroke2);margin:3px 0}
+.toast{position:fixed;left:50%;bottom:54px;transform:translateX(-50%) translateY(8px);background:var(--pop);color:var(--popt);border:1px solid var(--stroke);padding:9px 16px;border-radius:13px;opacity:0;transition:.25s;z-index:80;pointer-events:none}
 .toast.show{opacity:1;transform:translateX(-50%)}
-.demo{position:fixed;right:22px;bottom:50px;z-index:40;background:var(--glass);backdrop-filter:blur(26px);border:1px dashed var(--stroke);border-radius:14px;padding:10px 12px;font-size:12px;color:var(--muted);width:225px}
-.demo b{color:var(--head)}.demo button{margin-top:6px;width:100%;justify-content:center}
 input.text,select.text{width:100%;padding:9px 12px;border:1px solid var(--stroke);border-radius:11px;background:var(--glass2);outline:none}
-select.text option{color:#111}
+.dd{position:relative;min-width:0}.dd select{display:none}
+.trig{display:flex;align-items:center;gap:8px;width:100%;padding:9px 12px;border:1px solid var(--stroke);border-radius:11px;background:var(--glass2);cursor:pointer;text-align:left;outline:none}
+.trig span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trig svg.ico{width:14px;height:14px;color:var(--muted);flex:none}
+.trig:hover{border-color:rgba(255,255,255,.2)}.trig.open,.trig:focus-visible{border-color:var(--a3)}.trig:disabled{opacity:.5;cursor:default}
+.vr-pick .dd{flex:1}
+.ddmenu{position:fixed;z-index:200;overflow:auto;background:var(--pop);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);padding:4px}
+.ddmenu .opt{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;font-size:13px;cursor:pointer}
+.ddmenu .opt:hover,.ddmenu .opt.hot{background:var(--glass3)}.ddmenu .opt.sel{background:var(--sel)}.ddmenu .opt.dis{opacity:.42;cursor:default}
+.ddmenu .ck{width:14px;height:14px;flex:none;display:inline-flex}.ddmenu .ck svg.ico{width:14px;height:14px}
+.ddmenu .t{white-space:nowrap}
+.seg{display:flex;gap:0;border:1px solid var(--stroke);border-radius:11px;overflow:hidden;background:var(--glass2)}
+.seg button{flex:1;padding:8px 6px;border:0;border-left:1px solid var(--stroke);background:transparent;cursor:pointer;font-size:12.5px;display:inline-flex;align-items:center;justify-content:center;gap:6px;color:var(--muted)}
+.seg button:first-child{border-left:0}.seg button:hover{background:var(--glass3);color:var(--text)}
+.seg button.on{background:var(--glass3);color:var(--text);font-weight:600}
+.seg svg.ico{width:14px;height:14px}
+.seghelp{font-size:12px;color:var(--muted);margin:6px 2px 0;min-height:32px;line-height:1.4}
 input.text:focus{border-color:var(--a3)}
 *{scrollbar-width:thin;scrollbar-color:var(--sbc,transparent) transparent}
-.list,.side,.tlist,.picker,.dbody,.appear{--sbc:transparent;scrollbar-gutter:stable}
-.list:hover,.side:hover,.tlist:hover,.picker:hover,.dbody:hover,.appear:hover{--sbc:var(--sb)}
+.list,.side,.tlist,.picker,.dbody{--sbc:transparent;scrollbar-gutter:stable}
+.list:hover,.side:hover,.tlist:hover,.picker:hover,.dbody:hover{--sbc:var(--sb)}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-corner{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--sbc,transparent);border-radius:99px;border:3px solid transparent;background-clip:padding-box;min-height:40px;transition:background .15s}
 ::-webkit-scrollbar-thumb:hover{background:var(--sbh);border-width:2px;background-clip:padding-box}
 ::-webkit-scrollbar-button{display:none}
-.appear{position:fixed;top:58px;right:24px;z-index:75;width:360px;max-height:calc(100vh - 90px);overflow:auto;display:none;background:var(--pop);color:var(--popt);backdrop-filter:blur(30px) saturate(150%);border:1px solid var(--stroke);border-radius:16px;box-shadow:var(--shadow);padding:14px 16px 16px}
-.appear.show{display:block;animation:fade .15s}
-.appear h4{margin:14px 0 8px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:650}.appear h4:first-child{margin-top:0}
 .themes{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 .tile{border:1px solid var(--stroke);border-radius:12px;padding:6px;cursor:pointer;background:var(--glass2);transition:.15s;text-align:left}
 .tile:hover{background:var(--glass3)}.tile.on{border-color:var(--a3);box-shadow:0 0 0 1px var(--a3) inset}
@@ -364,7 +384,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 .sw2{position:relative;width:38px;height:22px;border-radius:99px;background:var(--glass3);border:1px solid var(--stroke);cursor:pointer;transition:.2s;flex:none}
 .sw2::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--popt);opacity:.8;transition:.2s}
 .sw2.on{background:var(--a3);border-color:transparent}.sw2.on::after{left:18px;background:#fff;opacity:1}
-@media (max-width:900px){.body{grid-template-columns:1fr}.side{display:none}.demo{display:none}.tlist{grid-template-columns:1fr}.app{margin:0;height:100vh;border-radius:0}}
+@media (max-width:900px){.body{grid-template-columns:1fr}.side{display:none}.tlist{grid-template-columns:1fr}.app{margin:0;height:100vh;border-radius:0}}
 
 .dlg label{display:block;margin:10px 0 4px;color:var(--muted);font-size:12px}
 .row2{display:flex;gap:8px}.row2 input{flex:1}
@@ -386,11 +406,6 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button>
     <span class="wc"><button class="wb" id="wMin" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button><button class="wb" id="wMax" title="Maximize / restore"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx=".5"/></svg></button><button class="wb x" id="wClose" title="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></span></div>
 
-  <section class="transfers" id="transfers">
-    <div class="thead" id="thead"><span class="car" id="tcaret"></span><b id="ttitle">Transfers</b><span class="pill" id="tsummary">No transfers</span>
-      <span class="spacer"></span><button class="btn flat" id="btnClear">Clear finished</button></div>
-    <div class="tlist" id="tlist" style="display:none"></div>
-  </section>
 
   <div class="navbar">
     <button class="btn flat icon" id="back" title="Back" data-i="left"></button><button class="btn flat icon" id="fwd" title="Forward" data-i="right"></button><button class="btn flat icon" id="up" title="Up one folder" data-i="up"></button>
@@ -405,8 +420,8 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <button class="btn flat" id="btnDelete"><span data-i="trash"></span>Delete</button>
     <button class="btn flat" id="btnSync"><span data-i="sync"></span>Sync…</button>
     <button class="btn flat" id="btnMount"><span data-i="mount"></span>Mount as drive</button>
-    <span class="spacer"></span><span id="rwLbl" style="color:var(--muted)">Mac disks</span>
-    <div class="toggle" id="rwToggle"><button data-v="ro">Read-only</button><button data-v="rw" class="on">Read / write</button></div>
+    <span class="spacer"></span>
+    <button class="btn flat icon xferbtn" id="xferBtn" title="No transfers"><span data-i="xfer"></span><span class="xring"></span><span class="xbadge"></span></button>
   </div>
 
   <div class="body">
@@ -417,21 +432,13 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 </div>
 
 <div class="overlay" id="ovSettings"><div class="dlg settings">
-  <h3>Settings</h3>
-  <div class="tabs" id="setTabs">
-    <button data-t="general" class="on">General</button><button data-t="index">Search index</button><button data-t="cloud">Cloud</button><button data-t="app">Background</button><button data-t="about">About</button>
-  </div>
+  <div class="tabrow"><div class="tabs" id="setTabs">
+    <button data-t="general" class="on">General</button><button data-t="cloud">Cloud</button><button data-t="app">Background</button><button data-t="about">About</button>
+  </div><button class="btn primary" id="apDone">Done</button></div>
   <div class="dbody setbody">
     <section data-p="general" class="on">
       <h4>Search</h4>
-      <div class="arow"><label>The search box starts in</label><select class="text sel" id="setScope"><option value="folder">This folder</option><option value="disk">This disk</option><option value="pc">PC drives</option><option value="all">Everywhere</option></select></div>
-      <div class="arow"><label>Results to show</label><select class="text sel" id="setLimit"><option value="200">200</option><option value="1000">1,000</option><option value="5000">5,000</option></select></div>
-      <h4>Quick access</h4>
-      <div class="arow"><label>Show Quick access</label><div class="sw2" id="swQuick"></div></div>
-      <div class="arow"><label>Cloud folders (MEGA, OneDrive…)</label><div class="sw2" id="swQCloud"></div></div>
-      <div class="arow"><label>Desktop, Downloads, Documents…</label><div class="sw2" id="swQFolders"></div></div>
-    </section>
-    <section data-p="index">
+      <div class="arow"><label>Hotkey<br><span class="val" id="hkStatus" style="width:auto;font-size:11.5px"></span></label><button class="btn" id="hkBtn" title="Click, then press the keys you want">Ctrl+Alt+Space</button></div>
       <h4>Drives to index</h4>
       <div id="ixDrives"></div>
       <h4>What to index</h4>
@@ -440,10 +447,12 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div class="arow" style="margin-bottom:4px"><label>Skip these folders <span class="val" style="width:auto">one per line: a name, or a path</span></label></div>
       <textarea class="text" id="ixExclude" rows="4" spellcheck="false" style="width:100%;resize:vertical;padding:8px 10px;border:1px solid var(--stroke);border-radius:11px;background:var(--glass2);color:inherit;outline:none;font:inherit" placeholder="node_modules&#10;D:\Backups"></textarea>
       <div class="arow"><span class="spacer"></span><button class="btn" id="ixApply">Apply and rescan</button></div>
+      <h4>Quick access</h4>
+      <div class="arow"><label>Show Quick access</label><div class="sw2" id="swQuick"></div></div>
+      <div class="arow"><label>Cloud folders (MEGA, OneDrive…)</label><div class="sw2" id="swQCloud"></div></div>
+      <div class="arow"><label>Desktop, Downloads, Documents…</label><div class="sw2" id="swQFolders"></div></div>
     </section>
     <section data-p="app">
-      <h4>Search from anywhere</h4>
-      <div class="arow"><label>Hotkey<br><span class="val" id="hkStatus" style="width:auto;font-size:11.5px"></span></label><button class="btn" id="hkBtn" title="Click, then press the keys you want">Ctrl+Alt+Space</button></div>
       <h4>Background</h4>
       <div class="arow"><label>Closing the window keeps Block in the tray</label><div class="sw2" id="swTray"></div></div>
       <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
@@ -466,8 +475,8 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div class="arow"><span class="val" id="abMem" style="width:auto;text-align:left"></span><span class="spacer"></span><button class="btn" id="abCopy">Copy diagnostics</button></div>
     </section>
   </div>
-  <div class="foot"><button class="btn" id="apReset" title="Quick access goes back to its defaults">Reset Quick access</button><span class="spacer"></span><button class="btn primary" id="apDone">Done</button></div>
 <div class="cl-sheet" id="clSheet"></div><div class="cl-sheet" id="pngSheet"></div><div class="cl-sheet" id="swSheet"></div></div></div>
+<div class="xpop" id="xferPop"><div class="xph"><b>Transfers</b><span class="spacer"></span><button class="btn flat" id="btnClear" style="display:none">Clear finished</button></div><div class="tlist" id="tlist"></div><div class="xempty" id="tempty">No transfers</div></div>
 <div class="spop" id="helpPop">
   <h5>Search syntax</h5>
   <table class="syn">
@@ -561,14 +570,16 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="foot"><button class="btn" id="cfNo">Cancel</button><button class="btn primary" id="cfYes">OK</button></div></div></div>
 <div class="overlay" id="ovConflict"><div class="dlg"><h3 id="cnTitle">Name conflict</h3><div class="dbody" id="cnBody"></div>
   <div class="foot"><button class="btn" id="cnCancel">Cancel</button><button class="btn" id="cnSkip">Skip</button><button class="btn" id="cnKeep">Keep both</button><button class="btn primary" id="cnReplace">Replace</button></div></div></div>
-<div class="overlay" id="ovSync"><div class="dlg"><h3>Sync a folder</h3><div class="dbody">
-  <label>Folder on this PC</label><div class="row2"><input class="text" id="syLocal" placeholder="C:\Users\you\Documents\work"><button class="btn" id="syBrowse">Browse…</button></div>
-  <label>Sync with</label><select class="text" id="syLoc"></select>
-  <label id="syRemoteLbl">Folder on the Mac disk</label><input class="text" id="syRemote" placeholder="e.g. work">
+<div class="overlay" id="ovSync"><div class="dlg"><h3 class="hd">Sync a folder<span class="hb"><button class="btn" id="syPreview">Preview</button><button class="btn primary" id="syRun">Sync now</button></span></h3><div class="dbody">
+  <div class="syf"><label>Folder 1</label><select class="text" id="syLoc1"></select>
+  <div class="row2"><input class="text" id="syPath1"><button class="btn" id="syBrowse1">Browse…</button></div></div>
+  <div class="syf"><label>Folder 2</label><select class="text" id="syLoc2"></select>
+  <div class="row2"><input class="text" id="syPath2"><button class="btn" id="syBrowse2">Browse…</button></div></div>
+  <label>Direction</label><div class="seg" id="syMode"><button data-m="to_remote" id="syM1"></button><button data-m="both" id="syM2"></button><button data-m="to_local" id="syM3"></button></div>
   <div id="syCloudNote" class="note" style="display:none"></div>
   <div id="syOut"></div>
   <div class="chk" id="syForceRow" style="display:none"><input type="checkbox" id="syForce"><label for="syForce" style="margin:0">Allow deleting many files (I checked that the right drive and folder are connected)</label></div></div>
-  <div class="foot"><button class="btn" id="syClose">Close</button><button class="btn" id="syPreview">Preview</button><button class="btn primary" id="syRun">Sync now</button></div></div></div>
+  </div></div>
 <div class="overlay" id="ovMount"><div class="dlg"><h3>Mount as drive</h3><div class="dbody" id="mountBody"></div>
   <div class="foot"><button class="btn" id="mountClose">Close</button><button class="btn primary" id="mountGo">Install WinFsp…</button></div></div></div>
 
@@ -578,5 +589,6 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <script src="preview.js"></script>
 <script src="vera.js"></script>
 <script src="vera2.js"></script>
+<script src="dropdown.js"></script>
 </body>
 </html>

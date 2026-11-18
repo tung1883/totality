@@ -34,7 +34,7 @@ const P = {
   mount: '<rect x="3" y="5" width="18" height="12" rx="3"/><path d="M8 21h8M12 17v4"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.8 0-.6-.3-1-.6-1.4-.3-.4-.4-.8-.4-1.3 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.5 17 3 12 3z"/><circle cx="7.5" cy="11.5" r="1" fill="currentColor"/><circle cx="10" cy="7.5" r="1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1" fill="currentColor"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', up: '<path d="M5 15l7-7 7 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', up: '<path d="M5 15l7-7 7 7"/>', xfer: '<path d="M7 4v13m0 0l-3-3m3 3l3-3M17 20V7m0 0l-3 3m3-3l3 3"/>', down: '<path d="M5 9l7 7 7-7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>'
 };
@@ -77,9 +77,9 @@ const pstr = p => p.join('/');
 /* ---------- state ---------- */
 const S = {
   locs: [], view: { loc: null, path: [] }, entries: [], sel: new Set(), last: null, hist: [], hi: -1, clip: null,
-  rw: 'ro', jobs: new Map(), kids: new Map(), expanded: new Set(), filter: '', info: { admin: false, winfsp: false, mount_supported: false },
+  jobs: new Map(), kids: new Map(), expanded: new Set(), filter: '', info: { admin: false, winfsp: false, mount_supported: false },
   settings: {}, drag: null, loadErr: null,
-  sMode: QUICK ? 'all' : 'disk', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true
+  sMode: QUICK ? 'all' : 'folder', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true
 };
 const loc = id => S.locs.find(l => l.id === id);
 const locLabel = (id, path) => (loc(id)?.label || id) + (path.length ? ' › ' + path.join(' › ') : '');
@@ -120,7 +120,7 @@ async function ensureConnected(id) {
   if (!l || l.kind === 'pc' || l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm' || l.connected) return true;
   if (l.kind === 'vera') { window.openVera?.(id.slice(5)); return false; }
   try {
-    const msg = await call('connect', { location: id, writable: S.rw === 'rw' });
+    const msg = await call('connect', { location: id, writable: true });
     if (msg) toast(msg);
     S.locs = await call('list_locations');
     return true;
@@ -252,7 +252,7 @@ $('#fwd').onclick = () => { if (S.hi < S.hist.length - 1) { S.hi++; go(S.hist[S.
 $('#up').onclick = () => { if (S.view.path.length) go(S.view.loc, S.view.path.slice(0, -1)); };
 /* ---------- search: this folder (filter), this disk / all disks (instant, from the disk's index) ---------- */
 const SCOPES = { folder: 'This folder', disk: 'This disk', pc: 'PC drives', all: 'Everywhere' };
-const PLACEHOLDERS = { folder: 'Search this folder', disk: 'Search this disk', pc: 'Search all PC drives', all: 'Search everywhere (PC and Mac disks)' };
+const PLACEHOLDERS = { folder: 'Search this folder', disk: 'Search this disk', pc: 'Search all PC drives', all: 'Search' };
 /* "This disk" needs an index for the disk being viewed; without one it falls back to filtering the folder */
 const effScope = () => (S.sMode === 'disk' && !S.idx.has(S.view.loc)) ? 'folder' : S.sMode;
 const multiScope = () => effScope() === 'pc' || effScope() === 'all';
@@ -273,7 +273,7 @@ function onSearchInput() {
 $('#search').oninput = onSearchInput;
 /* Results are virtual: every row is 32px tall plus 2px spacing, so only the rows around the viewport exist in the DOM
    and 5000 results scroll as smoothly as 50. */
-let RES_LIMIT = 5000; // Settings > General
+let RES_LIMIT = 5000;
 let ROW = 34; // measured from two rendered rows below: at 125% zoom the 2px spacing rounds, so the pitch is not exactly 34
 const sortOf = () => S.sort || (S.sort = { key: 'rank', desc: false });
 /* a content: search runs in the background: stop the one that is running (a new search or an empty box) */
@@ -350,12 +350,14 @@ function drawResults(top) {
   const hh = 0 /* the header lives outside the scroller */, vh = L.clientHeight || 600;
   const first = Math.max(0, Math.floor((top - hh) / ROW) - 10), last = Math.min(hs.length, Math.ceil((top + vh - hh) / ROW) + 10);
   const all = multiScope();
-  const where = h => { const p = hitDir(h), root = all ? (loc(h.location)?.label || h.location) : ''; return [root, ...p].filter(Boolean).join(' › ') || (loc(h.location)?.label || ''); };
+  const wherePath = h => { const p = hitDir(h), root = all ? (loc(h.location)?.label || h.location) : ''; const parts = [root, ...p].filter(Boolean); return parts.length ? parts : [loc(h.location)?.label || '']; };
+  const where = h => wherePath(h).join(' › '); // plain text, for the tooltip
+  const whereHtml = h => wherePath(h).map(esc).join(`<span class="sepc">${ic('right', 'sm')}</span>`); // the cell itself uses the chevron icon
   const sp = n => n > 0 ? `<tr class="sp" style="height:${n}px"><td colspan="4" style="padding:0;border:0"></td></tr>` : '';
   let html = sp(first * ROW);
   for (let i = first; i < last; i++) {
     const h = hs[i], w = where(h);
-    html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${hl(h)}</span></td><td class="w" title="${esc(w)}">${esc(w)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir && !h.size ? '' : fmt(h.size)}</td></tr>`;
+    html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${hl(h)}</span></td><td class="w" title="${esc(w)}">${whereHtml(h)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir && !h.size ? '' : fmt(h.size)}</td></tr>`;
   }
   tb.innerHTML = html + sp((hs.length - last) * ROW);
   const rows = tb.querySelectorAll('tr.row');
@@ -377,7 +379,7 @@ function renderResults(reset) {
     const files = busy.reduce((a, x) => a + (x.count || 0), 0).toLocaleString();
     empty = `<div class="empty">${!all && !st ? 'This disk has no search index yet.' : !all && busy.length ? `Still indexing this disk (${files} files so far). Results appear as soon as it finishes.` : all && busy.length ? `Still indexing ${busy.length} drive${busy.length > 1 ? 's' : ''} (${files} files so far). Results appear as soon as they finish.` : 'No matches.'}</div>`;
   }
-  const so = sortOf(), th = (k, label, style = '') => `<th data-s="${k}" title="Sort by ${label.toLowerCase()}" style="cursor:pointer;${style}">${label}${so.key === k ? (so.desc ? ' ▼' : ' ▲') : ''}</th>`;
+  const so = sortOf(), th = (k, label, style = '') => `<th data-s="${k}" title="Sort by ${label.toLowerCase()}" style="cursor:pointer;${style}">${label}${so.key === k ? ic(so.desc ? 'down' : 'up', 'sm sortic') : ''}</th>`;
   L.innerHTML = `<table class="res"><thead><tr>${th('name', 'Name')}${th('path', 'Folder')}${th('date', 'Date modified')}${th('size', 'Size', 'text-align:right')}</tr></thead><tbody class="rs"></tbody></table>` + empty;
   splitHead([0, 260, 150, 100]);
   drawResults(prev); L.scrollTop = prev;
@@ -400,9 +402,9 @@ function renderResults(reset) {
     e.preventDefault(); if (!S.rs.has(r.i)) { S.rs = new Set([r.i]); drawResults(); updateResultsStatus(); }
     if (QUICK) return quickMenu(e, r.h);
     const m = $('#ctx');
-    m.innerHTML = '<div data-a="copy">Copy</div><div data-a="show">Show in folder</div>';
+    m.innerHTML = '<div data-a="copy">Copy</div><div data-a="cut">Cut</div><div data-a="show">Show in folder</div>';
     m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
-    m.onclick = ev => { const a = ev.target.dataset.a; m.style.display = 'none'; if (a === 'copy') doCopy(); else if (a === 'show') reveal(r.h); };
+    m.onclick = ev => { const a = ev.target.dataset.a; m.style.display = 'none'; if (a === 'copy') doCopy(); else if (a === 'cut') doCut(); else if (a === 'show') reveal(r.h); };
   };
   tb.ondragstart = e => {
     const r = rowOf(e); if (!r) return;
@@ -442,7 +444,7 @@ function renderTree() {
   const rows = [];
   const section = (title, kinds) => {
     const kindArr = Array.isArray(kinds) ? kinds : [kinds];
-    const ls = S.locs.filter(l => kindArr.includes(l.kind));
+    const ls = kindArr.flatMap(k => S.locs.filter(l => l.kind === k)); // in the order of the kinds: PC drives, then Mac disks
     if (!ls.length && (kindArr.includes('pc') || kindArr.includes('cloud'))) return;
     rows.push({ h: title });
     ls.forEach(l => {
@@ -457,13 +459,15 @@ function renderTree() {
     if (kindArr.includes('apfs')) rows.push({ addImg: true });
     if (kindArr.includes('vera')) rows.push({ addVera: true }, { newVera: true });
   };
-  // the Recycle Bin, above everything else — Block has no view of its own for it, so this just opens Explorer's
-  if (S.recycleBin) rows.push({ recycleBin: true, full: S.recycleBin.count > 0, count: S.recycleBin.count });
+  /* the Recycle Bin is the first item of Quick access (on its own at the top when Quick access is off or empty) */
+  const bin = S.recycleBin ? { recycleBin: true, full: S.recycleBin.count > 0, count: S.recycleBin.count } : null;
   /* Explorer's top group: cloud folders (MEGA, OneDrive...) first, then Desktop, Downloads... */
   const qo = quickOpts();
   const quick = !qo.on ? [] : (S.quick || []).filter(q => S.locs.some(l => l.id === q.location) && (q.kind === 'cloud' ? qo.cloud : qo.folders));
+  if (!quick.length && bin) rows.push(bin);
   if (quick.length) {
     rows.push({ h: 'Quick access' });
+    if (bin) rows.push(bin);
     quick.forEach(q => {
       const key = 'qa:' + [q.location, ...q.path].join('/'), open = S.expanded.has(key);
       const qk = 's:' + kidKey(q.location, q.path), qv = fullVal.get(qk);
@@ -472,12 +476,12 @@ function renderTree() {
       if (open) { loadKids(q.location, q.path); treeRows(q.location, q.path, 1, rows); }
     });
   }
-  section('This PC', 'pc'); section('Mac-formatted disks', 'apfs'); section('Cloud', ['cloud', 'pngstore', 'swarm']); section('Vaults', 'vera');
+  section('Disks', ['pc', 'apfs']); section('Cloud', ['cloud', 'pngstore', 'swarm']); section('Vaults', 'vera');
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.newVera ? `<div class="addrow" id="newVera" title="Make a new encrypted volume, or a hidden one"><span>＋</span>Create vault…</div>` : r.addVera ? `<div class="addrow" id="addVera" title="Open a vault file with its password"><span>＋</span>Open vault…</div>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     r.recycleBin ? `<div class="tn" id="sideRecycle"><span class="car"></span>${recycleBinIc(r.full)}<span class="lbl">Recycle bin</span>${r.full ? `<span class="free">${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'}</span>` : ''}</div>` :
     `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
      <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.dot || ''}${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
-  const sr = $('#sideRecycle'); if (sr) { sr.classList.toggle('cur', !!S.recycleView); sr.onclick = openRecycleBin; }
+  const sr = $('#sideRecycle'); if (sr) { sr.classList.toggle('cur', !!S.recycleView); sr.onclick = openRecycleBin; sr.oncontextmenu = e => sideMenu(e, sr, null, []); }
   const ai = $('#addImg'); if (ai) ai.onclick = addImage;
   const av = $('#addVera'); if (av) av.onclick = () => window.addVeraVolume?.();
   const nv = $('#newVera'); if (nv) nv.onclick = () => window.openVeraCreate?.();
@@ -490,6 +494,7 @@ function renderTree() {
       S.expanded.has(key) ? S.expanded.delete(key) : S.expanded.add(key); renderTree();
     };
     el.onclick = () => go(id, path);
+    el.oncontextmenu = e => sideMenu(e, el, id, path);
     const rmb = el.querySelector('.rm');
     if (rmb) rmb.onclick = async e => {
       e.stopPropagation();
@@ -721,8 +726,8 @@ function currentPath() {
 }
 function renderAddr() {
   if (S.recycleView) { $('#addr').innerHTML = `<span class="crumb">Recycle bin</span>`; $('#addr').onclick = null; return; }
-  const parts = [{ label: 'This PC', path: null }, { label: loc(S.view.loc)?.label || '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
-  $('#addr').innerHTML = parts.map((p, i) => (i ? '<span class="sepc">›</span>' : '') + `<span class="crumb" data-i="${i}">${esc(p.label)}</span>`).join('');
+  const parts = [{ label: 'Disks', path: null }, { label: loc(S.view.loc)?.label || '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
+  $('#addr').innerHTML = parts.map((p, i) => (i ? `<span class="sepc">${ic('right', 'sm')}</span>` : '') + `<span class="crumb" data-i="${i}">${esc(p.label)}</span>`).join('');
   $$('#addr .crumb').forEach(c => {
     const i = +c.dataset.i;
     if (i === 0) { c.onclick = () => go(S.view.loc, []); return; }
@@ -822,7 +827,7 @@ function renderList() {
   else if (S.loadErr) empty = `<div class="msg">${esc(errText(S.loadErr))}</div>`;
   else if (!names.length) empty = `<div class="empty">${S.filter ? 'No matches.' : 'This folder is empty. Drag files here, or press Paste.'}</div>`;
   $('#list').innerHTML = (S.grid ? `<div class="grid">${tiles}</div>` : `<table><thead><tr><th>Name</th><th>Date modified</th><th>Type</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>`) + empty;
-  splitHead(S.grid ? null : [0, 150, 130, 100]);
+  splitHead(S.grid ? null : [0, 150, 130, 100]); markCut();
   watchThumbs();
   const cb = $('#btnConnectHere'); if (cb) cb.onclick = () => go(S.view.loc, S.view.path);
   renderStatus();
@@ -853,9 +858,10 @@ function renderAll() { renderTree(); renderAddr(); syncScope(); syncView(); rend
 function dropTarget(el, where, cls, onHover, isMain) {
   el.ondragover = e => {
     if (!S.drag) return; e.preventDefault(); if (!isMain) e.stopPropagation(); el.classList.add(cls);
-    const t = where(), same = S.drag.loc === t.loc && pstr(S.drag.path) === pstr(t.path);
+    const t = where(), same = S.drag.loc === t.loc && pstr(S.drag.path) === pstr(t.path), self = intoItself(S.drag.loc, S.drag.path, S.drag.names, t.loc, t.path);
+    if (self) e.dataTransfer.dropEffect = 'none'; // the "not allowed" cursor: a folder dropped on itself or inside itself
     const tip = $('#tip'); tip.style.display = 'block'; tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
-    tip.textContent = same ? 'Already in this folder' : 'Copy to ' + locLabel(t.loc, t.path); if (onHover) onHover();
+    tip.textContent = self ? `Can't copy “${self}” into itself` : same ? 'Already in this folder' : 'Copy to ' + locLabel(t.loc, t.path); if (onHover) onHover();
   };
   el.ondragleave = e => { if (!el.contains(e.relatedTarget)) { el.classList.remove(cls); $('#tip').style.display = 'none'; } };
   el.ondrop = e => {
@@ -866,10 +872,30 @@ function dropTarget(el, where, cls, onHover, isMain) {
   };
 }
 
+/* right-click on a sidebar item: Open, Copy path, and what fits the kind of item (rescan a drive, remove an image or vault from the list) */
+function sideMenu(e, el, id, path) {
+  e.preventDefault(); e.stopPropagation();
+  const m = $('#ctx'), rows = [['open', 'Open']];
+  if (id) rows.push(['copypath', 'Copy path']);
+  if (id && isPc(id) && !path.length) rows.push(['rescan', 'Rescan this drive']);
+  if (el.querySelector('.rm')) rows.push(['remove', 'Remove from the list']);
+  m.innerHTML = rows.map(([a, l]) => `<div data-a="${a}"><span>${l}</span></div>`).join('');
+  m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(e.clientY, innerHeight - m.offsetHeight - 6)) + 'px'; m.scrollTop = 0;
+  m.onclick = async ev => {
+    const a = ev.target.closest('div[data-a]')?.dataset.a; m.style.display = 'none'; if (!a) return;
+    if (a === 'open') el.click();
+    else if (a === 'copypath') {
+      const parts = path.filter(Boolean), text = isPc(id) ? id.slice(3) + '\\' + parts.join('\\') : '/' + parts.join('/');
+      try { await navigator.clipboard.writeText(text); toast('Path copied'); } catch (err) { toast(text); }
+    }
+    else if (a === 'rescan') call('rebuild_index', { location: id }).then(() => toast('Rescanning ' + id.slice(3))).catch(fail);
+    else if (a === 'remove') el.querySelector('.rm').click();
+  };
+}
+
 /* ---------- context menu / clipboard ---------- */
 const selEntries = () => S.entries.filter(e => S.sel.has(e.name));
 const isPc = id => id && id.startsWith('pc:');
-const roDisk = () => isApfs(S.view.loc) && S.rw === 'ro';
 /* the real path shown by "Copy path": a Windows path on the PC, the path inside the volume on a Mac disk */
 function fullPath(name) {
   const parts = [...S.view.path, name].filter(Boolean);
@@ -906,26 +932,32 @@ async function ctxMenu(x, y) {
   const shell = pcView ? await shellFetch() : null;
   const users = await Promise.race([usersP, new Promise(r => setTimeout(() => r(null), 60))]);
   if (ctxMenu.tok !== tok) return; // another menu was requested meanwhile
-  const m = $('#ctx'), sel = selEntries(), n = sel.length, one = n === 1 ? sel[0] : null, pc = isPc(S.view.loc), ro = roDisk();
+  const m = $('#ctx'), sel = selEntries(), n = sel.length, one = n === 1 ? sel[0] : null, pc = isPc(S.view.loc);
   const it = (a, label, o = {}) => ({ a, label, ...o });
   const row = i => i === 'hr' ? '<hr>' : i.html ? i.html : `<div data-a="${i.a}" class="${i.dis ? 'dis' : ''}"><span>${i.bold ? `<b>${i.label}</b>` : i.label}</span>${i.kb ? `<span class="kb">${i.kb}</span>` : ''}</div>`;
+  /* Cut and Create shortcut come from Explorer's own list; they are pulled out of it and shown in Block's groups, as plain rows */
+  const shItems = (shell && shell.items) || [];
+  const pickVerb = v => shItems.find(i => i.verb === v && !(i.sub && i.sub.length) && !i.expand && !i.sep);
+  const cutI = n ? pickVerb('cut') : null, linkI = n ? pickVerb('link') : null; // Explorer's Cut is replaced by Block's own
+  const plain = i => i ? [{ html: shellRow({ ...i, icon: null }) }] : [];
   let items;
-  if (!n) items = [it('new', 'New folder', { dis: ro }), it('paste', 'Paste', { kb: 'Ctrl+V', dis: !S.clip || ro }), 'hr', it('selall', 'Select all', { kb: 'Ctrl+A' }), it('refresh', 'Refresh', { kb: 'F5' }), 'hr', it('props', 'Properties', { kb: 'Alt+Enter' })];
+  if (!n) items = [it('new', 'New folder'), it('paste', 'Paste', { kb: 'Ctrl+V', dis: !S.clip }), 'hr', it('selall', 'Select all', { kb: 'Ctrl+A' }), it('refresh', 'Refresh', { kb: 'F5' }), 'hr', it('props', 'Properties', { kb: 'Alt+Enter' })];
   else items = [
     it('open', 'Open', { bold: true, kb: 'Enter' }),
-    ...(one && !one.is_dir ? [{ html: '<div class="hs" data-ow="1"><div class="hh"><span>Open with</span><span class="kb">▸</span></div><div class="subctx"><div class="dis sub-note">Loading…</div></div></div>' }] : []),
+    ...(one && !one.is_dir ? [{ html: '<div class="hs" data-ow="1"><div class="hh"><span>Open with</span><span class="kb">' + ic('right', 'sm') + '</span></div><div class="subctx"><div class="dis sub-note">Loading…</div></div></div>' }] : []),
     'hr',
-    it('copy', 'Copy', { kb: 'Ctrl+C' }), it('copyto', 'Copy to…'), it('copypath', 'Copy path'),
+    it('copy', 'Copy', { kb: 'Ctrl+C' }), it('copyto', 'Copy to…'), it('copypath', 'Copy path'), it('cut', 'Cut', { kb: 'Ctrl+X' }),
     'hr',
     it('rename', canRename() ? 'Rename' : 'Rename (not on Mac disks yet)', { kb: 'F2', dis: !one || !canRename() }),
-    it('del', 'Delete…', { kb: 'Del', dis: ro }),
-    'hr',
-    ...(pc ? [it('reveal', 'Show in Explorer', { dis: !one })] : []),
+    it('del', 'Delete…', { kb: 'Del' }),
+    ...plain(linkI),
     it('props', 'Properties', { kb: 'Alt+Enter' }),
   ];
-  const shellOn = shell && shell.items.length;
-  if (shellOn) S.shellSession = shell.session;
-  m.innerHTML = inUseHtml(users || []) + items.map(row).join('') + (shellOn ? '<hr>' + shell.items.map(shellRow).join('') : '');
+  /* what is left of Explorer's list, with the separators tidied (none at the ends, none doubled) */
+  const rest = shItems.filter(i => i !== cutI && i !== linkI).filter((i, k, a) => !(i.sep && (k === 0 || a[k - 1].sep))); while (rest.length && rest[rest.length - 1].sep) rest.pop();
+  const shellOn = shell && rest.length;
+  if (shell) S.shellSession = shell.session;
+  m.innerHTML = inUseHtml(users || []) + items.map(row).join('') + (shellOn ? '<hr>' + rest.map(shellRow).join('') : '');
   m.style.display = 'block'; m.style.left = Math.min(x, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(y, innerHeight - m.offsetHeight - 6)) + 'px';
   m.scrollTop = 0;
   if (users === null) usersP.then(u => { // the check was slow: add the section now, if this menu is still the one on screen
@@ -937,7 +969,7 @@ async function ctxMenu(x, y) {
   m.insertAdjacentHTML('beforeend', '<div class="dn"><i><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></i></div>');
   m.onscroll = () => syncMore(m); syncMore(m);
   if (one && !one.is_dir) owApps(one.name).catch(() => { }); // the app list is usually ready before the sub-menu opens
-  const acts = { open: openSel, openwith: () => owPicker('open'), owother: () => owPicker('open'), copy: doCopy, paste: doPaste, copyto: openCopyTo, copypath: copyPath, rename: openRename, del: askDelete, new: openNew, selall: selectAll, refresh: () => refreshAll(), reveal: revealSel, props: openProps };
+  const acts = { open: openSel, openwith: () => owPicker('open'), owother: () => owPicker('open'), copy: () => doCopy(), cut: doCut, paste: doPaste, copyto: openCopyTo, copypath: copyPath, rename: openRename, del: askDelete, new: openNew, selall: selectAll, refresh: () => refreshAll(), reveal: revealSel, props: openProps };
   m.onclick = e => {
     if (e.target.closest('.dn')) { e.stopPropagation(); m.scrollBy({ top: 140, behavior: 'smooth' }); return; }
     const hh = e.target.closest('.hh');
@@ -977,8 +1009,8 @@ const shellIcon = ic => {
   } catch (e) { return ''; }
 };
 const shellRow = i => i.sep ? '<hr>' : i.sub && i.sub.length
-  ? `<div class="hs"><div class="hh"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span><span class="kb">▸</span></div><div class="subctx">${i.sub.map(shellRow).join('')}</div></div>`
-  : i.expand ? `<div class="hs" data-x="${i.expand}"><div class="hh"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span><span class="kb">▸</span></div><div class="subctx"><div class="dis sub-note">Loading…</div></div></div>`
+  ? `<div class="hs"><div class="hh"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span><span class="kb">${ic('right', 'sm')}</span></div><div class="subctx">${i.sub.map(shellRow).join('')}</div></div>`
+  : i.expand ? `<div class="hs" data-x="${i.expand}"><div class="hh"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span><span class="kb">${ic('right', 'sm')}</span></div><div class="subctx"><div class="dis sub-note">Loading…</div></div></div>`
   : `<div data-c="${i.id}" class="${i.disabled ? 'dis' : ''}"><span>${i.icon ? shellIcon(i.icon) : ''}${esc(i.label)}</span></div>`;
 function endTask(pid, name) {
   const all = pid === 'all', list = all ? (endTask.list || []) : [{ pid, name }];
@@ -1315,18 +1347,30 @@ $('#prOk').onclick = async () => {
   prClose();
 };
 document.addEventListener('click', () => $('#ctx').style.display = 'none');
-function doCopy() {
+/* Copy and Cut both fill the clipboard; Cut marks it so the next Paste moves: the items are copied (and verified like any copy),
+   and only when that finished do the originals go to the Recycle Bin. */
+function doCopy(cut = false) {
+  const verb = cut ? 'Cut' : 'Copied', plural = n => `${n} item${n > 1 ? 's' : ''}`;
   if (S.results) {
     const sel = [...S.rs].map(k => S.results[k]).filter(Boolean); if (!sel.length) { toast('Select something first'); return; }
     const same = sel.filter(x => x.location === sel[0].location && pstr(hitDir(x)) === pstr(hitDir(sel[0])));
-    S.clip = { loc: sel[0].location, path: hitDir(sel[0]), names: same.map(x => x.name) };
-    toast(`Copied ${same.length} item${same.length > 1 ? 's' : ''}` + (same.length < sel.length ? ' from the same folder (others skipped)' : '') + ' — open a folder and press Paste'); renderStatus(); return;
+    S.clip = { loc: sel[0].location, path: hitDir(sel[0]), names: same.map(x => x.name), cut };
+    toast(`${verb} ${plural(same.length)}` + (same.length < sel.length ? ' from the same folder (others skipped)' : '') + ' — open a folder and press Paste'); markCut(); renderStatus(); return;
   }
-  if (!S.sel.size) { toast('Select something first'); return; } S.clip = { loc: S.view.loc, path: [...S.view.path], names: [...S.sel] }; toast(`Copied ${S.clip.names.length} item${S.clip.names.length > 1 ? 's' : ''} — open a folder and press Paste`); renderStatus(); }
+  if (!S.sel.size) { toast('Select something first'); return; }
+  S.clip = { loc: S.view.loc, path: [...S.view.path], names: [...S.sel], cut };
+  toast(`${verb} ${plural(S.clip.names.length)} — open a folder and press Paste`); markCut(); renderStatus();
+}
+const doCut = () => doCopy(true);
+/* cut items look faded in the folder they were cut from */
+function markCut() {
+  const c = S.clip && S.clip.cut && S.clip.loc === S.view.loc && pstr(S.clip.path) === pstr(S.view.path) ? new Set(S.clip.names) : null;
+  $$('#list .row[data-n]').forEach(r => r.classList.toggle('cutd', !!c && c.has(r.dataset.n)));
+}
 function doPaste() {
   if (!S.clip) { toast('Nothing to paste'); return; }
   if (S.clip.loc === S.view.loc && pstr(S.clip.path) === pstr(S.view.path)) { toast('Already in this folder'); return; }
-  startTransfer(S.clip.loc, S.clip.path, S.clip.names, S.view.loc, S.view.path);
+  startTransfer(S.clip.loc, S.clip.path, S.clip.names, S.view.loc, S.view.path, !!S.clip.cut);
 }
 const ARROWS = { ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1 };
 document.addEventListener('keydown', e => {
@@ -1339,6 +1383,7 @@ document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (document.querySelector('.overlay.show')) return; // a dialog owns the keyboard while it's open
   if ((e.ctrlKey || e.metaKey) && e.key === 'c') doCopy();
+  if ((e.ctrlKey || e.metaKey) && e.key === 'x') doCut();
   if ((e.ctrlKey || e.metaKey) && e.key === 'v') doPaste();
   if (e.key === ' ' && S.sel.size === 1 && !S.results && isCloudLoc(S.view.loc)) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
   if (e.key === 'Delete') askDelete();
@@ -1350,17 +1395,40 @@ document.addEventListener('keydown', e => {
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); }
   else if (e.key === 'Backspace') { e.preventDefault(); $('#up').click(); }
 });
-$('#btnCopy').onclick = doCopy; $('#btnPaste').onclick = doPaste;
+$('#btnCopy').onclick = () => doCopy(); $('#btnPaste').onclick = doPaste;
 
 /* ---------- transfers ---------- */
-async function startTransfer(sl, sp, names, dl, dp) {
+/* the first of `names` (in sl/sp) that the destination dl/dp is inside of, or is: copying it there would put it into itself */
+function intoItself(sl, sp, names, dl, dp) {
+  if (sl !== dl) return null;
+  const ci = dl.startsWith('pc:'), k = s => ci ? String(s).toLowerCase() : String(s), d = dp.map(k);
+  return names.find(n => { const whole = [...sp, n].map(k); return whole.length <= d.length && whole.every((s, i) => s === d[i]); }) ?? null;
+}
+const cutJobs = new Map(); // job id -> the originals to remove once that (cut) transfer has finished
+async function startTransfer(sl, sp, names, dl, dp, cut = false) {
   if (!names.length) { toast('Select something first'); return; }
-  if (isApfs(dl) && S.rw === 'ro') { toast('Mac disks are connected read-only. Switch to Read / write to copy onto them.'); return; }
+  const self = intoItself(sl, sp, names, dl, dp);
+  if (self) { toast(`“${self}” can't be copied into itself`); return; }
   if (!(await ensureConnected(dl)) || !(await ensureConnected(sl))) return;
   const dst = { location: dl, path: pstr(dp) }, src = { location: sl, path: pstr(sp) };
-  const go_ = policy => call('start_transfer', { req: { src, names, dst, policy } }).catch(fail);
   let clashes = [];
   try { clashes = await call('check_conflicts', { dst, names }); } catch (e) { return fail(e); }
+  /* a cut inside one PC drive is a rename (instant, nothing is copied); every other cut copies first and removes the originals once that is done */
+  const fast = cut && sl.startsWith('pc:') && dl.startsWith('pc:') && sl.toLowerCase() === dl.toLowerCase();
+  const go_ = async policy => {
+    try {
+      if (fast) {
+        const r = await call('move_items', { req: { src, names, dst, policy } });
+        S.clip = null; // a cut can be pasted once
+        toast(r.moved ? `Moved ${r.moved} item${r.moved > 1 ? 's' : ''}` : 'Nothing moved');
+        await refreshAll(); renderStatus(); return;
+      }
+      const id = await call('start_transfer', { req: { src, names, dst, policy } });
+      // "skip" leaves the clashing items where they were, so those originals must stay too
+      const skipped = new Set(policy === 'skip' ? clashes.map(c => c.toLowerCase()) : []);
+      if (cut && id != null) cutJobs.set(id, { sl, sp: [...sp], names: names.filter(n => !skipped.has(n.toLowerCase())) });
+    } catch (e) { fail(e); }
+  };
   if (!clashes.length) return go_(null);
   $('#cnTitle').textContent = clashes.length === 1 ? `“${clashes[0]}” already exists` : `${clashes.length} items already exist`;
   $('#cnBody').innerHTML = `<p>The destination <b>${esc(locLabel(dl, dp))}</b> already has ${clashes.length === 1 ? 'an item' : 'items'} with the same name.</p>`;
@@ -1412,21 +1480,39 @@ function drawJob(j) {
   card.querySelector('.eta').textContent = active ? etaText(j.eta_s) : '';
   const extra = extraText(j);
   card.querySelector('.cur').textContent = active && j.current ? '● ' + j.current + (extra ? ' — ' + extra : '') : extra;
+  if (cutJobs.has(j.id) && finishedPhase(j.phase)) { j.phase === 'done' ? finishCut(j.id) : cutJobs.delete(j.id); } // failed or cancelled: nothing is removed
   summarize();
 }
-let tOpen = true; // whether the transfers list is expanded when there is something in it
+async function finishCut(id) {
+  const c = cutJobs.get(id); cutJobs.delete(id);
+  if (!c || !c.names.length) return;
+  try {
+    await call('delete', { location: c.sl, path: pstr(c.sp), names: c.names });
+    if (S.clip && S.clip.cut && S.clip.loc === c.sl && pstr(S.clip.path) === pstr(c.sp)) S.clip = null; // a cut can be pasted once
+    toast(`Moved ${c.names.length} item${c.names.length > 1 ? 's' : ''}`);
+  } catch (e) { fail(e); }
+  await refreshAll(); renderStatus();
+}
 function summarize() {
   const all = [...S.jobs.values()], act = all.filter(j => !finishedPhase(j.phase));
-  const tot = act.reduce((a, j) => a + j.bytes_total, 0), dn = act.reduce((a, j) => a + Math.min(j.bytes_done, j.bytes_total), 0);
-  $('#tsummary').textContent = act.length ? `${act.length} active · ${tot ? Math.round(100 * dn / tot) : 0}%` : (all.length ? 'all done' : 'No transfers');
-  $('#ttitle').textContent = 'Transfers' + (all.length ? ` (${all.length})` : '');
+  const tot = act.reduce((a, j) => a + j.bytes_total, 0), dn = act.reduce((a, j) => a + Math.min(j.bytes_done, j.bytes_total), 0), pct = tot ? Math.round(100 * dn / tot) : 0;
+  /* the toolbar icon: a ring that fills while something runs, a badge with how many are active, a tooltip with the numbers */
+  const xb = $('#xferBtn'); xb.classList.toggle('xact', act.length > 0); xb.style.setProperty('--p', pct);
+  $('.xbadge', xb).textContent = act.length;
+  xb.title = act.length ? `${act.length} active · ${pct}%` : (all.length ? 'Transfers: all done' : 'No transfers');
+  $('#tempty').style.display = all.length ? 'none' : '';
+  $('#btnClear').style.display = all.some(j => finishedPhase(j.phase)) ? '' : 'none';
   $('#journalPill').textContent = act.some(j => j.to_apfs) ? 'Undo journal: armed' : 'Undo journal: clean';
   $('#stNote').textContent = act.some(j => j.to_apfs) ? 'Do not unplug the disk' : 'Write verification is on';
-  const open = tOpen && all.length > 0; // with nothing to show the list stays shut, whatever the chevron was last set to
-  $('#tlist').style.display = open ? 'grid' : 'none'; $('#tcaret').classList.toggle('open', open);
 }
-$('#tcaret').innerHTML = ic('right', 'sm');
-$('#thead').onclick = e => { if (e.target.closest('#btnClear') || !S.jobs.size) return; tOpen = !tOpen; summarize(); };
+/* the list of transfers opens as a popover under the icon */
+const xferPop = $('#xferPop');
+const xferClose = () => { xferPop.classList.remove('show'); $('#xferBtn').classList.remove('open'); };
+function xferPlace() { const r = $('#xferBtn').getBoundingClientRect(); xferPop.style.top = (r.bottom + 6) + 'px'; xferPop.style.right = Math.max(8, innerWidth - r.right) + 'px'; }
+$('#xferBtn').onclick = e => { e.stopPropagation(); const on = xferPop.classList.toggle('show'); $('#xferBtn').classList.toggle('open', on); if (on) xferPlace(); };
+document.addEventListener('mousedown', e => { if (xferPop.classList.contains('show') && !e.target.closest('#xferPop, #xferBtn')) xferClose(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && xferPop.classList.contains('show')) xferClose(); });
+addEventListener('resize', () => { if (xferPop.classList.contains('show')) xferPlace(); });
 $('#btnClear').onclick = e => { e.stopPropagation(); [...S.jobs.values()].filter(j => finishedPhase(j.phase)).forEach(j => { document.getElementById('job' + j.id)?.remove(); S.jobs.delete(j.id); }); summarize(); };
 
 async function refreshAll() {
@@ -1455,7 +1541,7 @@ async function drawCt() {
   $('#ctTree').innerHTML = (ct.path.length ? `<div class="it" data-up="1">${ic('up', 'sm')} ..</div>` : '') + (ct.dirs.map(n => `<div class="it" data-n="${esc(n)}">${folderIc()} ${esc(n)}</div>`).join('') || '<div class="it" style="color:var(--muted)">No subfolders</div>');
   $('#ctNote').textContent = 'Destination: ' + locLabel(ct.loc, ct.path);
   const apfs = isApfs(ct.loc), w = $('#ctWarn'); w.style.display = apfs ? 'block' : 'none';
-  w.textContent = apfs ? (S.rw === 'ro' ? 'Mac disks are read-only. Switch to Read / write first.' : 'Writes to this disk are verified after the copy. Keep it plugged in until it says Done.') : '';
+  w.textContent = apfs ? 'Writes to this disk are verified after the copy. Keep it plugged in until it says Done.' : '';
   $$('#ctTree .it').forEach(e => e.onclick = () => { if (e.dataset.up) ct.path.pop(); else if (e.dataset.n) ct.path.push(e.dataset.n); drawCt(); });
 }
 $('#ctDisk').onchange = e => { ct.loc = e.target.value; ct.path = []; drawCt(); };
@@ -1464,7 +1550,6 @@ $('#ctOk').onclick = () => { $('#ovCopyTo').classList.remove('show'); startTrans
 $('#btnCopyTo').onclick = openCopyTo;
 
 function openNew() {
-  if (isApfs(S.view.loc) && S.rw === 'ro') { toast('Mac disks are read-only'); return; }
   $('#newWhere').textContent = 'In: ' + locLabel(S.view.loc, S.view.path); $('#newName').value = ''; $('#ovNew').classList.add('show'); setTimeout(() => $('#newName').focus(), 30);
 }
 $('#btnNew').onclick = openNew; $('#newCancel').onclick = () => $('#ovNew').classList.remove('show');
@@ -1497,7 +1582,6 @@ function askDelete() {
   if (S.recycleView) return recycleDeleteSelected();
   if (!S.sel.size) { toast('Select something first'); return; }
   const apfs = isApfs(S.view.loc), cloud = isCloudLoc(S.view.loc), names = [...S.sel];
-  if (apfs && S.rw === 'ro') { toast('Mac disks are read-only'); return; }
   confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?',
     cloud ? 'The selected items are moved to a .block-trash folder in this cloud account, so you can still get them back from there.' : apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
       try { await call('delete', { location: S.view.loc, path: pstr(S.view.path), names }); } catch (e) { return fail(e); }
@@ -1505,21 +1589,6 @@ function askDelete() {
     });
 }
 $('#btnDelete').onclick = askDelete;
-
-/* read-only / read-write: applies to every opened Mac disk */
-$('#rwToggle').onclick = e => {
-  const v = e.target.dataset.v; if (!v || v === S.rw) return;
-  if (v === 'rw') confirmDlg('Enable writing to Mac disks?', 'The app writes APFS itself. Interrupted writes are rolled back, but a bug could still damage a disk. <b>Do you have a backup?</b>', 'Yes, enable writing', () => setRW('rw'));
-  else setRW('ro');
-};
-async function setRW(v) {
-  if ([...S.jobs.values()].some(j => !finishedPhase(j.phase))) { toast('Wait for the running transfers to finish first'); return; }
-  S.rw = v; $$('#rwToggle button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  for (const l of S.locs.filter(l => l.kind === 'apfs' && l.connected)) {
-    try { const m = await call('connect', { location: l.id, writable: v === 'rw' }); if (m) toast(m); } catch (e) { fail(e); }
-  }
-  await refreshAll();
-}
 
 /* open an image file as a Mac disk */
 async function addImage() {
@@ -1532,28 +1601,56 @@ async function addImage() {
 }
 
 /* ---------- sync ---------- */
-const syncPair = () => ({ local: $('#syLocal').value.trim(), location: $('#syLoc').value, remote: $('#syRemote').value.trim() });
+let syMode = 'both';
 const isCloud = id => String(id).startsWith('cloud:');
 const isSyncRemote = id => String(id).startsWith('cloud:') || String(id).startsWith('pngstore:') || String(id).startsWith('swarm:');
-function syncTarget() {
-  const remote = isSyncRemote($('#syLoc').value);
-  $('#syRemoteLbl').textContent = remote ? 'Remote folder (empty = root of account)' : 'Folder on the Mac disk';
-  $('#syRemote').placeholder = remote ? 'e.g. Backup/work' : 'e.g. work';
+const syFlip = m => m === 'to_remote' ? 'to_local' : m === 'to_local' ? 'to_remote' : m;
+const syLoc = n => $('#syLoc' + n).value;
+const syPath = n => $('#syPath' + n).value.trim();
+// The engine keeps one side on this PC. If only folder 2 is on the PC, the two sides swap (and the direction flips with them).
+function syncPair() {
+  const pc1 = syLoc(1) === 'pc:', pc2 = syLoc(2) === 'pc:';
+  if (!pc1 && !pc2) return { error: 'At least one of the two folders has to be on this PC (for now).' };
+  const swap = !pc1, [a, b] = swap ? [2, 1] : [1, 2];
+  if (!syPath(a)) return { error: 'Choose Folder ' + a };
+  if (syLoc(b) === 'pc:' && !syPath(b)) return { error: 'Choose Folder ' + b };
+  return { swap, pair: { local: syPath(a), location: syLoc(b), remote: syPath(b), mode: swap ? syFlip(syMode) : syMode } };
 }
-$('#syLoc').onchange = syncTarget;
+const syNames = swap => swap ? ['Folder 2', 'Folder 1'] : ['Folder 1', 'Folder 2'];
+function syOptions(ci) {
+  const apfs = S.locs.filter(l => l.kind === 'apfs' && l.connected), png = S.locs.filter(l => l.kind === 'pngstore'), swarm = S.locs.filter(l => l.kind === 'swarm');
+  return '<option value="pc:">This PC</option>'
+    + apfs.map(l => `<option value="${esc(l.id)}">Mac disk: ${esc(l.label)}</option>`).join('')
+    + ci.remotes.map(r => `<option value="${esc(r.id)}">Cloud: ${esc(r.name.replace(/:$/, ''))}${r.type ? ' (' + esc(r.type) + ')' : ''}</option>`).join('')
+    + png.map(l => `<option value="${esc(l.id)}">PNG: ${esc(l.label)}</option>`).join('')
+    + swarm.map(l => `<option value="${esc(l.id)}">Swarm: ${esc(l.label)}</option>`).join('');
+}
+function drawSyPath(n) {
+  const l = syLoc(n), pc = l === 'pc:';
+  $('#syPath' + n).placeholder = pc ? 'C:\\Users\\you\\Documents' : isSyncRemote(l) ? 'Folder in the account (empty = root)' : 'e.g. work';
+  $('#syBrowse' + n).style.display = pc ? '' : 'none';
+}
+function drawSyMode() {
+  const arrow = ic('right', 'sm');
+  $('#syM1').innerHTML = `1 ${arrow} 2`; $('#syM2').innerHTML = 'Both ways'; $('#syM3').innerHTML = `2 ${arrow} 1`;
+  document.querySelectorAll('#syMode button').forEach(b => b.classList.toggle('on', b.dataset.m === syMode));
+}
+document.querySelectorAll('#syMode button').forEach(b => b.onclick = () => { syMode = b.dataset.m; drawSyMode(); $('#syOut').innerHTML = ''; });
+for (const n of [1, 2]) {
+  $('#syLoc' + n).onchange = () => { drawSyPath(n); $('#syOut').innerHTML = ''; };
+  $('#syBrowse' + n).onclick = async () => { const d = await T.dialog.open({ directory: true, title: 'Folder ' + n }); if (d) $('#syPath' + n).value = d; };
+}
 $('#btnSync').onclick = async () => {
-  const ls = S.locs.filter(l => l.kind === 'apfs' && l.connected);
   let ci = { found: false, remotes: [] };
   try { ci = await call('cloud_info', {}); } catch (e) { /* no cloud support available */ }
-  const pngAccounts = S.locs.filter(l => l.kind === 'pngstore');
-  const swarmAccounts = S.locs.filter(l => l.kind === 'swarm');
-  $('#syLoc').innerHTML = ls.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>${esc(l.label)}</option>`).join('')
-    + ci.remotes.map(r => `<option value="${esc(r.id)}">Cloud: ${esc(r.name.replace(/:$/, ''))}${r.type ? ' (' + esc(r.type) + ')' : ''}</option>`).join('')
-    + pngAccounts.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>PNG: ${esc(l.label)}</option>`).join('')
-    + swarmAccounts.map(l => `<option value="${esc(l.id)}" ${l.id === S.view.loc ? 'selected' : ''}>Swarm: ${esc(l.label)}</option>`).join('');
+  const opts = syOptions(ci);
+  $('#syLoc1').innerHTML = opts; $('#syLoc2').innerHTML = opts;
+  $('#syLoc1').value = 'pc:';
+  const other = isApfs(S.view.loc) ? S.view.loc : '';
+  $('#syLoc2').value = other || 'pc:';
+  if (other) $('#syPath2').value = pstr(S.view.path);
   const note = $('#syCloudNote');
   note.style.display = ci.found && ci.remotes.length ? 'none' : 'block';
-  if (!$('#syLoc').options.length) $('#syLoc').innerHTML = '<option value="">(nothing to sync with yet)</option>';
   note.innerHTML = !ci.found ? 'To sync with MEGA, Google Drive, Dropbox… Block needs <b>rclone</b>. <div style="margin-top:8px"><button class="btn primary" id="syCloudInstall">Download rclone (about 20 MB)</button></div><span style="font-size:11.5px">From rclone.org, kept in the Block data folder.</span>'
     : ci.remotes.length ? '' : 'rclone is installed but has no account yet. <div style="margin-top:8px"><button class="btn primary" id="syCloudAdd">Add a cloud account…</button></div>';
   const inst = $('#syCloudInstall');
@@ -1562,29 +1659,27 @@ $('#btnSync').onclick = async () => {
     try { await call('cloud_install', {}); toast('rclone installed'); $('#ovSync').classList.remove('show'); $('#btnSync').click(); } catch (er) { inst.textContent = 'Download rclone (about 20 MB)'; inst.disabled = false; fail(er); }
   };
   const add = $('#syCloudAdd'); if (add) add.onclick = () => openCloudSetup();
-  if (isApfs(S.view.loc)) $('#syRemote').value = pstr(S.view.path);
-  syncTarget();
+  syMode = 'both'; drawSyPath(1); drawSyPath(2); drawSyMode();
   $('#syOut').innerHTML = ''; $('#syForceRow').style.display = 'none'; $('#ovSync').classList.add('show');
 };
 function openCloudSetup() { $('#ovSync').classList.remove('show'); openSettings('cloud'); }
-$('#syClose').onclick = () => $('#ovSync').classList.remove('show');
-$('#syBrowse').onclick = async () => { const d = await T.dialog.open({ directory: true, title: 'Folder on this PC' }); if (d) $('#syLocal').value = d; };
-const PLAN_LABELS = { push: 'Copy to the disk', pull: 'Copy to the PC', del_local: 'Delete on the PC (kept in trash)', del_remote: 'Delete on the disk (copy kept on the PC)', conflict_local: 'Conflict: PC copy is older', conflict_remote: 'Conflict: disk copy is older', mkdir_local: 'New folders on the PC', mkdir_remote: 'New folders on the disk', rmdir_local: 'Remove empty folders on the PC', rmdir_remote: 'Remove empty folders on the disk' };
+$('#ovSync').addEventListener('mousedown', e => { if (e.target === $('#ovSync')) $('#ovSync').classList.remove('show'); });
+const planLabel = (k, [L, R]) => ({ push: `Copy to ${R}`, pull: `Copy to ${L}`, del_local: `Delete in ${L} (kept in its trash)`, del_remote: `Delete in ${R} (kept in its trash)`, conflict_local: `Conflict: ${L} copy is older`, conflict_remote: `Conflict: ${R} copy is older`, mkdir_local: `New folders in ${L}`, mkdir_remote: `New folders in ${R}`, rmdir_local: `Remove empty folders in ${L}`, rmdir_remote: `Remove empty folders in ${R}` }[k] || k);
 $('#syPreview').onclick = async () => {
-  const p = syncPair(); if (!p.local) { toast('Choose a folder on this PC'); return; }
+  const s = syncPair(); if (s.error) { toast(s.error); return; }
   try {
-    const r = await call('sync_preview', { pair: p, force: $('#syForce').checked });
+    const r = await call('sync_preview', { pair: s.pair, force: $('#syForce').checked });
+    const nm = syNames(s.swap);
     $('#syOut').innerHTML = r.empty ? '<div class="note ok">Everything is already in sync.</div>' :
-      `<div class="plan">${r.counts.map(([k, n]) => `<span>${esc((PLAN_LABELS[k] || k).replace(/the disk/, isSyncRemote(p.location) ? 'the cloud' : 'the disk'))}</span><span>${n}</span>`).join('')}</div>` + (r.plan.warnings.length ? `<div class="note warn">${r.plan.warnings.map(esc).join('<br>')}</div>` : '');
+      `<div class="plan">${r.counts.map(([k, n]) => `<span>${esc(planLabel(k, nm))}</span><span>${n}</span>`).join('')}</div>` + (r.plan.warnings.length ? `<div class="note warn">${r.plan.warnings.map(esc).join('<br>')}</div>` : '');
   } catch (e) {
     $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`;
     if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex';
   }
 };
 $('#syRun').onclick = async () => {
-  const p = syncPair(); if (!p.local) { toast('Choose a folder on this PC'); return; }
-  if (!isSyncRemote(p.location) && S.rw === 'ro') { toast('Syncing writes to the disk: switch to Read / write first'); return; }
-  try { await call('sync_run', { pair: p, force: $('#syForce').checked }); $('#ovSync').classList.remove('show'); toast('Sync started — see Transfers'); }
+  const s = syncPair(); if (s.error) { toast(s.error); return; }
+  try { await call('sync_run', { pair: s.pair, force: $('#syForce').checked }); $('#ovSync').classList.remove('show'); toast('Sync started — see Transfers'); }
   catch (e) { $('#syOut').innerHTML = `<div class="note warn">${esc(errText(e))}</div>`; if (/refusing/.test(errText(e))) $('#syForceRow').style.display = 'flex'; }
 };
 
@@ -1636,18 +1731,18 @@ async function saveIndexSettings(patch, rescan = false) {
 $('#swHidden').onclick = () => $('#swHidden').classList.toggle('on');
 $('#swNtfs').onclick = () => $('#swNtfs').classList.toggle('on');
 $('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), ntfs: $('#swNtfs').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
-$('#apReset').onclick = () => { S.settings = { ...S.settings, quick: undefined }; syncQuickSwitches(); renderTree(); call('set_settings', { settings: S.settings }).catch(() => { }); }; $('#apDone').onclick = () => $('#ovSettings').classList.remove('show');
+$('#apDone').onclick = () => $('#ovSettings').classList.remove('show');
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.overlay').forEach(o => o.classList.remove('show')); });
 
-/* When running as Administrator, open physical Mac disks automatically (read-only, whatever the Read / write
-   switch says: writing always needs the explicit switch). At startup the first one is also shown. */
+/* When running as Administrator, open physical Mac disks automatically (read / write, like every Mac disk now).
+   At startup the first one is also shown. */
 const autoTried = new Set();
 async function autoOpenDisks(show) {
   if (!S.info.admin) return;
   let first = null;
   for (const l of S.locs.filter(l => l.kind === 'apfs' && l.id.startsWith('disk:') && !l.connected && !autoTried.has(l.id))) {
     autoTried.add(l.id);
-    try { const m = await call('connect', { location: l.id, writable: S.rw === 'rw' }); if (m) toast(m); first = first || l.id; }
+    try { const m = await call('connect', { location: l.id, writable: true }); if (m) toast(m); first = first || l.id; }
     catch (e) { toast(l.label + ': ' + errText(e)); }
   }
   S.locs = await call('list_locations');
@@ -1658,11 +1753,9 @@ async function autoOpenDisks(show) {
 (async function boot() {
   try { S.settings = await call('get_settings'); } catch (e) { }
   syncQuickSwitches();
-  { const sr = S.settings.search || {}; if (sr.limit) RES_LIMIT = sr.limit; if (!QUICK && sr.default_scope) S.sMode = sr.default_scope; }
   if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; }
   try { S.info = await call('app_info'); } catch (e) { }
   $('#adminPill').style.display = S.info.admin ? '' : 'none'; mountUi();
-  $$('#rwToggle button').forEach(b => b.classList.toggle('on', b.dataset.v === S.rw));
   await T.event.listen('cloud:listing', e => {
     const d = e.payload || {};
     if (S.view.loc === d.location && pstr(S.view.path) === (d.path || '')) loadDir().then(renderAll);
@@ -1694,4 +1787,3 @@ async function autoOpenDisks(show) {
   if (!QUICK) await autoOpenDisks(true);
 })();
 /* the Mac-disk read/write switch means nothing for a vault, which is opened read-only or read / write in its own dialog */
-{ const rs = renderStatus; renderStatus = function () { const v = isVeraLoc(S.view.loc); $('#rwToggle').style.display = v ? 'none' : ''; $('#rwLbl').style.display = v ? 'none' : ''; return rs.apply(this, arguments); }; }

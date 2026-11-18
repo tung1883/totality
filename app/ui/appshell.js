@@ -118,7 +118,7 @@ if (!QUICK) {
 }
 
 /* ---------- the Settings dialog: tabs, General defaults, About / diagnostics ---------- */
-const setTabs = ['general', 'index', 'cloud', 'app', 'about'];
+const setTabs = ['general', 'cloud', 'app', 'about'];
 function showTab(t) {
   S.setTab = setTabs.includes(t) ? t : 'general';
   $$('#setTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === S.setTab));
@@ -128,7 +128,7 @@ function showTab(t) {
 }
 $$('#setTabs button').forEach(b => b.onclick = () => showTab(b.dataset.t));
 function openSettings(tab) {
-  syncIxControls(); syncQuickSwitches(); syncGeneral(); syncAppControls();
+  syncIxControls(); syncQuickSwitches(); syncAppControls();
   showTab(tab || S.setTab || 'general');
   $('#ovSettings').classList.add('show');
   clearInterval(openSettings.t); // the About page follows the scans while it is open
@@ -136,18 +136,10 @@ function openSettings(tab) {
 }
 if (!QUICK) $('#btnAppear').onclick = e => { e.stopPropagation(); openSettings(); };
 
-/* General: where the search box starts, how many results to show */
-function syncGeneral() {
-  const sr = S.settings.search || {};
-  $('#setScope').value = sr.default_scope || 'disk';
-  $('#setLimit').value = String(sr.limit || RES_LIMIT);
-}
 function saveSearchSettings(patch) {
   S.settings = { ...S.settings, search: { ...(S.settings.search || {}), ...patch } };
   return call('set_settings', { settings: S.settings }).catch(fail);
 }
-$('#setScope').onchange = e => saveSearchSettings({ default_scope: e.target.value });
-$('#setLimit').onchange = e => { RES_LIMIT = +e.target.value; saveSearchSettings({ limit: RES_LIMIT }); if (S.q) runSearch(); };
 
 /* About: versions, memory, one line per search index, and the same as text for a bug report */
 const fmtMB = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : Math.round(b / 1048576).toLocaleString() + ' MB';
