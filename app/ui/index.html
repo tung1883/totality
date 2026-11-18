@@ -96,6 +96,8 @@ svg{display:block}
 /* explorer chrome */
 .navbar{display:flex;align-items:center;gap:6px;padding:12px 18px 8px}
 .addr{flex:1;display:flex;align-items:center;gap:2px;border:1px solid var(--stroke);border-radius:10px;padding:4px 8px;background:var(--glass2);min-width:0;overflow:hidden}
+/* an invisible crumb-sized strut, so the address bar is full height before its first path arrives (no jump at startup) */
+.addr::before{content:"\200b";padding:3px 0;margin-right:-2px;flex:none}
 .crumb{padding:3px 9px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:.12s}.crumb:hover{background:var(--glass3)}
 .crumb.drop{background:var(--drop);box-shadow:0 0 0 1px var(--blue)}.sepc{color:var(--muted)}
 .addr-edit{width:100%;border:0;background:transparent;color:inherit;font:inherit;outline:none;padding:3px 2px}
@@ -398,15 +400,15 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button></div>
 
   <section class="transfers" id="transfers">
-    <div class="thead" id="thead"><span id="tcaret" style="width:12px;color:var(--muted)">▾</span><b id="ttitle">Transfers</b><span class="pill" id="tsummary">idle</span>
+    <div class="thead" id="thead"><span id="tcaret" style="width:12px;color:var(--muted)">▾</span><b id="ttitle">Transfers</b><span class="pill" id="tsummary">No transfers</span>
       <span class="spacer"></span><button class="btn flat" id="btnClear">Clear finished</button></div>
-    <div class="tlist" id="tlist"></div>
+    <div class="tlist" id="tlist" style="display:none"></div>
   </section>
 
   <div class="navbar">
     <button class="btn flat icon" id="back" title="Back" data-i="left"></button><button class="btn flat icon" id="fwd" title="Forward" data-i="right"></button><button class="btn flat icon" id="up" title="Up one folder" data-i="up"></button>
     <div class="addr" id="addr"></div>
-    <input class="search" id="search" placeholder="Search this folder" title="Ctrl+K"><button class="btn flat" id="scope" title="Where to search: this folder, this disk (instant, from the index), or all Mac disks"></button><button class="btn flat" id="btnContent" title="Look for the words inside the files (not in their names). Add ext:, folder:, parent: ... to say which files">In files</button><button class="btn flat icon" id="btnStar" title="Saved and recent searches">&#9733;</button><button class="btn flat icon" id="btnHelp" title="Search syntax">?</button>
+    <input class="search" id="search" placeholder="Search this disk" title="Ctrl+K"><button class="btn flat" id="scope" title="Where to search: this folder, this disk (instant, from the index), or all Mac disks">This disk</button><button class="btn flat" id="btnContent" title="Look for the words inside the files (not in their names). Add ext:, folder:, parent: ... to say which files">In files</button><button class="btn flat icon" id="btnStar" title="Saved and recent searches">&#9733;</button><button class="btn flat icon" id="btnHelp" title="Search syntax">?</button>
   </div>
   <div class="cmdbar">
     <button class="btn primary" id="btnNew"><span data-i="plus"></span>New folder</button><span class="vsep"></span>
