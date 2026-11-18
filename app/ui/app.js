@@ -120,7 +120,7 @@ async function go(id, path, push = true) {
 }
 /* ---------- Recycle Bin: Block's own list, no hand-off to Explorer ---------- */
 async function openRecycleBin() {
-  S.recycleView = true; S.sel.clear(); renderTree(); renderAll();
+  S.recycleView = true; S.sel.clear(); S.recSel = new Set(); S.recLast = null; renderTree(); renderAll();
   try { S.recycleItems = await call('list_recycle_bin'); } catch (e) { S.recycleItems = null; S.recycleErr = errText(e); }
   renderList();
 }
@@ -169,7 +169,39 @@ function renderRecycleList() {
   }
   splitHead(!S.grid && items && items.length ? [0, 260, 150, 230] : null);
   $$('#list [data-act]').forEach(b => b.onclick = e => { e.stopPropagation(); recycleAction(items[+b.dataset.ri], b.dataset.act); });
+  /* selection is a class flip only: a re-render would rebuild every row and restart the thumbnail loads (the flicker) */
+  S.recSel = new Set([...(S.recSel || [])].filter(i => i < (items || []).length));
+  const paint = () => $$('#list .row[data-ri]').forEach(r => r.classList.toggle('sel', S.recSel.has(+r.dataset.ri)));
+  $$('#list .row[data-ri]').forEach(r => r.onclick = e => {
+    const i = +r.dataset.ri;
+    if (e.ctrlKey || e.metaKey) { S.recSel.has(i) ? S.recSel.delete(i) : S.recSel.add(i); }
+    else if (e.shiftKey && S.recLast != null) { const a = Math.min(S.recLast, i), b = Math.max(S.recLast, i); S.recSel = new Set(Array.from({ length: b - a + 1 }, (_, k) => a + k)); }
+    else S.recSel = new Set([i]);
+    S.recLast = i; paint(); renderStatus();
+  });
+  paint();
   watchRecycleThumbs(items || []);
+}
+/* arrow keys in the Recycle Bin: its rows are keyed by index (data-ri), not by name */
+let recAnchor = null;
+function recycleMoveSel(delta, extend) {
+  const rows = $$('#list .row[data-ri]'); if (!rows.length) return;
+  const sel = [...(S.recSel || [])], cur = S.recLast != null ? S.recLast : (sel.length ? sel[sel.length - 1] : -1);
+  const next = cur < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, cur + delta));
+  if (extend) {
+    if (recAnchor == null) recAnchor = cur < 0 ? next : cur;
+    const a = Math.min(recAnchor, next), b = Math.max(recAnchor, next);
+    S.recSel = new Set(Array.from({ length: b - a + 1 }, (_, k) => a + k));
+  } else { recAnchor = null; S.recSel = new Set([next]); }
+  S.recLast = next;
+  rows.forEach(r => r.classList.toggle('sel', S.recSel.has(+r.dataset.ri)));
+  renderStatus();
+  rows[next].scrollIntoView({ block: 'nearest' });
+}
+function recycleSelectAll() {
+  S.recSel = new Set((S.recycleItems || []).map((_, i) => i));
+  $$('#list .row[data-ri]').forEach(r => r.classList.add('sel'));
+  renderStatus();
 }
 function watchRecycleThumbs(items) {
   const io = new IntersectionObserver((entries, obs) => {
@@ -687,6 +719,7 @@ function openAddrEdit() {
 }
 function visible() { return S.entries.filter(e => !S.filter || e.name.toLowerCase().includes(S.filter)); }
 function renderStatus() {
+  if (S.recycleView) { const n = (S.recycleItems || []).length, k = S.recSel ? S.recSel.size : 0; $('#stItems').textContent = `${n} item${n === 1 ? '' : 's'}` + (k ? ` · ${k} selected` : ''); return; }
   const vis = visible(), selSize = vis.filter(e => S.sel.has(e.name)).reduce((a, e) => a + e.size, 0);
   if (!S.results) $('#stItems').textContent = `${vis.length} item${vis.length === 1 ? '' : 's'}` + (S.sel.size ? ` · ${S.sel.size} selected${selSize ? ' (' + fmt(selSize) + ')' : ''}` : '');
   const l = loc(S.view.loc);
@@ -717,6 +750,7 @@ function navIndex(all) {
 }
 function moveSel(delta, extend) {
   if (S.results) return;
+  if (S.recycleView) return recycleMoveSel(delta, extend);
   const rows = $$('#list .row'); if (!rows.length) return;
   const all = rows.map(r => r.dataset.n);
   const cur = navIndex(all);
@@ -943,7 +977,7 @@ function recycleCtxMenu(x, y, item) {
     recycleAction(item, d.dataset.a);
   };
 }
-function selectAll() { S.sel = new Set(visible().map(e => e.name)); renderList(); }
+function selectAll() { if (S.recycleView) return recycleSelectAll(); S.sel = new Set(visible().map(e => e.name)); renderList(); }
 async function openSel(withDlg = false) {
   const sel = selEntries(); if (!sel.length) return;
   if (sel.length === 1 && sel[0].is_dir) { go(S.view.loc, [...S.view.path, sel[0].name]); return; }
