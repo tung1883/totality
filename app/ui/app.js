@@ -26,6 +26,21 @@ const P = {
 };
 const ic = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24">${P[n]}</svg>`;
 const folderIc = () => ic('folder', 'sm fold g'), fileIc = () => ic('file', 'sm fileic');
+/* a folder with something inside: same folder, with a pale sheet peeking out of its front pocket (the empty one stays flat) */
+const folderFullIc = () => `<svg class="ico sm fold g" viewBox="0 0 24 24"><path class="fold" d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z" fill="url(#gF)" stroke="rgba(255,255,255,.35)" stroke-width="1"/><rect x="6" y="3.6" width="12.5" height="10" rx="1.2" fill="#fbf8ee" stroke="#c9c2aa" stroke-width=".6"/><path d="M8.5 6.6h7.5M8.5 9h7.5" stroke="#b9b29a" stroke-width=".9" stroke-linecap="round"/><path d="M3 12A2 2 0 0 1 5 10.8h14a2 2 0 0 1 2 2v4.7A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z" fill="url(#gF)" stroke="rgba(255,255,255,.35)" stroke-width="1"/></svg>`;
+/* does a folder hold anything? (listed lazily, 3 at a time, remembered) — drives the "full folder" icon in lists and the sidebar */
+const fullVal = new Map(), fullWait = new Map(), fullQ = []; let fullBusy = 0;
+function dirFull(key, loc, path) {
+  if (!fullWait.has(key)) fullWait.set(key, new Promise(res => { fullQ.push({ key, loc, path, res }); pumpFull(); }));
+  return fullWait.get(key);
+}
+function pumpFull() {
+  while (fullBusy < 3 && fullQ.length) {
+    const j = fullQ.shift(); fullBusy++;
+    call('list_dir', { location: j.loc, path: j.path }).then(es => es.length > 0, () => false)
+      .then(v => { fullVal.set(j.key, v); j.res(v); }).finally(() => { fullBusy--; pumpFull(); });
+  }
+}
 /* the Recycle Bin: Windows' own shape and its trick for telling empty from full at a glance (the lid sits flat,
    or ajar with a pale paper mound bulging out), painted in this app's soft metal-gradient finish instead of
    Windows' flat colour. One icon, reused everywhere the bin shows up. */
@@ -394,15 +409,18 @@ async function loadKids(id, path) {
   const k = kidKey(id, path);
   if (S.kids.has(k)) return;
   S.kids.set(k, []);
-  try { S.kids.set(k, (await call('list_dir', { location: id, path: pstr(path) })).filter(e => e.is_dir).map(e => e.name)); }
+  try { const es = await call('list_dir', { location: id, path: pstr(path) }); fullVal.set('s:' + k, es.length > 0); S.kids.set(k, es.filter(e => e.is_dir).map(e => e.name)); }
   catch (e) { S.kids.delete(k); return; }
   renderTree();
 }
+let treeT = 0;
+const scheduleTree = () => { clearTimeout(treeT); treeT = setTimeout(renderTree, 60); };
 function treeRows(id, path, depth, out) {
   const kids = S.kids.get(kidKey(id, path)) || [];
   kids.slice().sort((a, b) => a.localeCompare(b)).forEach(n => {
-    const p = [...path, n], key = [id, ...p].join('/'), open = S.expanded.has(key);
-    out.push({ id, path: p, depth, label: n, key, open, hasKids: true, icon: folderIc() });
+    const p = [...path, n], key = [id, ...p].join('/'), open = S.expanded.has(key), fk = 's:' + kidKey(id, p), fv = fullVal.get(fk);
+    if (fv === undefined) dirFull(fk, id, pstr(p)).then(v => { if (v) scheduleTree(); });
+    out.push({ id, path: p, depth, label: n, key, open, hasKids: true, icon: fv ? folderFullIc() : folderIc() });
     if (open) { loadKids(id, p); treeRows(id, p, depth + 1, out); }
   });
 }
@@ -434,7 +452,9 @@ function renderTree() {
     rows.push({ h: 'Quick access' });
     quick.forEach(q => {
       const key = 'qa:' + [q.location, ...q.path].join('/'), open = S.expanded.has(key);
-      rows.push({ id: q.location, path: q.path, depth: 0, label: q.label, key, open, hasKids: true, icon: q.icon ? shellIcon(q.icon).replace('class="ico"', 'class="ico sm"') || folderIc() : folderIc() });
+      const qk = 's:' + kidKey(q.location, q.path), qv = fullVal.get(qk);
+      if (qv === undefined) dirFull(qk, q.location, pstr(q.path)).then(v => { if (v) scheduleTree(); });
+      rows.push({ id: q.location, path: q.path, depth: 0, label: q.label, key, open, hasKids: true, icon: q.kind !== 'cloud' && qv ? folderFullIc() : q.icon ? shellIcon(q.icon).replace('class="ico"', 'class="ico sm"') || folderIc() : folderIc() });
       if (open) { loadKids(q.location, q.path); treeRows(q.location, q.path, 1, rows); }
     });
   }
@@ -595,6 +615,7 @@ async function makeFolderPreview(j) {
 }
 async function makeThumb(j) {
   if (j.kind === 'folder') return makeFolderPreview(j);
+  if (j.kind === 'foldchk') { const v = await dirFull(j.key, j.loc, j.path); if (v && j.el.isConnected) j.el.innerHTML = folderFullIc(); return; }
   try {
     let blob = await idbGet(j.key);
     if (blob === 'none') throw { kind: 'Unsupported' };
@@ -632,8 +653,12 @@ async function makeThumb(j) {
 /* an icon slot: folder icon, the Explorer file-type icon, or (images, PDF, video...) the picture once it is ready */
 function thumbSpan(cls, e, l, dir) {
   if (e.is_dir) {
-    if (cls !== 'pic' || !S.previews) return `<span class="${cls}">${folderIc()}</span>`; // List view stays plain
     const k = thumbKey(l, pstr(dir), e);
+    if (cls !== 'pic' || !S.previews) { // list view (or previews off): just the folder icon, "full" when it holds something
+      const fk = 'f:' + k, v = fullVal.get(fk);
+      if (v !== undefined) return `<span class="${cls}">${v ? folderFullIc() : folderIc()}</span>`;
+      return `<span class="${cls} fc" data-fk="${esc(fk)}" data-fl="${esc(l)}" data-fp="${esc(pstr([...dir, e.name]))}">${folderIc()}</span>`;
+    }
     if (folderPrevHtml.has(k)) { const h = folderPrevHtml.get(k); return `<span class="${cls}">${h || folderIc()}</span>`; }
     return `<span class="${cls} fp" data-fk="${esc(k)}" data-fl="${esc(l)}" data-fp="${esc(pstr([...dir, e.name]))}">${folderIc()}</span>`;
   }
@@ -650,12 +675,12 @@ function watchThumbs() {
   if (thumbObs) thumbObs.disconnect();
   thumbQ.forEach(j => j.cancel = true); thumbQ.length = 0;
   $$('#list [data-ie]').forEach(el => loadIcon(el.dataset.ie).then(u => { if (u && el.isConnected && !el.querySelector('img:not(.fi)')) el.innerHTML = icoImg(u); }));
-  const els = $$('#list .tp, #list .fp'); if (!els.length) return;
+  const els = $$('#list .tp, #list .fp, #list .fc'); if (!els.length) return;
   thumbObs = new IntersectionObserver(es => es.forEach(en => {
     const el = en.target;
     if (en.isIntersecting) {
       if (!el.__j) {
-        el.__j = el.classList.contains('fp') ? { key: el.dataset.fk, loc: el.dataset.fl, path: el.dataset.fp, kind: 'folder', el } : { key: el.dataset.tk, loc: el.dataset.tl, path: el.dataset.tp, kind: el.dataset.tx, el };
+        el.__j = el.classList.contains('fp') || el.classList.contains('fc') ? { key: el.dataset.fk, loc: el.dataset.fl, path: el.dataset.fp, kind: el.classList.contains('fc') ? 'foldchk' : 'folder', el } : { key: el.dataset.tk, loc: el.dataset.tl, path: el.dataset.tp, kind: el.dataset.tx, el };
         thumbQ.push(el.__j); pumpThumbs();
       }
     }
@@ -1390,6 +1415,7 @@ $('#btnClear').onclick = e => { e.stopPropagation(); [...S.jobs.values()].filter
 async function refreshAll() {
   if (isCloudLoc(S.view.loc)) await call('cloud_refresh', { location: S.view.loc }).catch(() => { });
   S.kids.clear();
+  for (const m of [fullVal, fullWait]) for (const k of [...m.keys()]) if (k.startsWith('s:')) m.delete(k); // sidebar folders: re-check what is inside
   S.locs = await call('list_locations');
   S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin); // a PC delete just filled it
   await loadDir(); renderAll();
