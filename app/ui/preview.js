@@ -15,6 +15,11 @@
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>', save: '<path d="M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6"/>',
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
     fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    playf: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>', pausef: '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor" stroke="none"/>',
+    prevf: '<path d="M6 5h2.5v14H6zM20 5v14L9.5 12z" fill="currentColor" stroke="none"/>', nextf: '<path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z" fill="currentColor" stroke="none"/>',
+    loop: '<path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3"/>',
+    b10: '<path d="M4 12a8 8 0 1 1 3 6.2M4 5v5h5"/><path d="M9.5 13.5v-3l-1 .7M13 10.5h1.5a1 1 0 0 1 1 1v1.2a1 1 0 0 1-1 1H13z" stroke-width="1.4"/>',
+    f10: '<path d="M20 12a8 8 0 1 0-3 6.2M20 5v5h-5"/><path d="M9.5 13.5v-3l-1 .7M13 10.5h1.5a1 1 0 0 1 1 1v1.2a1 1 0 0 1-1 1H13z" stroke-width="1.4"/>', vol: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 0 1 0 6"/>', mute: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9l5 6M22 9l-5 6"/>',
     copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>', note: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>'
   };
   const ic = (n, c = '') => `<svg viewBox="0 0 24 24" class="qi ${c}">${I[n]}</svg>`;
@@ -36,6 +41,7 @@
   function close() {
     if (!Q) return;
     if (Q.url) URL.revokeObjectURL(Q.url);
+    if (Q.coverUrl) URL.revokeObjectURL(Q.coverUrl);
     Q = null; root().classList.remove('on'); root().innerHTML = '';
   }
 
@@ -45,7 +51,7 @@
     const r = [['Type', kindOf(f)], ['Size', fmt(f.size)]];
     if (k === 'img') r.push(['Dimensions', '…', 'dim']);
     if (k === 'vid') r.push(['Duration', '…', 'dur'], ['Resolution', '…', 'dim']);
-    if (k === 'aud') r.push(['Duration', '…', 'dur']);
+    if (k === 'aud') r.push(['Duration', '…', 'dur'], ['Artist', '…', 'artist'], ['Album', '…', 'album']);
     if (k === 'txt') r.push(['Lines', '…', 'lines'], ['Encoding', 'UTF-8']);
     r.push(['Modified', fmtDate(f.mtime) || '—'], ['Folder', folderText()]);
     return r;
@@ -120,6 +126,7 @@
   async function show(i) {
     if (!Q) return;
     if (Q.url) { URL.revokeObjectURL(Q.url); Q.url = null; }
+    if (Q.coverUrl) { URL.revokeObjectURL(Q.coverUrl); Q.coverUrl = null; }
     Q.i = (i + Q.entries.length) % Q.entries.length; Q.zoom = 1; Q.tx = Q.ty = 0;
     const f = Q.entries[Q.i], k = kind(f.name, f.size, Q.big), tok = Q.tok = (Q.tok || 0) + 1; Q.k = k;
     S.sel = new Set([f.name]); renderList();
@@ -143,8 +150,10 @@
         body.innerHTML = `<div class="qtxt" style="font-size:${fsGet()}px"><pre class="gut">${Array.from({ length: n }, (_, q) => q + 1).join('\n')}</pre><pre class="code"></pre></div>`;
         body.querySelector('.code').textContent = text; setRow('lines', n.toLocaleString()); return;
       }
+      if (k === 'aud') return setupAudio(body, f, raw, tok);
+      if (k === 'vid') return setupVideo(body, f, raw, tok);
       Q.url = URL.createObjectURL(new Blob([raw], { type: MIME[e] || AUD[e] || VID[e] || 'application/octet-stream' }));
-      body.innerHTML = k === 'img' ? `<img src="${Q.url}" alt="" draggable="false">` : k === 'pdf' ? `<iframe src="${Q.url}" title="PDF preview"></iframe>` : k === 'aud' ? `<div class="qaud"><div class="cov">${ic('note', 'lg')}</div><b>${esc(f.name.replace(/\.[^.]+$/, ''))}</b><audio controls autoplay src="${Q.url}"></audio></div>` : `<video controls autoplay src="${Q.url}"></video>`;
+      body.innerHTML = k === 'img' ? `<img src="${Q.url}" alt="" draggable="false">` : k === 'pdf' ? `<iframe src="${Q.url}" title="PDF preview"></iframe>` : `<video controls autoplay src="${Q.url}"></video>`;
       const m = body.querySelector('img,video,audio');
       if (m) {
         m.onerror = () => { body.innerHTML = noPreview(f, 'bad'); };
@@ -209,7 +218,225 @@
     if (m && m.naturalWidth) setRow('dim', `${m.naturalWidth} × ${m.naturalHeight}`);
     if (m && m.duration) { setRow('dur', dur(m.duration)); if (m.videoWidth) setRow('dim', `${m.videoWidth} × ${m.videoHeight}`); }
     const gut = $('#qbody .gut'); if (gut) setRow('lines', gut.textContent.split('\n').length.toLocaleString());
+    fillAudioRows();
   }
+
+  /* ---------- audio: the player (design A), the tags and the cover read from the file, the waveform ---------- */
+  const u8s = (b, s, e) => String.fromCharCode(...b.subarray(s, e));
+  const be32 = (b, p) => ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0;
+  const le32 = (b, p) => ((b[p + 3] << 24) | (b[p + 2] << 16) | (b[p + 1] << 8) | b[p]) >>> 0;
+  const ss32 = (b, p) => ((b[p] & 127) << 21) | ((b[p + 1] & 127) << 14) | ((b[p + 2] & 127) << 7) | (b[p + 3] & 127);
+  const utf8 = b => new TextDecoder('utf-8').decode(b);
+  const imgMime = d => d[0] === 0x89 && d[1] === 0x50 ? 'image/png' : d[0] === 0x47 ? 'image/gif' : 'image/jpeg';
+  /* MP3 (ID3v2): title, artist, album and the picture */
+  function id3Text(d) {
+    const enc = d[0]; let s = d.subarray(1);
+    if (enc === 1 || enc === 2) {
+      const be = enc === 2 || (s[0] === 0xFE && s[1] === 0xFF);
+      if ((s[0] === 0xFF && s[1] === 0xFE) || (s[0] === 0xFE && s[1] === 0xFF)) s = s.subarray(2);
+      return new TextDecoder(be ? 'utf-16be' : 'utf-16le').decode(s).split('\0')[0];
+    }
+    return (enc === 3 ? utf8(s) : new TextDecoder('windows-1252').decode(s)).split('\0')[0];
+  }
+  function id3Pic(d, v22) {
+    const enc = d[0]; let q = 1;
+    if (v22) q += 3; else { while (q < d.length && d[q] !== 0) q++; q++; }
+    q++; // the picture type
+    if (enc === 1 || enc === 2) { while (q + 1 < d.length && !(d[q] === 0 && d[q + 1] === 0)) q += 2; q += 2; } else { while (q < d.length && d[q] !== 0) q++; q++; }
+    const data = d.subarray(q); return data.length > 100 ? { data, mime: imgMime(data) } : null;
+  }
+  function readId3(b) {
+    if (b[0] !== 0x49 || b[1] !== 0x44 || b[2] !== 0x33) return null;
+    const ver = b[3], end = Math.min(b.length, 10 + ss32(b, 6)), out = {}; let p = 10;
+    if (b[5] & 0x40) p += ver === 4 ? ss32(b, 10) : be32(b, 10) + 4;
+    const idl = ver === 2 ? 3 : 4, hl = ver === 2 ? 6 : 10;
+    while (p + hl <= end) {
+      const id = u8s(b, p, p + idl); if (!/^[A-Z0-9]+$/.test(id)) break;
+      const sz = ver === 2 ? (b[p + 3] << 16) | (b[p + 4] << 8) | b[p + 5] : ver === 4 ? ss32(b, p + 4) : be32(b, p + 4);
+      const d = b.subarray(p + hl, p + hl + sz); p += hl + sz; if (!d.length) continue;
+      if (id === 'TIT2' || id === 'TT2') out.title = id3Text(d);
+      else if (id === 'TPE1' || id === 'TP1') out.artist = id3Text(d);
+      else if (id === 'TALB' || id === 'TAL') out.album = id3Text(d);
+      else if ((id === 'APIC' || id === 'PIC') && !out.cover) out.cover = id3Pic(d, ver === 2);
+    }
+    return out;
+  }
+  /* FLAC and Ogg: Vorbis comments (FLAC also holds the picture) */
+  function vorbisComments(d, out) {
+    let q = 4 + le32(d, 0); const n = le32(d, q); q += 4;
+    for (let i = 0; i < n && q + 4 <= d.length; i++) {
+      const l = le32(d, q); q += 4; const s = utf8(d.subarray(q, q + l)); q += l;
+      const at = s.indexOf('='); if (at < 0) continue;
+      const key = s.slice(0, at).toLowerCase(), v = s.slice(at + 1);
+      if (key === 'title') out.title = v; else if (key === 'artist') out.artist = v; else if (key === 'album') out.album = v;
+    }
+  }
+  function readFlac(b) {
+    if (u8s(b, 0, 4) !== 'fLaC') return null;
+    const out = {}; let p = 4;
+    while (p + 4 <= b.length) {
+      const h = b[p], type = h & 127, len = (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3], d = b.subarray(p + 4, p + 4 + len); p += 4 + len;
+      if (type === 4) vorbisComments(d, out);
+      else if (type === 6 && !out.cover) { let q = 8 + be32(d, 4); q += 4 + be32(d, q) + 16; const pl = be32(d, q), data = d.subarray(q + 4, q + 4 + pl); if (data.length > 100) out.cover = { data, mime: imgMime(data) }; }
+      if (h & 128) break;
+    }
+    return out;
+  }
+  function readOgg(b) {
+    if (u8s(b, 0, 4) !== 'OggS') return null;
+    const head = b.subarray(0, Math.min(b.length, 1 << 17)); let text = ''; for (let i = 0; i < head.length; i += 8192) text += String.fromCharCode(...head.subarray(i, i + 8192));
+    let at = text.indexOf('OpusTags'), skip = 8; if (at < 0) { at = text.indexOf('\x03vorbis'); skip = 7; } if (at < 0) return null;
+    const out = {}; try { vorbisComments(head.subarray(at + skip), out); } catch (e) { } return out;
+  }
+  /* M4A / MP4 audio: the 'ilst' atoms */
+  function readMp4(b) {
+    if (b.length < 12 || u8s(b, 4, 8) !== 'ftyp') return null;
+    const out = {};
+    const walk = (s, e, path) => {
+      let p = s;
+      while (p + 8 <= e) {
+        let sz = be32(b, p); const type = u8s(b, p + 4, p + 8); let hl = 8;
+        if (sz === 1) { sz = be32(b, p + 12); hl = 16; } else if (sz === 0) sz = e - p;
+        if (sz < hl || p + sz > e) break;
+        const cs = p + hl, ce = p + sz;
+        if (type === 'moov' || type === 'udta' || type === 'ilst') walk(cs, ce, path + '/' + type);
+        else if (type === 'meta') walk(cs + 4, ce, path + '/meta');
+        else if (path.endsWith('ilst') && cs + 16 <= ce && u8s(b, cs + 4, cs + 8) === 'data') {
+          const payload = b.subarray(cs + 16, cs + be32(b, cs));
+          if (type === '\u00a9nam') out.title = utf8(payload); else if (type === '\u00a9ART') out.artist = utf8(payload); else if (type === '\u00a9alb') out.album = utf8(payload);
+          else if (type === 'covr' && payload.length > 100) out.cover = { data: payload, mime: imgMime(payload) };
+        }
+        p += sz;
+      }
+    };
+    walk(0, b.length, ''); return out;
+  }
+  const readTags = raw => { try { return readId3(raw) || readFlac(raw) || readMp4(raw) || readOgg(raw) || {}; } catch (e) { return {}; } };
+  /* the loudness along the file, for the waveform: decode the audio and take the peak of each slice */
+  async function peaksOf(raw, n) {
+    if (raw.byteLength > 96 << 20) return null;
+    try {
+      const AC = window.OfflineAudioContext || window.webkitOfflineAudioContext, ctx = new AC(1, 1, 44100);
+      const buf = await ctx.decodeAudioData(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+      const ch = buf.getChannelData(0), seg = Math.max(1, Math.floor(ch.length / n)), out = []; let mx = 0.0001;
+      for (let i = 0; i < n; i++) { let m = 0; const st = i * seg, en = Math.min(ch.length, st + seg); for (let j = st; j < en; j += 8) { const v = Math.abs(ch[j]); if (v > m) m = v; } out.push(m); if (m > mx) mx = m; }
+      return out.map(v => Math.max(0.07, v / mx));
+    } catch (e) { return null; }
+  }
+  /* the colour of the controls: taken from the cover, else from the file name */
+  function accentFrom(img, name) {
+    let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) % 360;
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = 8; const g = c.getContext('2d'); g.drawImage(img, 0, 0, 8, 8);
+      const d = g.getImageData(0, 0, 8, 8).data; let r = 0, gg = 0, bb = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; bb += d[i + 2]; }
+      const n = d.length / 4; r /= n; gg /= n; bb /= n; const mx = Math.max(r, gg, bb), dl = mx - Math.min(r, gg, bb);
+      if (dl > 12) { const k = mx === r ? ((gg - bb) / dl) % 6 : mx === gg ? (bb - r) / dl + 2 : (r - gg) / dl + 4; h = Math.round((k * 60 + 360) % 360); }
+    } catch (e) { }
+    return `hsl(${h},72%,70%)`;
+  }
+  const SPEEDS = [1, 1.25, 1.5, 2, 0.75], NB = 72;
+  const volGet = () => { try { const v = localStorage.getItem('block.qlook.vol'); return v == null ? 0.8 : Math.max(0, Math.min(1, +v)); } catch (e) { return 0.8; } };
+  const volSet = v => { try { localStorage.setItem('block.qlook.vol', String(v)); } catch (e) { } };
+  function audioHtml(f) {
+    const bars = Array.from({ length: NB }, () => '<i style="height:14%"></i>').join('');
+    return `<div class="qa" id="qa"><div class="qglow" id="qglow"></div><div class="qacol"><div class="qcover" id="qcover">${ic('note', 'lg')}</div>
+      <div class="qttl"><b id="qtitle">${esc(f.name.replace(/\.[^.]+$/, ''))}</b><span id="qsub">${esc(kindOf(f))}</span></div>
+      <div class="qsr"><span class="qtm" id="qcur">0:00</span><div class="qwave" id="qwave"><div class="wb">${bars}</div><div class="wb fill">${bars}</div></div><span class="qtm r" id="qdur">0:00</span></div>
+      <div class="qctl"><button class="qib" data-au="loop" id="qloop" title="Repeat">${ic('loop')}</button><button class="qib" data-a="prev" title="Previous (←)">${ic('prevf', 'lg')}</button><button class="qplay" data-au="play" id="qplay" title="Play / pause (Space)">${ic('playf', 'xl')}</button><button class="qib" data-a="next" title="Next (→)">${ic('nextf', 'lg')}</button><button class="qpill" data-au="speed" id="qspeed" title="Speed">1×</button></div>
+      <div class="qvol"><button class="qib" data-au="mute" id="qmute" title="Mute (M)">${ic('vol')}</button><input type="range" id="qvol" min="0" max="100" step="1"></div></div><audio id="qau" preload="auto" autoplay hidden></audio></div>`;
+  }
+  const syncMute = () => { const au = $('#qau'), b = $('#qmute'); if (au && b) b.innerHTML = ic(au.muted || au.volume === 0 ? 'mute' : 'vol'); };
+  function fillAudioRows() {
+    if (!Q || Q.k !== 'aud' || !Q.meta) return;
+    setRow('artist', Q.meta.artist || '—'); setRow('album', Q.meta.album || '—'); if (Q.meta.dur) setRow('dur', Q.meta.dur);
+  }
+  function audioAct(a) {
+    const au = $('#qau'); if (!au) return;
+    if (a === 'play') { if (au.paused) au.play().catch(() => { }); else au.pause(); }
+    else if (a === 'loop') { au.loop = !au.loop; $('#qloop')?.classList.toggle('on', au.loop); }
+    else if (a === 'speed') { au.playbackRate = SPEEDS[(SPEEDS.indexOf(au.playbackRate) + 1) % SPEEDS.length]; const b = $('#qspeed'); if (b) b.textContent = au.playbackRate + '×'; }
+    else if (a === 'mute') { au.muted = !au.muted; syncMute(); }
+  }
+  function setupAudio(body, f, raw, tok) {
+    Q.url = URL.createObjectURL(new Blob([raw], { type: AUD[extOf(f.name)] || 'audio/mpeg' }));
+    body.innerHTML = audioHtml(f);
+    const au = $('#qau'), wave = $('#qwave'), cur = $('#qcur'); au.src = Q.url; au.volume = volGet();
+    const tags = readTags(raw), title = tags.title || f.name.replace(/\.[^.]+$/, '');
+    Q.meta = { title, artist: tags.artist || '', album: tags.album || '', dur: null };
+    $('#qtitle').textContent = title; $('#qsub').textContent = [tags.artist, tags.album].filter(Boolean).join(' · ') || kindOf(f); fillAudioRows();
+    const accent = c => $('#qa')?.style.setProperty('--accent', c);
+    accent(accentFrom(null, title));
+    if (tags.cover) {
+      const url = URL.createObjectURL(new Blob([tags.cover.data], { type: tags.cover.mime })), img = new Image();
+      img.onload = () => {
+        if (!Q || Q.tok !== tok) { URL.revokeObjectURL(url); return; }
+        Q.coverUrl = url; $('#qcover').replaceChildren(img); $('#qglow').style.backgroundImage = `url(${url})`; accent(accentFrom(img, title));
+      };
+      img.onerror = () => URL.revokeObjectURL(url); img.src = url;
+    }
+    const playBtn = $('#qplay'), icon = () => { playBtn.innerHTML = ic(au.paused ? 'playf' : 'pausef', 'xl'); $('#qa')?.classList.toggle('playing', !au.paused); };
+    const paintPos = () => { const r = au.duration ? au.currentTime / au.duration : 0; wave.style.setProperty('--p', r * 100 + '%'); cur.textContent = dur(au.currentTime); };
+    let raf = 0; const loop = () => { paintPos(); raf = au.paused || !au.isConnected ? 0 : requestAnimationFrame(loop); };
+    au.addEventListener('play', () => { icon(); if (!raf) raf = requestAnimationFrame(loop); });
+    au.addEventListener('pause', () => { icon(); paintPos(); });
+    au.addEventListener('timeupdate', paintPos); au.addEventListener('seeked', paintPos); icon();
+    au.addEventListener('loadedmetadata', () => { $('#qdur').textContent = dur(au.duration); Q.meta.dur = dur(au.duration); fillAudioRows(); });
+    au.addEventListener('error', () => { body.innerHTML = noPreview(f, 'bad'); });
+    au.addEventListener('ended', () => { if (!au.loop && Q && Q.tok === tok && Q.i < Q.entries.length - 1) show(Q.i + 1); }); // on to the next file
+    const vol = $('#qvol'); vol.value = Math.round(au.volume * 100); vol.style.setProperty('--v', vol.value + '%'); syncMute();
+    vol.oninput = () => { au.volume = vol.value / 100; au.muted = false; vol.style.setProperty('--v', vol.value + '%'); volSet(au.volume); syncMute(); };
+    peaksOf(raw, NB).then(p => { if (p && Q && Q.tok === tok) $$('#qwave i').forEach((b, k) => { b.style.height = Math.round(p[k % NB] * 100) + '%'; }); });
+  }
+  /* click or drag on the waveform to go to that place */
+  let seekDrag = false;
+  const seekAt = e => { const au = $('#qau'), w = $('#qwave'); if (!au || !w || !isFinite(au.duration)) return; const r = w.getBoundingClientRect(); au.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * au.duration; };
+  root().addEventListener('pointerdown', e => { if (Q && e.target.closest('#qwave')) { seekDrag = true; seekAt(e); e.preventDefault(); } });
+  window.addEventListener('pointermove', e => { if (seekDrag) seekAt(e); });
+  window.addEventListener('pointerup', () => { if (seekDrag) { seekDrag = false; dragEnd = Date.now(); } });
+
+  /* ---------- video: the player (same look as the audio one): a bar over the picture that hides itself while playing ---------- */
+  function videoHtml() {
+    return `<div class="qv" id="qv"><video id="qvid" playsinline preload="auto" autoplay></video><button class="qvbig" data-vd="play" title="Play">${ic('playf', 'xl')}</button>
+      <div class="qvbar" id="qvbar"><div class="qvscrub" id="qvscrub"><span class="qvfill"></span><span class="qvhead"></span></div>
+        <div class="qvrow"><button class="qib" data-vd="play" id="qvplay" title="Play / pause (Space)">${ic('playf')}</button><button class="qib" data-vd="back" title="Back 10 s (J)">${ic('b10')}</button><button class="qib" data-vd="fwd" title="Forward 10 s (L)">${ic('f10')}</button><span class="qtm" id="qvtime">0:00 / 0:00</span><span class="sp"></span>
+          <div class="qvol"><button class="qib" data-vd="mute" id="qvmute" title="Mute (M)">${ic('vol')}</button><input type="range" id="qvvol" min="0" max="100" step="1"></div>
+          <button class="qpill" data-vd="speed" id="qvspeed" title="Speed">1×</button><button class="qib" data-vd="loop" id="qvloop" title="Repeat">${ic('loop')}</button><button class="qib" data-vd="full" title="Fullscreen (F)">${ic('fit')}</button></div></div></div>`;
+  }
+  const syncVMute = () => { const v = $('#qvid'), b = $('#qvmute'); if (v && b) b.innerHTML = ic(v.muted || v.volume === 0 ? 'mute' : 'vol'); };
+  function videoAct(a) {
+    const v = $('#qvid'); if (!v) return;
+    if (a === 'play') { if (v.paused) v.play().catch(() => { }); else v.pause(); }
+    else if (a === 'back' || a === 'fwd') v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + (a === 'fwd' ? 10 : -10)));
+    else if (a === 'mute') { v.muted = !v.muted; syncVMute(); }
+    else if (a === 'loop') { v.loop = !v.loop; $('#qvloop')?.classList.toggle('on', v.loop); }
+    else if (a === 'speed') { v.playbackRate = SPEEDS[(SPEEDS.indexOf(v.playbackRate) + 1) % SPEEDS.length]; const b = $('#qvspeed'); if (b) b.textContent = v.playbackRate + '×'; }
+    else if (a === 'full') { if (document.fullscreenElement) document.exitFullscreen(); else $('#qv')?.requestFullscreen?.().catch(() => { }); }
+  }
+  function setupVideo(body, f, raw, tok) {
+    Q.url = URL.createObjectURL(new Blob([raw], { type: VID[extOf(f.name)] || 'video/mp4' }));
+    body.innerHTML = videoHtml();
+    const v = $('#qvid'), box = $('#qv'); v.src = Q.url; v.volume = volGet();
+    const paint = () => { const r = v.duration ? v.currentTime / v.duration : 0; box.style.setProperty('--p', r * 100 + '%'); const t = $('#qvtime'); if (t) t.textContent = `${dur(v.currentTime)} / ${dur(v.duration)}`; };
+    const state = () => { box.classList.toggle('playing', !v.paused); const b = $('#qvplay'); if (b) b.innerHTML = ic(v.paused ? 'playf' : 'pausef'); };
+    let raf = 0; const loop = () => { paint(); raf = v.paused || !v.isConnected ? 0 : requestAnimationFrame(loop); };
+    v.addEventListener('play', () => { state(); if (!raf) raf = requestAnimationFrame(loop); });
+    v.addEventListener('pause', () => { state(); paint(); });
+    v.addEventListener('timeupdate', paint); v.addEventListener('seeked', paint); state();
+    v.addEventListener('loadedmetadata', () => { setRow('dur', dur(v.duration)); if (v.videoWidth) setRow('dim', `${v.videoWidth} × ${v.videoHeight}`); paint(); });
+    v.addEventListener('error', () => { body.innerHTML = noPreview(f, 'bad', 'This video cannot be played here (its codec is not supported). Open it in an app.'); });
+    v.addEventListener('ended', () => { if (!v.loop && Q && Q.tok === tok && Q.i < Q.entries.length - 1) show(Q.i + 1); });
+    // the bar hides itself while the video plays and the pointer rests
+    let idleT = 0; const wake = () => { box.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => box.classList.add('idle'), 2500); };
+    box.addEventListener('pointermove', wake); box.addEventListener('pointerdown', wake); wake();
+    const vol = $('#qvvol'); vol.value = Math.round(v.volume * 100); vol.style.setProperty('--v', vol.value + '%'); syncVMute();
+    vol.oninput = () => { v.volume = vol.value / 100; v.muted = false; vol.style.setProperty('--v', vol.value + '%'); volSet(v.volume); syncVMute(); };
+  }
+  /* click or drag on the bar to go to that place */
+  let vSeek = false;
+  const vSeekAt = e => { const v = $('#qvid'), b = $('#qvscrub'); if (!v || !b || !isFinite(v.duration)) return; const r = b.getBoundingClientRect(); v.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * v.duration; };
+  root().addEventListener('pointerdown', e => { if (Q && e.target.closest('#qvscrub')) { vSeek = true; vSeekAt(e); e.preventDefault(); } });
+  window.addEventListener('pointermove', e => { if (vSeek) vSeekAt(e); });
+  window.addEventListener('pointerup', () => { if (vSeek) { vSeek = false; dragEnd = Date.now(); } });
 
   window.quickLook = function (name, force) {
     const local = !isCloudLoc(S.view.loc), big = isPc(S.view.loc) || isApfs(S.view.loc) || isVeraLoc(S.view.loc);
@@ -231,16 +458,19 @@
   let dragEnd = 0;
   root().addEventListener('click', e => {
     if (!Q) return;
-    const t = e.target.closest('[data-a], .qt');
+    const t = e.target.closest('[data-a], [data-au], [data-vd], .qt');
     if (!t) {
+      if (Q.k === 'vid' && e.target.id === 'qvid') { videoAct('play'); return; } // a click on the picture plays or pauses
       // a click on the empty backdrop (not on the content, a bar, the strip or the panel) closes the viewer; the end of a drag does not
       if (Date.now() - dragEnd > 200 && !e.target.closest('#qbody > *, .qh, .qnav, .qstrip, .qside, button, a')) close();
       return;
     }
     const f = Q.entries[Q.i];
     if (t.classList.contains('qt')) { show(+t.dataset.i); return; }
-    const a = t.dataset.a;
-    if (a === 'close') close(); else if (a === 'prev') show(Q.i - 1); else if (a === 'next') show(Q.i + 1);
+    if (t.dataset.au) { audioAct(t.dataset.au); return; }
+    if (t.dataset.vd) { videoAct(t.dataset.vd); return; }
+    const a = t.dataset.a, au = $('#qau');
+    if (a === 'close') close(); else if (a === 'prev') { if (au && au.currentTime > 3) au.currentTime = 0; else show(Q.i - 1); } else if (a === 'next') show(Q.i + 1);
     else if (a === 'info') toggleInfo(); else if (a === 'zoom') toggleZoom();
     else if (a === 'open') { $('#qmenu')?.classList.remove('open'); openApp(f); }
     else if (a === 'dl') { $('#qmenu')?.classList.remove('open'); download(f); }
@@ -249,7 +479,7 @@
     else if (a === 'show') call('reveal_item', { location: Q.loc, path: pstr(Q.path), name: f.name }).catch(fail);
   });
   /* a picture: double-click to zoom, drag to move it while zoomed */
-  root().addEventListener('dblclick', e => { if (Q && e.target.closest('#qbody > img')) toggleZoom(); });
+  root().addEventListener('dblclick', e => { if (!Q) return; if (e.target.closest('#qbody > img')) toggleZoom(); else if (e.target.id === 'qvid') videoAct('full'); });
   let drag = null;
   root().addEventListener('pointerdown', e => {
     const img = e.target.closest('#qbody > img'); if (!Q || !img || Q.zoom <= 1) return;
@@ -262,9 +492,31 @@
   // capture phase: while open, the arrows and Esc belong to the viewer, not the list
   document.addEventListener('keydown', e => {
     if (!Q) return;
-    const av = /^(AUDIO|VIDEO)$/.test(document.activeElement?.tagName);
+    const av = /^(AUDIO|VIDEO)$/.test(document.activeElement?.tagName), au = Q.k === 'aud' ? $('#qau') : null;
+    const vd = Q.k === 'vid' ? $('#qvid') : null;
+    if (vd && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.key === 'Escape')) { // the video player: Space plays, J and L skip 10 s, M mutes, F is fullscreen, up and down are the volume
+      const kk = e.key.toLowerCase();
+      if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); videoAct('play'); return; }
+      if (kk === 'j' || kk === 'l') { e.preventDefault(); e.stopPropagation(); videoAct(kk === 'l' ? 'fwd' : 'back'); return; }
+      if (kk === 'm') { e.preventDefault(); e.stopPropagation(); videoAct('mute'); return; }
+      if (kk === 'f') { e.preventDefault(); e.stopPropagation(); videoAct('full'); return; }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault(); e.stopPropagation(); vd.muted = false; vd.volume = Math.max(0, Math.min(1, vd.volume + (e.key === 'ArrowUp' ? 0.05 : -0.05))); volSet(vd.volume);
+        const v = $('#qvvol'); if (v) { v.value = Math.round(vd.volume * 100); v.style.setProperty('--v', v.value + '%'); } syncVMute(); return;
+      }
+    }
+    if (au && !e.ctrlKey && !e.metaKey && !e.altKey) { // the audio player: Space plays, J and L skip 10 s, M mutes, up and down are the volume
+      const kk = e.key.toLowerCase();
+      if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); audioAct('play'); return; }
+      if (kk === 'j' || kk === 'l') { e.preventDefault(); e.stopPropagation(); au.currentTime = Math.max(0, Math.min(au.duration || 0, au.currentTime + (kk === 'l' ? 10 : -10))); return; }
+      if (kk === 'm') { e.preventDefault(); e.stopPropagation(); audioAct('mute'); return; }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault(); e.stopPropagation(); au.muted = false; au.volume = Math.max(0, Math.min(1, au.volume + (e.key === 'ArrowUp' ? 0.05 : -0.05))); volSet(au.volume);
+        const v = $('#qvol'); if (v) { v.value = Math.round(au.volume * 100); v.style.setProperty('--v', v.value + '%'); } syncMute(); return;
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && ['+', '=', '-', '_', '0'].includes(e.key)) { e.preventDefault(); e.stopPropagation(); if (e.key === '0') zoomReset(); else zoomBy(e.key === '-' || e.key === '_' ? 1 / 1.2 : 1.2, null); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Escape') { if (document.fullscreenElement) { document.exitFullscreen(); e.preventDefault(); e.stopPropagation(); return; } e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === ' ' && !av) { e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { if (av) return; e.preventDefault(); e.stopPropagation(); show(Q.i + 1); }
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { if (av) return; e.preventDefault(); e.stopPropagation(); show(Q.i - 1); }
