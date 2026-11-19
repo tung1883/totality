@@ -631,6 +631,7 @@ fn main() {
             appshell::toggle_fill,
             appshell::show_in_main,
             appshell::set_hotkey,
+            appshell::capture_hotkey,
             appshell::app_prefs,
             appshell::set_autostart,
             appshell::quit_app,

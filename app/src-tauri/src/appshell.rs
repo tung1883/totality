@@ -177,11 +177,8 @@ fn register(app: &AppHandle, accel: &str) -> Result<(), String> {
     let sc: Shortcut = accel.parse().map_err(|_| format!("“{accel}” is not a valid shortcut. Use keys like Ctrl+Alt+Space."))?;
     let gs = app.global_shortcut();
     let previous = shell(app).hotkey.lock().unwrap().clone();
-    if let Some(p) = &previous {
-        if let Ok(old) = p.parse::<Shortcut>() {
-            let _ = gs.unregister(old);
-        }
-    }
+    // Block has exactly one global hotkey: clear everything first, so an old one can never stay behind
+    let _ = gs.unregister_all();
     match gs.register(sc) {
         Ok(()) => {
             *shell(app).hotkey.lock().unwrap() = Some(accel.to_string());
@@ -191,7 +188,12 @@ fn register(app: &AppHandle, accel: &str) -> Result<(), String> {
             if let Some(p) = previous.and_then(|p| p.parse::<Shortcut>().ok()) {
                 let _ = gs.register(p);
             }
-            Err(format!("Windows would not register {accel} (another program may be using it): {e}"))
+            let why = if e.to_string().contains("already registered") {
+                "Windows keeps it for itself or another program already uses it"
+            } else {
+                "another program may be using it"
+            };
+            Err(format!("Windows would not register {accel} ({why}): {e}"))
         }
     }
 }
@@ -213,6 +215,12 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
         .shadow(false)
         .build()?;
     trim_if_still_hidden(&quick);
+    #[cfg(windows)]
+    for w in [Some(quick.clone()), handle.get_webview_window("main")].into_iter().flatten() {
+        if let Ok(h) = w.hwnd() {
+            block_win::disable_system_menu(h.0 as isize);
+        }
+    }
     {
         let h = handle.clone();
         quick.on_window_event(move |ev| match ev {
@@ -429,6 +437,38 @@ pub fn set_hotkey(app: AppHandle, accel: String) -> Result<(), String> {
     let r = register(&app, accel.trim());
     *shell(&app).hotkey_error.lock().unwrap() = r.clone().err().unwrap_or_default();
     r
+}
+
+/// Wait for the person to press a shortcut (the keys are read from Windows' raw keyboard input: the page never gets
+/// some of them, like Alt+Space). Block's own hotkey is released while waiting, because Windows gives a registered
+/// hotkey's keys to its owner and nobody else would see them (so pressing the current shortcut again would do nothing).
+/// It comes back when nothing was chosen; `set_hotkey` keeps or restores it too. `null` when they pressed Escape or
+/// nothing came within 15 seconds.
+#[tauri::command]
+pub async fn capture_hotkey(app: AppHandle) -> Option<String> {
+    #[cfg(windows)]
+    {
+        // one capture at a time: a second click while the first still waits must not start another
+        static CAPTURING: AtomicBool = AtomicBool::new(false);
+        if CAPTURING.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let gs = app.global_shortcut();
+        let prev = shell(&app).hotkey.lock().unwrap().clone().and_then(|p| p.parse::<Shortcut>().ok());
+        let _ = gs.unregister_all();
+        let r = tauri::async_runtime::spawn_blocking(|| block_win::hotkey_capture::capture(15)).await.ok().flatten();
+        CAPTURING.store(false, Ordering::SeqCst);
+        if r.is_none() {
+            if let Some(p) = prev {
+                let _ = gs.register(p);
+            }
+        }
+        r
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 #[tauri::command]

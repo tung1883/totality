@@ -8,6 +8,7 @@
 pub mod assoc;
 pub mod autostart;
 pub mod launcher;
+pub mod hotkey_capture;
 pub mod locks;
 pub mod ntfs;
 pub mod pipe;
@@ -501,6 +502,24 @@ pub fn force_foreground(hwnd: isize) {
         if attached {
             AttachThreadInput(me, fg_thread, 0);
         }
+    }
+}
+
+/// Stop Alt+Space from opening the window's system menu (Restore/Move/Size/Close). Block's windows have no title bar,
+/// the menu is of no use, and it swallows the key press when someone wants Alt+Space as their search hotkey.
+pub fn disable_system_menu(hwnd: isize) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND;
+    unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        // SC_KEYMENU (0xF100) with the space character: the menu opened by Alt+Space
+        if msg == WM_SYSCOMMAND && (w & 0xFFF0) == 0xF100 && l == 0x20 {
+            return 0;
+        }
+        DefSubclassProc(h, msg, w, l)
+    }
+    unsafe {
+        SetWindowSubclass(hwnd as HWND, Some(proc), 1, 0);
     }
 }
 

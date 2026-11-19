@@ -101,32 +101,27 @@ async function syncAppControls() {
   $('#swAuto').classList.toggle('on', !!appPrefs.autostart);
 }
 if (!QUICK) {
-  /* turn a key press into the text the shell plugin understands (`Ctrl+Alt+Space`) */
-  const accelOf = e => {
-    const k = e.code.startsWith('Key') ? e.code.slice(3) : e.code.startsWith('Digit') ? e.code.slice(5) : e.code.startsWith('Numpad') && e.code.length === 7 ? 'Num' + e.code.slice(6) : /^(F\d{1,2}|Space|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Escape)$/.test(e.code) ? e.code : null;
-    if (!k || ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return null;
-    const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean);
-    return mods.length ? [...mods, k].join('+') : '';
-  };
-  $('#hkBtn').onclick = () => {
-    const b = $('#hkBtn'), old = b.textContent; b.textContent = 'Press the new shortcut…'; b.classList.add('primary');
-    const stop = () => { document.removeEventListener('keydown', onKey, true); b.classList.remove('primary'); };
-    const onKey = async e => {
-      if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
-      e.preventDefault(); e.stopPropagation();
-      if (e.key === 'Escape') { stop(); b.textContent = old; return; }
-      const a = accelOf(e);
-      if (a === null) return;
-      if (a === '') { $('#hkStatus').textContent = 'Use Ctrl, Alt, Shift or Win together with a key'; return; }
-      stop();
-      try {
-        await call('set_hotkey', { accel: a });
-        await saveAppSettings({ hotkey: a });
-        toast('Search hotkey: ' + a);
-      } catch (err) { toast(errText(err)); }
-      syncAppControls();
-    };
-    document.addEventListener('keydown', onKey, true);
+  /* the keys are read by a keyboard hook in the app (Windows hands some, like Alt+Space, to itself before the page) */
+  let hkWaiting = false;
+  /* the keys pressed for the shortcut also reach this button (it has focus): releasing Space or Enter would "click" it and
+     start a second capture, so the keyboard never activates it; only the mouse does */
+  $('#hkBtn').addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') e.preventDefault(); });
+  $('#hkBtn').addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') e.preventDefault(); });
+  $('#hkBtn').onclick = async e => {
+    if (hkWaiting || (e && e.detail === 0)) return; // a second click, or a click made by the keyboard, must not start a capture
+    hkWaiting = true;
+    const b = $('#hkBtn'), old = b.textContent; b.textContent = 'Press the new shortcut…'; b.classList.add('primary'); b.blur();
+    let a = null;
+    try { a = await call('capture_hotkey'); } catch (err) { toast(errText(err)); }
+    hkWaiting = false;
+    b.classList.remove('primary');
+    if (!a) { b.textContent = old; return; } // Escape or nothing pressed
+    try {
+      await call('set_hotkey', { accel: a });
+      await saveAppSettings({ hotkey: a });
+      toast('Search hotkey: ' + a);
+    } catch (err) { toast(errText(err)); }
+    syncAppControls();
   };
   $('#swTray').onclick = async () => { const on = !$('#swTray').classList.contains('on'); $('#swTray').classList.toggle('on', on); await saveAppSettings({ close_to_tray: on }); };
   $('#swAuto').onclick = async () => {
