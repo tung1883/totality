@@ -3,7 +3,16 @@
 
 /* ---------- quick search window ---------- */
 const hitFull = h => isPc(h.location) ? h.location.slice(3) + '\\' + h.path.replace(/\//g, '\\') : (loc(h.location)?.label || h.location) + ':/' + h.path;
+/* an app, a Settings page, a tool, a Block command or the run row (`> text`) */
+async function quickLaunch(h, admin = false) {
+  try {
+    if (h.kind === 'run') { if (!h.runText) return; await call('launcher_run_text', { text: h.runText, admin }); }
+    else await call('launcher_run', { id: h.id, admin });
+  } catch (e) { return fail(e); }
+  call('hide_quick_window').catch(() => { });
+}
 async function quickOpen(h, how = 'open') {
+  if (h.launch) return quickLaunch(h, how === 'admin');
   const dir = pstr(hitDir(h));
   try {
     if (how === 'block') { await call('show_in_main', { hit: h }); return; }
@@ -31,6 +40,13 @@ async function quickProps(h) {
 function quickMenu(e, h) {
   e.preventDefault();
   const m = $('#ctx');
+  if (h.launch) {
+    const admin = ['app', 'tool', 'control', 'run'].includes(h.kind) && (h.kind !== 'run' || h.runText);
+    m.innerHTML = '<div data-a="open"><span><b>Open</b></span><span class="kb">Enter</span></div>' + (admin ? '<div data-a="admin"><span>Run as administrator</span><span class="kb">Ctrl+Shift+Enter</span></div>' : '');
+    m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 270) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 6) + 'px';
+    m.onclick = ev => { const a = ev.target.closest('div[data-a]')?.dataset.a; m.style.display = 'none'; if (a) quickLaunch(h, a === 'admin'); };
+    return;
+  }
   m.innerHTML = '<div data-a="open"><span><b>Open</b></span><span class="kb">Enter</span></div><div data-a="block"><span>Open folder in Block</span><span class="kb">Ctrl+Enter</span></div><div data-a="explorer"><span>Show in Explorer</span><span class="kb">Shift+Enter</span></div><hr><div data-a="copy"><span>Copy path</span><span class="kb">Ctrl+C</span></div><div data-a="props"><span>Properties</span><span class="kb">Alt+Enter</span></div>';
   m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 270) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 6) + 'px';
   m.onclick = ev => {
@@ -43,7 +59,7 @@ if (QUICK) {
   document.documentElement.dataset.mode = 'quick';
   const focusSearch = q => { const s = $('#search'); if (q) { s.value = q; onSearchInput(); } s.focus(); s.select(); };
   T.event.listen('quick:shown', e => focusSearch(e.payload && e.payload.query));
-  const current = () => S.results && S.results[S.rs.size ? Math.min(...S.rs) : 0];
+  const current =() => S.results && S.results[S.rs.size ? Math.min(...S.rs) : 0];
   /* capture phase: these keys belong to the quick window, not to the page's own handlers */
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
@@ -52,8 +68,9 @@ if (QUICK) {
     } else if (e.key === 'Enter' && current()) {
       e.preventDefault(); e.stopImmediatePropagation();
       const h = current();
-      if (e.altKey) quickProps(h); else if (e.ctrlKey) quickOpen(h, 'block'); else if (e.shiftKey) quickOpen(h, 'explorer'); else quickOpen(h, 'open');
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !String(getSelection()).length && current()) {
+      if (h.launch) quickLaunch(h, e.ctrlKey && e.shiftKey); // Ctrl+Shift+Enter = run as administrator, like Windows
+      else if (e.altKey) quickProps(h); else if (e.ctrlKey) quickOpen(h, 'block'); else if (e.shiftKey) quickOpen(h, 'explorer'); else quickOpen(h, 'open');
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !String(getSelection()).length && current() && !current().launch) {
       e.preventDefault(); e.stopImmediatePropagation(); quickCopyPath(current());
     }
   }, true);
@@ -64,6 +81,7 @@ if (QUICK) {
 } else {
   /* the quick window asked for an item to be opened in this window */
   T.event.listen('main:reveal', e => { if (e.payload) reveal(e.payload); });
+  T.event.listen('main:settings', () => openSettings());
 }
 
 /* ---------- background settings (main window) ---------- */

@@ -462,6 +462,47 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Quick window launcher: apps, Settings pages, tools and Block's own commands that match the typed text.
+#[tauri::command(async)]
+pub fn launcher_search(app: AppHandle, query: String) -> Value {
+    json!(shell(&app).svc.launcher_search(&query))
+}
+
+/// The icon of an app in the launcher list (8-byte size header + RGBA, like thumbnails).
+#[tauri::command(async)]
+pub fn launcher_icon(app: AppHandle, id: String) -> Result<tauri::ipc::Response, String> {
+    shell(&app).svc.launcher_icon(&id).map(tauri::ipc::Response::new).map_err(|e| e.message)
+}
+
+/// Launch an entry of the list. `block:...` entries are Block's own commands; everything else goes to Windows.
+#[tauri::command(async)]
+pub fn launcher_run(app: AppHandle, id: String, admin: bool) -> Result<(), String> {
+    if let Some(cmd) = id.strip_prefix("block:") {
+        match cmd {
+            "open" => {
+                hide_quick(&app);
+                show_main(&app);
+            }
+            "settings" => {
+                hide_quick(&app);
+                show_main(&app);
+                let _ = app.emit_to("main", "main:settings", ());
+            }
+            "rescan" => shell(&app).svc.rescan_all(),
+            "quit" => quit_app(app.clone()),
+            _ => return Err(format!("unknown Block command {cmd}")),
+        }
+        return Ok(());
+    }
+    shell(&app).svc.launcher_run(&id, admin).map_err(|e| e.message)
+}
+
+/// Run mode (`> text`): start exactly the typed text, like the Win+R dialog.
+#[tauri::command(async)]
+pub fn launcher_run_text(app: AppHandle, text: String, admin: bool) -> Result<(), String> {
+    shell(&app).svc.launcher_run_text(&text, admin).map_err(|e| e.message)
+}
+
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
     shell(&app).quitting.store(true, Ordering::SeqCst);

@@ -7,6 +7,7 @@ pub mod api;
 pub mod cmdline;
 mod content;
 mod fsvol;
+pub mod launcher;
 pub mod veraops;
 
 use block_core::common::{self, clean_rel, join, Entry};
@@ -1498,6 +1499,56 @@ impl Service {
         {
             let _ = (location, path, max);
             Err(ServiceError::new("Unsupported", "shell thumbnails are Windows-only"))
+        }
+    }
+
+    /// Quick-window launcher: apps, Settings pages, Control Panel items, tools and Block's own commands that match.
+    pub fn launcher_search(&self, query: &str) -> Vec<launcher::Hit> {
+        launcher::search(query, &self.get_settings(), 8)
+    }
+
+    /// Open a catalog entry (`admin` = "Run as administrator"). Block's own commands (`block:...`) are not handled here.
+    pub fn launcher_run(&self, id: &str, admin: bool) -> SResult<()> {
+        let (target, params) = launcher::resolve(id).ok_or_else(|| ServiceError::new("NotFound", "that item is no longer in the list"))?;
+        #[cfg(windows)]
+        {
+            block_win::launcher::launch(&target, (!params.is_empty()).then_some(params.as_str()), admin).map_err(|m| ServiceError::new("Io", m))?;
+            let mut st = self.get_settings();
+            launcher::note_use(&mut st, id);
+            let _ = self.set_settings(st);
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target, params, admin);
+            Err(ServiceError::new("Unsupported", "launching is Windows-only"))
+        }
+    }
+
+    /// Run mode: start exactly the text that was typed after `>`, like the Win+R dialog.
+    pub fn launcher_run_text(&self, text: &str, admin: bool) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            block_win::launcher::run_text(text, admin).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (text, admin);
+            Err(ServiceError::new("Unsupported", "running commands is Windows-only"))
+        }
+    }
+
+    /// The icon Explorer shows for an app (same packing as [`Service::shell_thumb`]); only for apps in the catalog.
+    pub fn launcher_icon(&self, id: &str) -> SResult<Vec<u8>> {
+        #[cfg(windows)]
+        {
+            let (target, _) = launcher::resolve(id).ok_or_else(|| ServiceError::new("NotFound", "no such item"))?;
+            block_win::shell::shell_file_icon(std::path::Path::new(&target), 64).map(pack_rgba).ok_or_else(|| ServiceError::new("Unsupported", "no icon"))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = id;
+            Err(ServiceError::new("Unsupported", "icons are Windows-only"))
         }
     }
 

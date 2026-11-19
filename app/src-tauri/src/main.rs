@@ -633,7 +633,11 @@ fn main() {
             appshell::set_hotkey,
             appshell::app_prefs,
             appshell::set_autostart,
-            appshell::quit_app
+            appshell::quit_app,
+            appshell::launcher_search,
+            appshell::launcher_icon,
+            appshell::launcher_run,
+            appshell::launcher_run_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running the application");

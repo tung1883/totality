@@ -7,6 +7,7 @@
 
 pub mod assoc;
 pub mod autostart;
+pub mod launcher;
 pub mod locks;
 pub mod ntfs;
 pub mod pipe;

@@ -36,6 +36,8 @@ const P = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', up: '<path d="M5 15l7-7 7 7"/>', xfer: '<path d="M7 4v13m0 0l-3-3m3 3l3-3M17 20V7m0 0l-3 3m3-3l3 3"/>', down: '<path d="M5 9l7 7 7-7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>', sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  appic: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>', run: '<path d="M5 7l5 5-5 5M12 18h7"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>'
 };
 const ic = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24">${P[n]}</svg>`;
@@ -70,6 +72,8 @@ const diskIc = k => `<svg class="ico sm diskc ${k === 'apfs' ? 'apfs' : ''}" vie
 $$('[data-i]').forEach(e => e.insertAdjacentHTML('afterbegin', ic(e.dataset.i, 'sm')));
 
 const fmt = n => n >= GB ? (n / GB).toFixed(n >= 10 * GB ? 1 : 2) + ' GB' : n >= MB ? (n / MB).toFixed(n >= 10 * MB ? 0 : 1) + ' MB' : n >= KB ? Math.round(n / KB) + ' KB' : n + ' B';
+/* used / total of a disk, in one unit so the line stays short: "445.8 / 476.1 GB", "1.64 / 1.82 TB" */
+const fmtDisk = (used, total) => total >= 1024 * GB ? `${(used / (1024 * GB)).toFixed(2)} / ${(total / (1024 * GB)).toFixed(2)} TB` : total >= GB ? `${(used / GB).toFixed(1)} / ${(total / GB).toFixed(1)} GB` : `${fmt(used)} / ${fmt(total)}`;
 const fmtDate = s => s ? new Date(s * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const kindOf = e => e.is_dir ? 'File folder' : (e.name.includes('.') && !e.name.startsWith('.') ? e.name.split('.').pop().toUpperCase() + ' file' : 'File');
 const pstr = p => p.join('/');
@@ -135,6 +139,7 @@ async function ensureConnected(id) {
 /* ---------- navigation ---------- */
 async function loadDir() {
   S.loadErr = null;
+  if (!S.view.loc) { S.entries = []; return; } // the quick window has no folder open
   try { S.entries = await call('list_dir', { location: S.view.loc, path: pstr(S.view.path) }); }
   catch (e) { S.entries = []; S.loadErr = e; if (e.kind !== 'NotConnected') toast(errText(e)); }
 }
@@ -253,6 +258,7 @@ $('#up').onclick = () => { if (S.view.path.length) go(S.view.loc, S.view.path.sl
 /* ---------- search: this folder (filter), this disk / all disks (instant, from the disk's index) ---------- */
 const SCOPES = { folder: 'This folder', disk: 'This disk', pc: 'PC drives', all: 'Everywhere' };
 const PLACEHOLDERS = { folder: 'Search this folder', disk: 'Search this disk', pc: 'Search all PC drives', all: 'Search' };
+if (QUICK) PLACEHOLDERS.all = PLACEHOLDERS.pc = 'Search files, apps and settings, or type > to run something';
 /* "This disk" needs an index for the disk being viewed; without one it falls back to filtering the folder */
 const effScope = () => (S.sMode === 'disk' && !S.idx.has(S.view.loc)) ? 'folder' : S.sMode;
 const multiScope = () => effScope() === 'pc' || effScope() === 'all';
@@ -282,13 +288,24 @@ async function runSearch() {
   const raw = S.q;
   stopContent();
   if (!raw.trim()) { S.results = null; S.total = 0; S.err = null; S.rs.clear(); renderList(); return; }
+  if (QUICK && raw.trimStart().startsWith('>')) { // run mode: one row that runs exactly what was typed
+    const text = raw.trimStart().slice(1).trim();
+    S.err = null; S.results = [{ launch: true, kind: 'run', id: '', runText: text, name: text ? 'Run  ' + text : 'Type a program or a path to run, then press Enter', label: 'Run', location: '', path: '', size: 0, mtime: 0, is_dir: false }];
+    S.total = 1; S.rs = new Set(text ? [0] : []); renderResults(true); return;
+  }
   try {
     const sc = effScope(), so = sortOf();
-    const r = await call('search_page', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: effQuery(raw), sort: so.key, desc: so.desc, limit: RES_LIMIT });
+    const [r, lh] = await Promise.all([
+      call('search_page', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: effQuery(raw), sort: so.key, desc: so.desc, limit: RES_LIMIT }),
+      QUICK ? call('launcher_search', { query: raw }).catch(() => []) : [],
+    ]);
     if (raw !== S.q) { if (r.content_job) call('cancel', { job: r.content_job }).catch(() => { }); return; }
     S.err = r.error || null;
     if (r.content_job) { S.contentJob = r.content_job; S.contentProg = { scanned: 0, total: r.total, matches: 0, done: false }; S.results = []; S.total = 0; S.rs = new Set(); }
-    else { S.results = r.hits; S.total = r.total; S.rs = new Set(r.hits.length ? [0] : []); }
+    else {
+      const apps = lh.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
+      S.results = apps.concat(r.hits); S.total = r.total + apps.length; S.rs = new Set(S.results.length ? [0] : []);
+    }
   } catch (e) { return fail(e); }
   renderResults(true);
   noteRecent(raw);
@@ -356,7 +373,12 @@ function drawResults(top) {
   const sp = n => n > 0 ? `<tr class="sp" style="height:${n}px"><td colspan="4" style="padding:0;border:0"></td></tr>` : '';
   let html = sp(first * ROW);
   for (let i = first; i < last; i++) {
-    const h = hs[i], w = where(h);
+    const h = hs[i];
+    if (h.launch) { // an app, a Settings page, a tool or the run row: no folder, date or size
+      html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" data-i="${i}"><td class="n"><span class="nm">${launchIcon(h)}${esc(h.name)}</span></td><td class="w">${esc(h.label)}</td><td class="m"></td><td class="s"></td></tr>`;
+      continue;
+    }
+    const w = where(h);
     html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${hl(h)}</span></td><td class="w" title="${esc(w)}">${whereHtml(h)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir && !h.size ? '' : fmt(h.size)}</td></tr>`;
   }
   tb.innerHTML = html + sp((hs.length - last) * ROW);
@@ -365,7 +387,26 @@ function drawResults(top) {
     const p = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
     if (p > 20 && Math.abs(p - ROW) > 0.05) { ROW = p; return drawResults(top); }
   }
-  watchThumbs();
+  watchThumbs(); loadLaunchIcons();
+}
+/* icons of the launcher rows: an app shows its own icon (fetched once), everything else a small drawing */
+const launchIconUrl = new Map();
+function launchIcon(h) {
+  if (h.kind === 'app') {
+    const u = launchIconUrl.get(h.id);
+    return u ? `<span class="th">${icoImg(u)}</span>` : `<span class="th" data-li="${esc(h.id)}">${ic('appic', 'sm')}</span>`;
+  }
+  const d = { setting: ic('gear', 'sm'), control: ic('sliders', 'sm'), tool: ic('wrench', 'sm'), folder: folderIc(), run: ic('run', 'sm'), block: ic('appic', 'sm') }[h.kind] || ic('appic', 'sm');
+  return `<span class="th">${d}</span>`;
+}
+function loadLaunchIcons() {
+  $$('#list [data-li]').forEach(async el => {
+    const id = el.dataset.li; if (launchIconUrl.get(id) === null) return;
+    try {
+      if (!launchIconUrl.has(id)) launchIconUrl.set(id, URL.createObjectURL(await rgbaBlob(await call('launcher_icon', { id }), 'image/png')));
+      if (el.isConnected) el.innerHTML = icoImg(launchIconUrl.get(id));
+    } catch (e) { launchIconUrl.set(id, null); }
+  });
 }
 function renderResults(reset) {
   const hs = S.results, all = multiScope(), L = $('#list'), prev = reset ? 0 : L.scrollTop;
@@ -408,11 +449,11 @@ function renderResults(reset) {
   };
   tb.ondragstart = e => {
     const r = rowOf(e); if (!r) return;
+    if (r.h.launch) { e.preventDefault(); return; }
     if (!S.rs.has(r.i)) { S.rs = new Set([r.i]); }
     const sel = [...S.rs].map(k => hs[k]), d0 = sel[0], same = sel.filter(x => x.location === d0.location && pstr(hitDir(x)) === pstr(hitDir(d0)));
     S.drag = { loc: d0.location, path: hitDir(d0), names: same.map(x => x.name) };
-    const g = $('#ghost'); g.textContent = same.length > 1 ? same.length + ' items' : d0.name;
-    e.dataTransfer.setDragImage(g, -8, -8); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copy';
+    hideDragImage(e); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copy';
   };
   tb.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
 }
@@ -452,7 +493,7 @@ function renderTree() {
       const open = S.expanded.has(l.id) && live;
       const dot = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? `<span class="loc-dot loc-dot-${l.kind}"></span>` : '';
       const icon = l.kind === 'cloud' ? cloudIc(l) : diskIc(l.kind);
-      const free = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? '' : l.kind === 'vera' && !l.connected ? 'locked' : l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened');
+      const free = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? '' : l.kind === 'vera' && !l.connected ? 'locked' : l.free != null && l.total != null ? fmtDisk(l.total - l.free, l.total) : l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened');
       rows.push({ rm: l.id.startsWith('img:') || l.id.startsWith('vera:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: live, open, icon, dot, free, kind: l.kind, dim: (l.kind === 'apfs' || l.kind === 'vera') && !l.connected });
       if (open) { loadKids(l.id, []); treeRows(l.id, [], 1, rows); }
     });
@@ -767,7 +808,7 @@ function renderStatus() {
   const vis = visible(), selSize = vis.filter(e => S.sel.has(e.name)).reduce((a, e) => a + e.size, 0);
   if (!S.results) $('#stItems').textContent = `${vis.length} item${vis.length === 1 ? '' : 's'}` + (S.sel.size ? ` · ${S.sel.size} selected${selSize ? ' (' + fmt(selSize) + ')' : ''}` : '');
   const l = loc(S.view.loc);
-  $('#stFree').textContent = l && l.free != null ? `${fmt(l.free)} free of ${fmt(l.total)}` : '';
+  $('#stFree').textContent = l && l.free != null ? `${fmtDisk(l.total - l.free, l.total)} used` : '';
   $('#btnPaste').classList.toggle('off', !S.clip);
 }
 /* ---------- arrow-key movement in the list ----------
@@ -844,8 +885,7 @@ function renderList() {
     r.ondragstart = e => {
       if (!S.sel.has(n)) S.sel = new Set([n]);
       S.drag = { loc: S.view.loc, path: [...S.view.path], names: [...S.sel] };
-      const g = $('#ghost'); g.textContent = S.drag.names.length > 1 ? S.drag.names.length + ' items' : n;
-      e.dataTransfer.setDragImage(g, -8, -8); e.dataTransfer.setData('text/plain', n); e.dataTransfer.effectAllowed = 'copy';
+      hideDragImage(e); e.dataTransfer.setData('text/plain', n); e.dataTransfer.effectAllowed = 'copy';
     };
     r.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
     if (r.dataset.t === 'd') dropTarget(r, () => ({ loc: S.view.loc, path: [...S.view.path, n] }), 'drop');
@@ -853,6 +893,10 @@ function renderList() {
   dropTarget($('#main'), () => ({ loc: S.view.loc, path: S.view.path }), 'dropping', null, true);
 }
 function renderAll() { renderTree(); renderAddr(); syncScope(); syncView(); renderIndexChip(); renderList(); }
+
+/* the browser's own drag picture (the item name) is hidden: the tip next to the cursor says what the drop will do */
+const BLANK = new Image(); BLANK.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const hideDragImage = e => e.dataTransfer.setDragImage(BLANK, 0, 0);
 
 /* drag & drop: every target reports where a drop would copy to, shown in a tip like Explorer */
 function dropTarget(el, where, cls, onHover, isMain) {
@@ -1502,8 +1546,7 @@ function summarize() {
   xb.title = act.length ? `${act.length} active · ${pct}%` : (all.length ? 'Transfers: all done' : 'No transfers');
   $('#tempty').style.display = all.length ? 'none' : '';
   $('#btnClear').style.display = all.some(j => finishedPhase(j.phase)) ? '' : 'none';
-  $('#journalPill').textContent = act.some(j => j.to_apfs) ? 'Undo journal: armed' : 'Undo journal: clean';
-  $('#stNote').textContent = act.some(j => j.to_apfs) ? 'Do not unplug the disk' : 'Write verification is on';
+  $('#stNote').textContent = act.some(j => j.to_apfs) ? 'Do not unplug the disk' : '';
 }
 /* the list of transfers opens as a popover under the icon */
 const xferPop = $('#xferPop');
