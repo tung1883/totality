@@ -1,6 +1,8 @@
-/* Quick Look: a preview of a cloud file over the list, read from the account without saving it to the PC. */
+/* Quick Look: a preview over the list of a file in any location (images, text, PDF, audio, video), with the arrows to the next
+   and previous file. A cloud file is read from the account and saved nowhere (Download is offered); a file anywhere else (this
+   PC, a Mac disk, a disk image, a vault...) offers "Open in app", and the arrows go through files of the same kind. */
 (() => {
-  const LIMIT = 32 << 20, TEXT_LIMIT = 2 << 20;
+  const LIMIT = 32 << 20, TEXT_LIMIT = 2 << 20, BIG = 256 << 20; // BIG: audio and video on a local disk (this PC, a Mac disk, a vault)
   const IMG = 'jpg jpeg png gif webp bmp svg ico avif'.split(' ');
   const TXT = 'txt md log json csv tsv xml yml yaml toml ini cfg conf rs js mjs ts tsx jsx py c h cpp hpp cs java go rb php sh bat ps1 html htm css scss sql lua kt swift gitignore env'.split(' ');
   const AUD = { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac', opus: 'audio/ogg' };
@@ -12,14 +14,12 @@
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'
   };
   const ic = n => `<svg viewBox="0 0 24 24" class="qi">${I[n]}</svg>`;
-  const kind = (name, size) => {
-    const e = extOf(name);
-    if (IMG.includes(e)) return size > LIMIT ? 'big' : 'img';
-    if (e === 'pdf') return size > LIMIT ? 'big' : 'pdf';
-    if (TXT.includes(e)) return size > TEXT_LIMIT ? 'big' : 'txt';
-    if (AUD[e]) return size > LIMIT ? 'big' : 'aud';
-    if (VID[e]) return size > LIMIT ? 'big' : 'vid';
-    return 'none';
+  const typeOf = name => { const e = extOf(name); return IMG.includes(e) ? 'img' : e === 'pdf' ? 'pdf' : TXT.includes(e) ? 'txt' : AUD[e] ? 'aud' : VID[e] ? 'vid' : 'none'; };
+  const fam = t => t === 'aud' || t === 'vid' ? 'av' : t; // what the arrows go through: pictures, text, PDFs, or sound and video
+  const kind = (name, size, big) => {
+    const t = typeOf(name); if (t === 'none') return 'none';
+    const cap = t === 'txt' ? TEXT_LIMIT : big && (t === 'aud' || t === 'vid') ? BIG : LIMIT;
+    return size > cap ? 'big' : t;
   };
   let Q = null; // { entries, i, loc, path, url, tok }
   const root = () => $('#qlook');
@@ -34,34 +34,36 @@
     if (!Q) return;
     if (Q.url) { URL.revokeObjectURL(Q.url); Q.url = null; }
     Q.i = (i + Q.entries.length) % Q.entries.length;
-    const f = Q.entries[Q.i], k = kind(f.name, f.size), tok = Q.tok = (Q.tok || 0) + 1;
+    const f = Q.entries[Q.i], k = kind(f.name, f.size, Q.big), tok = Q.tok = (Q.tok || 0) + 1;
     S.sel = new Set([f.name]); renderList();
     const meta = [fmt(f.size), fmtDate(f.mtime)].filter(Boolean).join(' · ');
-    root().innerHTML = `<div class="ql"><div class="qh"><span class="qb">${esc(extOf(f.name).slice(0, 4).toUpperCase() || 'FILE')}</span><div class="qn"><b>${esc(f.name)}</b><span>${esc(meta)}</span></div><span class="sp"></span>${dlButton()}<button class="btn flat icon" id="qx" title="Close (Esc)">${ic('x')}</button></div>
+    root().innerHTML = `<div class="ql"><div class="qh"><span class="qb">${esc(extOf(f.name).slice(0, 4).toUpperCase() || 'FILE')}</span><div class="qn"><b>${esc(f.name)}</b><span>${esc(meta)}</span></div><span class="sp"></span>${Q.local ? openButton() : dlButton()}<button class="btn flat icon" id="qx" title="Close (Esc)">${ic('x')}</button></div>
       <div class="qbody" id="qbody"><div class="qmsg">Loading…</div></div>
-      <div class="qf"><span class="qs">${k === 'none' ? '' : 'Read from the account. Nothing is saved to this PC.'}</span><span class="sp"></span><button class="btn flat icon" id="qp" title="Previous (←)">${ic('l')}</button><span>${Q.i + 1} of ${Q.entries.length}</span><button class="btn flat icon" id="qn" title="Next (→)">${ic('r')}</button></div></div>`;
+      <div class="qf"><span class="qs">${k === 'none' || Q.local ? '' : 'Read from the account. Nothing is saved to this PC.'}</span><span class="sp"></span><button class="btn flat icon" id="qp" title="Previous (←)">${ic('l')}</button><span>${Q.i + 1} of ${Q.entries.length}</span><button class="btn flat icon" id="qn" title="Next (→)">${ic('r')}</button></div></div>`;
     root().classList.add('on');
     $('#qx').onclick = close; $('#qp').onclick = () => show(Q.i - 1); $('#qn').onclick = () => show(Q.i + 1);
-    wireMenu(f);
+    if (Q.local) $('#qopen').onclick = () => openApp(f); else wireMenu(f);
     const body = $('#qbody');
-    if (k === 'none' || k === 'big') { body.innerHTML = noPreview(f, k); const b = $('#qdl2'); if (b) b.onclick = () => download(f); return; }
+    if (k === 'none' || k === 'big') { body.innerHTML = noPreview(f, k); wireNo(f); return; }
     try {
-      const raw = new Uint8Array(await call('read_bytes', { location: Q.loc, path: pstr([...Q.path, f.name]) }));
+      const raw = new Uint8Array(await call('read_bytes', { location: Q.loc, path: pstr([...Q.path, f.name]), max: Q.big ? BIG : undefined }));
       if (!Q || Q.tok !== tok) return; // moved on to another file while this one was loading
       const e = extOf(f.name);
       if (k === 'txt') { const pre = document.createElement('pre'); pre.textContent = new TextDecoder().decode(raw); body.replaceChildren(pre); return; }
       Q.url = URL.createObjectURL(new Blob([raw], { type: MIME[e] || AUD[e] || VID[e] || 'application/octet-stream' }));
       body.innerHTML = k === 'img' ? `<img src="${Q.url}" alt="">` : k === 'pdf' ? `<iframe src="${Q.url}" title="PDF preview"></iframe>` : k === 'aud' ? `<div class="qaud"><div class="cov"></div><audio controls autoplay src="${Q.url}"></audio></div>` : `<video controls autoplay src="${Q.url}"></video>`;
-      const m = body.querySelector('img,video,audio'); if (m) m.onerror = () => { body.innerHTML = noPreview(f, 'bad'); const b = $('#qdl2'); if (b) b.onclick = () => download(f); };
+      const m = body.querySelector('img,video,audio'); if (m) m.onerror = () => { body.innerHTML = noPreview(f, 'bad'); wireNo(f); };
     } catch (err) {
       if (!Q || Q.tok !== tok) return;
-      body.innerHTML = noPreview(f, 'bad', errText(err)); const b = $('#qdl2'); if (b) b.onclick = () => download(f);
+      body.innerHTML = noPreview(f, 'bad', errText(err)); wireNo(f);
     }
   }
   function noPreview(f, why, msg) {
     const t = why === 'big' ? `Too large to preview (${fmt(f.size)})` : why === 'bad' ? (msg || 'This file could not be previewed') : `No preview for .${esc(extOf(f.name) || 'this type')}`;
-    return `<div class="qmsg none"><div class="qbig"><svg viewBox="0 0 24 24" class="qi">${I.lock}</svg></div><div><b>${esc(t)}</b></div><button class="btn primary" id="qdl2">${ic('dl')}Download</button></div>`;
+    return `<div class="qmsg none"><div class="qbig"><svg viewBox="0 0 24 24" class="qi">${I.lock}</svg></div><div><b>${esc(t)}</b></div><button class="btn primary" id="qdl2">${Q && Q.local ? ic('ext') + 'Open in app' : ic('dl') + 'Download'}</button></div>`;
   }
+  const wireNo = f => { const b = $('#qdl2'); if (b) b.onclick = () => (Q && Q.local ? openApp(f) : download(f)); };
+  const openButton = () => `<button class="btn primary" id="qopen" title="Open in the default app">${ic('ext')}Open in app</button>`;
   function dlButton() {
     return `<span class="qsplit"><button class="btn primary" id="qdl">${ic('dl')}Download</button><button class="btn primary icon" id="qmore" aria-label="More">${ic('ch')}</button>
       <div class="qmenu" id="qmenu"><button data-a="dl">${ic('dl')}Download<small>Downloads folder</small></button><button data-a="as">${ic('save')}Save as…</button><hr><button data-a="open">${ic('ext')}Open in default app<small>temp copy</small></button></div></span>`;
@@ -92,15 +94,21 @@
     toast(`Downloading ${f.name}… see Transfers`);
   }
   async function openApp(f) {
-    toast(`Downloading ${f.name}… (a copy; changes are not uploaded)`);
+    if (!Q.local) toast(`Downloading ${f.name}… (a copy; changes are not uploaded)`);
+    else if (!isPc(Q.loc)) toast(`Opening ${f.name}… (a read-only copy; changes are not saved)`);
     try { await call('open_item', { location: Q.loc, path: pstr(Q.path), name: f.name, with: false }); } catch (e) { fail(e); }
   }
 
   window.quickLook = function (name, force) {
-    if (S.results || !isCloudLoc(S.view.loc)) return false;
-    const entries = dirFiles(), i = entries.findIndex(e => e.name === name);
-    if (i < 0 || (!force && kind(name, entries[i].size) === 'none')) return false; // double-click opens such a file in its app
-    close(); Q = { entries, i, loc: S.view.loc, path: [...S.view.path] };
+    const local = !isCloudLoc(S.view.loc), big = isPc(S.view.loc) || isApfs(S.view.loc) || isVeraLoc(S.view.loc);
+    if (S.results || S.recycleView) return false;
+    let entries = dirFiles();
+    const i0 = entries.findIndex(e => e.name === name), t0 = typeOf(name);
+    if (i0 < 0 || (!force && t0 === 'none')) return false; // double-click opens such a file in its app
+    // outside the cloud the arrows go through the files of the same kind (pictures through pictures), like a photo viewer
+    if (local) entries = t0 === 'none' ? [entries[i0]] : entries.filter(e => fam(typeOf(e.name)) === fam(t0));
+    const i = entries.findIndex(e => e.name === name);
+    close(); Q = { entries, i, loc: S.view.loc, path: [...S.view.path], local, big };
     show(i); return true;
   };
   window.quickLookOpen = () => !!Q;
