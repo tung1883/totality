@@ -422,7 +422,8 @@ function renderResults(reset) {
   }
   const so = sortOf(), th = (k, label, style = '') => `<th data-s="${k}" title="Sort by ${label.toLowerCase()}" style="cursor:pointer;${style}">${label}${so.key === k ? ic(so.desc ? 'down' : 'up', 'sm sortic') : ''}</th>`;
   L.innerHTML = `<table class="res"><thead><tr>${th('name', 'Name')}${th('path', 'Folder')}${th('date', 'Date modified')}${th('size', 'Size', 'text-align:right')}</tr></thead><tbody class="rs"></tbody></table>` + empty;
-  splitHead([0, 260, 150, 100]);
+  // the quick window hides the date column, so it has three columns: the name gets all that is left
+  splitHead(QUICK ? [0, 170, 76] : [0, 260, 150, 100]);
   drawResults(prev); L.scrollTop = prev;
   updateResultsStatus();
   /* a header click cycles ascending, descending, back to relevance */
@@ -434,6 +435,7 @@ function renderResults(reset) {
   const tb = $('#list tbody.rs'), rowOf = e => { const r = e.target.closest('tr.row'); return r ? { i: +r.dataset.i, h: hs[+r.dataset.i] } : null; };
   tb.onclick = e => {
     const r = rowOf(e); if (!r) return;
+    if (QUICK && !e.ctrlKey && !e.metaKey && !e.shiftKey) { S.rs = new Set([r.i]); quickOpen(r.h); return; } // a launcher: one click opens it, like Enter
     if (e.ctrlKey || e.metaKey) { S.rs.has(r.i) ? S.rs.delete(r.i) : S.rs.add(r.i); } else S.rs = new Set([r.i]);
     // only the highlight changes: drawing the rows again here would remove the row being double-clicked, and the browser then
     // sends the double-click to the removed row, which this list never hears
