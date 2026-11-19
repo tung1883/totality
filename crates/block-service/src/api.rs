@@ -8,7 +8,7 @@
 //!     -> {"ok":true,"total":123,"hits":[{"location","path","fullpath","name","is_dir","size","mtime"}]}
 //! {"v":1,"op":"status"}                                    -> {"ok":true,"version","admin","windows","indexes":[{"location","state","count","message"}]}
 //! {"v":1,"op":"open","location":"pc:C:","path":"Users/x/a.txt"}    open with the default program (no window of ours)
-//! {"v":1,"op":"reveal","location":"pc:C:","path":"Users/x/a.txt"}  show it in Explorer
+//! {"v":1,"op":"reveal","location":"pc:C:","path":"Users/x/a.txt"}  show it in Block's main window (same as showitem)
 //! {"v":1,"op":"show","query":"report"}                     open the quick search window with this text
 //! {"v":1,"op":"showmain"}                                  bring Block's main window forward
 //! {"v":1,"op":"showitem","location":"pc:C:","path":"Users/x/a.txt"} show it in Block's main window
@@ -108,7 +108,6 @@ impl Api {
                 let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
                 match op {
                     "open" => self.svc.open_item(location, dir, name, false).map(|_| json!({"ok": true})).unwrap_or_else(|e| err(e.message)),
-                    "reveal" => self.svc.reveal_item(location, dir, name).map(|_| json!({"ok": true})).unwrap_or_else(|e| err(e.message)),
                     _ => {
                         let hit = json!({"location": location, "path": path, "name": name, "is_dir": false, "size": 0, "mtime": 0});
                         (self.hooks.show_item)(hit);

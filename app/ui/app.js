@@ -336,6 +336,8 @@ document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.k
 const hitDir = h => h.path.split('/').slice(0, -1);
 /* open the folder that holds a result, with it selected (a folder result opens itself) */
 async function reveal(h) {
+  if (h.special === 'recycle') return openRecycleBin(); // from the quick window's shortcuts: Block's own Recycle Bin
+  if (h.special) return; // This PC: the window is simply brought forward
   const parts = h.path.split('/');
   if (h.is_dir) { await go(h.location, parts); return; }
   await go(h.location, parts.slice(0, -1));
@@ -1093,7 +1095,7 @@ async function ctxMenu(x, y) {
   m.insertAdjacentHTML('beforeend', '<div class="dn"><i><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></i></div>');
   m.onscroll = () => syncMore(m); syncMore(m);
   if (one && !one.is_dir) owApps(one.name).catch(() => { }); // the app list is usually ready before the sub-menu opens
-  const acts = { open: openSel, openwith: () => owPicker('open'), owother: () => owPicker('open'), copy: () => doCopy(), cut: doCut, paste: doPaste, copyto: openCopyTo, copypath: copyPath, rename: openRename, del: askDelete, new: openNew, selall: selectAll, refresh: () => refreshAll(), reveal: revealSel, props: openProps };
+  const acts = { open: openSel, openwith: () => owPicker('open'), owother: () => owPicker('open'), copy: () => doCopy(), cut: doCut, paste: doPaste, copyto: openCopyTo, copypath: copyPath, rename: openRename, del: askDelete, new: openNew, selall: selectAll, refresh: () => refreshAll(), props: openProps };
   m.onclick = e => {
     if (e.target.closest('.dn')) { e.stopPropagation(); m.scrollBy({ top: 140, behavior: 'smooth' }); return; }
     const hh = e.target.closest('.hh');
@@ -1190,10 +1192,6 @@ async function copyPath() {
   const sel = selEntries(); if (!sel.length) return;
   const text = sel.map(e => fullPath(e.name)).join('\n');
   try { await navigator.clipboard.writeText(text); toast(sel.length > 1 ? 'Paths copied' : 'Path copied'); } catch (e) { toast(text); }
-}
-async function revealSel() {
-  const sel = selEntries(); if (sel.length !== 1) return;
-  try { await call('reveal_item', { location: S.view.loc, path: pstr(S.view.path), name: sel[0].name }); } catch (e) { fail(e); }
 }
 /* rename (PC only: the Mac-disk writer has no rename yet) */
 function openRename() {

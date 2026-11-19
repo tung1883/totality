@@ -585,10 +585,71 @@ pub fn launcher_run(app: AppHandle, id: String, admin: bool) -> Result<(), Strin
     shell(&app).svc.launcher_run(&id, admin).map_err(|e| e.message)
 }
 
-/// Run mode (`> text`): start exactly the typed text, like the Win+R dialog.
+/// A folder named in run mode (`> C:\Users`, `> "D:\My Files"`, `> %APPDATA%`) as a hit for Block's own list; `None` when
+/// the text is not a folder on a drive letter.
+fn folder_hit_for(text: &str) -> Option<Value> {
+    let t = text.trim().trim_matches('"');
+    // %NAME% is expanded like the Run box does
+    let mut expanded = String::new();
+    let mut rest = t;
+    while let Some(i) = rest.find('%') {
+        expanded.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) if j > 0 && std::env::var(&after[..j]).is_ok() => {
+                expanded.push_str(&std::env::var(&after[..j]).unwrap_or_default());
+                rest = &after[j + 1..];
+            }
+            _ => {
+                expanded.push('%');
+                rest = after;
+            }
+        }
+    }
+    expanded.push_str(rest);
+    if !std::path::Path::new(&expanded).is_dir() {
+        return None;
+    }
+    let s = expanded.replace('/', "\\");
+    let b = s.as_bytes();
+    if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+        return None;
+    }
+    let letter = (b[0] as char).to_ascii_uppercase();
+    let parts: Vec<&str> = s[2..].split('\\').filter(|x| !x.is_empty()).collect();
+    let name = parts.last().map(|x| x.to_string()).unwrap_or_else(|| format!("{letter}:"));
+    Some(json!({"location": format!("pc:{letter}:"), "path": parts.join("/"), "name": name, "is_dir": true}))
+}
+
+/// Run mode (`> text`): start exactly the typed text, like the Win+R dialog, except that a folder opens in Block's own
+/// list (Windows would hand it to Explorer).
 #[tauri::command(async)]
 pub fn launcher_run_text(app: AppHandle, text: String, admin: bool) -> Result<(), String> {
+    if let Some(hit) = folder_hit_for(&text) {
+        reveal_in_main(&app, hit);
+        return Ok(());
+    }
     shell(&app).svc.launcher_run_text(&text, admin).map_err(|e| e.message)
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::folder_hit_for;
+
+    #[test]
+    fn a_folder_typed_in_run_mode_becomes_a_place_in_block() {
+        let tmp = std::env::temp_dir();
+        let hit = folder_hit_for(&tmp.to_string_lossy()).expect("the temp folder is a folder");
+        assert!(hit["location"].as_str().unwrap().starts_with("pc:") && hit["is_dir"] == true);
+        // quotes and %NAME% work as in the Run box
+        let quoted = format!("\"{}\"", tmp.to_string_lossy());
+        assert_eq!(folder_hit_for(&quoted), Some(hit.clone()));
+        assert_eq!(folder_hit_for("%TEMP%").map(|h| h["location"].clone()), Some(hit["location"].clone()));
+        // not folders: a program, a file name, a missing folder, a relative path
+        assert!(folder_hit_for("notepad").is_none());
+        assert!(folder_hit_for("C:\\this folder does not exist 123").is_none());
+        assert!(folder_hit_for(".").is_none());
+    }
 }
 
 #[tauri::command]

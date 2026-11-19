@@ -355,18 +355,8 @@ fn shell_menu_invoke(s: St, session: u64, id: u32) -> SResult<()> {
 }
 
 #[tauri::command(async)]
-fn reveal_item(s: St, location: String, path: String, name: String) -> SResult<()> {
-    s.svc.reveal_item(&location, &path, &name)
-}
-
-#[tauri::command(async)]
 fn recycle_bin_status(s: St) -> SResult<Value> {
     s.svc.recycle_bin_status()
-}
-
-#[tauri::command(async)]
-fn open_recycle_bin(s: St) -> SResult<()> {
-    s.svc.open_recycle_bin()
 }
 
 #[tauri::command(async)]
@@ -417,18 +407,10 @@ fn diagnostics(s: St) -> Value {
     s.svc.diagnostics()
 }
 
-/// Open the folder that holds settings, saved indexes and the disk-trash in Explorer.
+/// The folder that holds settings, saved indexes and the disk-trash (the About page shows it in Block's own list).
 #[tauri::command]
-fn open_data_folder(s: St) -> SResult<()> {
-    #[cfg(windows)]
-    {
-        block_win::shell::execute("open", &s.svc.dir().to_string_lossy(), None).map_err(|m| ServiceError { kind: "Io".into(), message: m })
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = s;
-        Err(ServiceError { kind: "Apfs".into(), message: "Windows only".into() })
-    }
+fn data_folder(s: St) -> String {
+    s.svc.dir().to_string_lossy().into_owned()
 }
 
 #[tauri::command]
@@ -511,7 +493,10 @@ fn main() {
         .plugin(appshell::hotkey_plugin())
         .setup(move |app| {
             let handle = app.handle().clone();
-            let dir = std::env::var_os("APPDATA").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from).join("apfs-reader");
+            #[cfg(windows)]
+            let dir = block_win::app_dir();
+            #[cfg(not(windows))]
+            let dir = std::env::var_os("APPDATA").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from).join("Block");
             let h2 = handle.clone();
             let svc = Service::new(dir, Arc::new(move |ev, payload| {
                 let _ = h2.emit(ev, payload);
@@ -610,9 +595,7 @@ fn main() {
             search_page,
             read_bytes,
             open_item,
-            reveal_item,
             recycle_bin_status,
-            open_recycle_bin,
             list_recycle_bin,
             recycle_bin_restore,
             recycle_bin_delete,
@@ -629,7 +612,7 @@ fn main() {
             file_icon,
             index_status,
             diagnostics,
-            open_data_folder,
+            data_folder,
             rebuild_index,
             set_index_live,
             sync_pc_indexes,

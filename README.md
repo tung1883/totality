@@ -156,7 +156,7 @@ The request format (search, status, open, reveal, show, showitem) is documented 
 * The commit first writes an undo journal (old contents of every block it will touch, fsynced), then the blocks, then
   deletes the journal. On open, a leftover journal is rolled back; a truncated one means the write never started.
 * Every pushed file is read back from the disk and hashed against its source; a mismatch is reported as Failed.
-* Deleting on an APFS disk first copies the files to `%APPDATA%\apfs-reader\disk-trash\<timestamp>` on the PC.
+* Deleting on an APFS disk first copies the files to `%APPDATA%\Block\disk-trash\<timestamp>` on the PC.
 * Mac disks open read-only; enabling read/write asks whether you have a backup.
 
 ## Known limits

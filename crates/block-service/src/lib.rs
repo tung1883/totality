@@ -1834,17 +1834,6 @@ impl Service {
         }
     }
 
-    /// Open Explorer's own Recycle Bin window (an escape hatch alongside Block's own list, below).
-    pub fn open_recycle_bin(&self) -> SResult<()> {
-        #[cfg(windows)]
-        {
-            block_win::shell::open_recycle_bin().map_err(|m| ServiceError::new("Io", m))
-        }
-        #[cfg(not(windows))]
-        {
-            Err(ServiceError::new("Unsupported", "Windows-only"))
-        }
-    }
 
     /// Everything currently in the Recycle Bin, for Block's own list.
     pub fn list_recycle_bin(&self) -> SResult<Value> {
@@ -1896,20 +1885,6 @@ impl Service {
         }
     }
 
-    /// Show a PC item in an Explorer window.
-    pub fn reveal_item(&self, location: &str, path: &str, name: &str) -> SResult<()> {
-        #[cfg(windows)]
-        {
-            let Loc::Pc(d) = parse_loc(location)? else { return Err(ServiceError::new("Unsupported", "Only PC files can be shown in Explorer.")) };
-            let p = Self::pc_path(&d, &join(&clean_rel(path)?, name))?;
-            block_win::shell::reveal(&p.to_string_lossy()).map_err(|m| ServiceError::new("Io", m))
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (location, path, name);
-            Err(ServiceError::new("Unsupported", "Windows-only"))
-        }
-    }
 
     /// Rename in place. Mac disks are not supported yet (the APFS writer has no rename).
     pub fn rename_item(&self, location: &str, path: &str, old: &str, new: &str) -> SResult<()> {

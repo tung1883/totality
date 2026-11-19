@@ -405,9 +405,43 @@ impl BlockDevice for RawDevice {
 }
 
 // -- paths --------------------------------------------------------------------------------------------
-/// `%APPDATA%\apfs-reader`
+/// `%APPDATA%\Block`. The folder used to be called `apfs-reader` (an earlier name of the program): it is renamed the first
+/// time (a rename on one drive is instant, however much it holds), and the old name keeps being used while that fails.
 pub fn app_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from).join("apfs-reader")
+    app_dir_in(&std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from))
+}
+
+fn app_dir_in(base: &std::path::Path) -> PathBuf {
+    let (new, old) = (base.join("Block"), base.join("apfs-reader"));
+    if !new.exists() && old.exists() && std::fs::rename(&old, &new).is_err() {
+        return old;
+    }
+    new
+}
+
+#[cfg(test)]
+mod app_dir_tests {
+    use super::app_dir_in;
+
+    #[test]
+    fn the_old_folder_is_moved_to_the_new_name_once() {
+        let base = std::env::temp_dir().join(format!("block-appdir-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // nothing yet: the new name, nothing created
+        assert_eq!(app_dir_in(&base), base.join("Block"));
+        assert!(!base.join("Block").exists());
+        // an old folder with data: it is renamed, the data comes along
+        std::fs::create_dir_all(base.join("apfs-reader").join("index")).unwrap();
+        std::fs::write(base.join("apfs-reader").join("settings.json"), b"{}").unwrap();
+        assert_eq!(app_dir_in(&base), base.join("Block"));
+        assert!(base.join("Block").join("settings.json").exists() && base.join("Block").join("index").exists());
+        assert!(!base.join("apfs-reader").exists());
+        // later calls just use it; and when both exist the new one wins
+        std::fs::create_dir_all(base.join("apfs-reader")).unwrap();
+        assert_eq!(app_dir_in(&base), base.join("Block"));
+        assert!(base.join("Block").join("settings.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 /// Undo journal for a physical disk.

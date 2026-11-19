@@ -61,7 +61,7 @@
   function panelHtml(f, k) {
     const dl = rowsOf(f, k).map(([a, b, key]) => `<dt>${a}</dt><dd${key ? ` data-k="${key}"` : ''}>${esc(b)}</dd>`).join('');
     const acts = Q.local
-      ? `<button class="btn primary" data-a="open">${ic('ext')}Open in app</button>${isPc(Q.loc) ? `<button class="btn" data-a="show">${ic('folder')}Show in Explorer</button>` : ''}`
+      ? `<button class="btn primary" data-a="open">${ic('ext')}Open in app</button>`
       : `<button class="btn primary" data-a="dl">${ic('dl')}Download</button><button class="btn" data-a="as">${ic('save')}Save as…</button><button class="btn" data-a="open">${ic('ext')}Open in default app</button>`;
     return `<div class="qpanel"><div class="qph"><b>Details</b><button class="qib" data-a="info" title="Hide (I)">${ic('x')}</button></div><div class="qpn">${esc(f.name)}</div><dl>${dl}</dl>
       <div class="qacts">${acts}<button class="btn" data-a="copy">${ic('copy')}Copy path</button></div></div>`;
@@ -476,7 +476,6 @@
     else if (a === 'dl') { $('#qmenu')?.classList.remove('open'); download(f); }
     else if (a === 'as') { $('#qmenu')?.classList.remove('open'); saveAs(f); }
     else if (a === 'copy') copyPathOf(f);
-    else if (a === 'show') call('reveal_item', { location: Q.loc, path: pstr(Q.path), name: f.name }).catch(fail);
   });
   /* a picture: double-click to zoom, drag to move it while zoomed */
   root().addEventListener('dblclick', e => { if (!Q) return; if (e.target.closest('#qbody > img')) toggleZoom(); else if (e.target.id === 'qvid') videoAct('full'); });

@@ -165,11 +165,6 @@ pub fn execute(verb: &str, file: &str, params: Option<&str>) -> Result<(), Strin
     }
 }
 
-/// Show a file selected in an Explorer window.
-pub fn reveal(path: &str) -> Result<(), String> {
-    execute("open", "explorer.exe", Some(&format!("/select,\"{path}\"")))
-}
-
 /// (item count, total bytes) across every drive's Recycle Bin, or `None` if Windows won't say.
 pub fn recycle_bin_status() -> Option<(u64, u64)> {
     use windows_sys::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
@@ -179,11 +174,6 @@ pub fn recycle_bin_status() -> Option<(u64, u64)> {
         return None;
     }
     Some((info.i64NumItems.max(0) as u64, info.i64Size.max(0) as u64))
-}
-
-/// Open Explorer's own Recycle Bin window (an escape hatch alongside Block's own list, below).
-pub fn open_recycle_bin() -> Result<(), String> {
-    execute("open", "shell:RecycleBinFolder", None)
 }
 
 // -- Recycle Bin: Block's own list, no Explorer hand-off --------------------------------------------------
