@@ -140,11 +140,19 @@ td.n span.nm{display:inline-flex;align-items:center;gap:10px;vertical-align:midd
 td.s,td.m,td.k{color:var(--muted)}td.s{text-align:right}
 /* quick search window: just the search box and the results, on a rounded glass card */
 html[data-mode=quick],html[data-mode=quick] body{background:transparent!important}
-[data-mode=quick] .titlebar,[data-mode=quick] #xferBtn,[data-mode=quick] #xferPop,[data-mode=quick] .cmdbar,[data-mode=quick] .side,[data-mode=quick] #stFree,[data-mode=quick] #stNote,[data-mode=quick] #viewToggle,[data-mode=quick] #btnPrev,[data-mode=quick] .navbar>:not(#search):not(#scope){display:none!important}
+[data-mode=quick] .titlebar,[data-mode=quick] #xferBtn,[data-mode=quick] #xferPop,[data-mode=quick] .cmdbar,[data-mode=quick] .side,[data-mode=quick] #stFree,[data-mode=quick] #stNote,[data-mode=quick] #viewToggle,[data-mode=quick] #btnPrev,[data-mode=quick] .navbar>:not(.qbox){display:none!important}
 [data-mode=quick] .app{height:calc(100vh - 2px);margin:1px;border-radius:16px;border:1px solid var(--stroke);background:var(--pop);box-shadow:none;animation:none}
 [data-mode=quick] .body{grid-template-columns:1fr}
 [data-mode=quick] .navbar{padding:14px 14px 8px}
-[data-mode=quick] .search{flex:1;width:auto;font-size:15px;padding:10px 14px 10px 36px}
+/* the search box of the quick window: glass button, text, and the where-to-search button, all inside one rounded box */
+[data-mode=quick] .qbox{flex:1;min-width:0;display:flex;align-items:center;gap:4px;border:1px solid var(--stroke);border-radius:12px;background:var(--glass2);padding:0 6px 0 4px}
+[data-mode=quick] .qbox:focus-within{border-color:var(--a3)}
+[data-mode=quick] .qglass{flex:none;display:grid;place-items:center;width:34px;height:34px;border:0;border-radius:9px;background:none;color:var(--muted);cursor:pointer;padding:0}
+[data-mode=quick] .qglass:hover{background:var(--glass3);color:var(--text)}
+[data-mode=quick] .qglass svg{width:17px;height:17px}
+[data-mode=quick] .qbox .search{flex:1;min-width:0;width:auto;font-size:15px;padding:10px 6px 10px 2px;border:0;background:transparent;background-image:none}
+[data-mode=quick] .qbox #scope{flex:none;width:auto;padding:5px 11px;font-size:12.5px;border-radius:8px;background:var(--glass3);color:var(--muted)}
+[data-mode=quick] .qbox #scope:hover{color:var(--text)}
 [data-mode=quick] th:nth-child(3),[data-mode=quick] td.m{display:none}
 /* settings dialog */
 .dlg.settings{width:min(660px,94vw);height:min(640px,88vh)}
@@ -268,7 +276,9 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;padding:6px 2px}
 .tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 6px 6px;border-radius:12px;user-select:none;cursor:default;min-width:0}
 .tile:hover{background:var(--glass3)}.row.cutd{opacity:.45}
+.band{position:fixed;z-index:40;pointer-events:none;border:1px solid var(--blue);background:color-mix(in srgb,var(--blue),transparent 82%);border-radius:2px}
 .tile.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--stroke2)}.tile.drop{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
+.grid>.tile{content-visibility:auto;contain-intrinsic-size:auto 152px} /* tiles out of sight are not drawn: their pictures need no memory */
 .tile .pic{width:100%;height:100px;display:grid;place-items:center;overflow:hidden}
 .tile .pic img{max-width:100%;max-height:100px;object-fit:contain;border-radius:7px;box-shadow:0 2px 10px rgba(0,0,0,.35)}
 .tile .pic svg{width:52px;height:52px}
@@ -442,6 +452,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <h4>What to index</h4>
       <div class="arow"><label>Include hidden and system files</label><div class="sw2" id="swHidden"></div></div>
       <div class="arow"><label>Use the NTFS fast scan when running as administrator <span class="val" style="width:auto">reads the file table directly; needs Restart as Administrator in About. Otherwise the drive is walked.</span></label><div class="sw2" id="swNtfs"></div></div>
+      <div class="arow"><label>Skip caches and build folders <span class="val" style="width:auto">node_modules, .git, browser caches, Windows update files</span></label><div class="sw2" id="swJunk"></div></div>
       <div class="arow" style="margin-bottom:4px"><label>Skip these folders <span class="val" style="width:auto">one per line: a name, or a path</span></label></div>
       <textarea class="text" id="ixExclude" rows="4" spellcheck="false" style="width:100%;resize:vertical;padding:8px 10px;border:1px solid var(--stroke);border-radius:11px;background:var(--glass2);color:inherit;outline:none;font:inherit" placeholder="node_modules&#10;D:\Backups"></textarea>
       <div class="arow"><span class="spacer"></span><button class="btn" id="ixApply">Apply and rescan</button></div>
@@ -454,6 +465,8 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <h4>Background</h4>
       <div class="arow"><label>Closing the window keeps Block in the tray</label><div class="sw2" id="swTray"></div></div>
       <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
+      <div class="arow"><label>Play a small sound when the search window opens</label><div class="sw2" id="swSound"></div></div>
+      <div class="arow"><label>Sound volume</label><input type="range" id="soundVol" min="0" max="100" step="5" style="width:150px;accent-color:var(--blue)"></div>
     </section>
     <section data-p="cloud">
       <div id="clBody"></div>

@@ -258,7 +258,7 @@ $('#up').onclick = () => { if (S.view.path.length) go(S.view.loc, S.view.path.sl
 /* ---------- search: this folder (filter), this disk / all disks (instant, from the disk's index) ---------- */
 const SCOPES = { folder: 'This folder', disk: 'This disk', pc: 'PC drives', all: 'Everywhere' };
 const PLACEHOLDERS = { folder: 'Search this folder', disk: 'Search this disk', pc: 'Search all PC drives', all: 'Search' };
-if (QUICK) PLACEHOLDERS.all = PLACEHOLDERS.pc = 'Search files, apps and settings, or type > to run something';
+if (QUICK) PLACEHOLDERS.all = PLACEHOLDERS.pc = 'Search, or type > to run something';
 /* "This disk" needs an index for the disk being viewed; without one it falls back to filtering the folder */
 const effScope = () => (S.sMode === 'disk' && !S.idx.has(S.view.loc)) ? 'folder' : S.sMode;
 const multiScope = () => effScope() === 'pc' || effScope() === 'all';
@@ -435,7 +435,10 @@ function renderResults(reset) {
   tb.onclick = e => {
     const r = rowOf(e); if (!r) return;
     if (e.ctrlKey || e.metaKey) { S.rs.has(r.i) ? S.rs.delete(r.i) : S.rs.add(r.i); } else S.rs = new Set([r.i]);
-    drawResults(); updateResultsStatus();
+    // only the highlight changes: drawing the rows again here would remove the row being double-clicked, and the browser then
+    // sends the double-click to the removed row, which this list never hears
+    $$('#list tr.row').forEach(x => x.classList.toggle('sel', S.rs.has(+x.dataset.i)));
+    updateResultsStatus();
   };
   tb.ondblclick = e => { const r = rowOf(e); if (r) QUICK ? quickOpen(r.h) : reveal(r.h); };
   tb.oncontextmenu = e => {
@@ -573,6 +576,14 @@ const canThumb = e => !e.is_dir && e.size > 0 && e.size <= THUMB_MAX && IMG_EXT.
 /* 'img' = decode in the webview, 'shell' = ask Windows, 'icon' = file-type icon only, null = folder / no extension */
 const thumbKind = e => e.is_dir || !extOf(e.name) ? null : canThumb(e) ? 'img' : (SHELL_EXT.has(extOf(e.name)) && e.size > 0 && e.size <= SHELL_MAX) ? 'shell' : 'icon';
 const thumbUrl = new Map(), thumbBad = new Set(), iconUrl = new Map(), iconWait = new Map();
+/* the picture of every thumbnail ever shown used to stay in memory: now the most recent ones do (they are also saved in the
+   browser database, so an older one comes back from there when its folder is shown again) */
+const THUMB_KEEP = 1000;
+function keepThumb(key, url) {
+  const old = thumbUrl.get(key); if (old && old !== url) URL.revokeObjectURL(old);
+  thumbUrl.delete(key); thumbUrl.set(key, url);
+  for (const [k, u] of thumbUrl) { if (thumbUrl.size <= THUMB_KEEP) break; thumbUrl.delete(k); URL.revokeObjectURL(u); }
+}
 /* a folder's own preview (Thumbnails view only): key -> the fanned-cards HTML, or null for "no files to show,
    plain folder icon". List view keeps the plain folder icon regardless (it has no room for this). */
 const folderPrevHtml = new Map();
@@ -701,7 +712,7 @@ async function makeThumb(j) {
       }
       idbPut(j.key, blob);
     }
-    const url = URL.createObjectURL(blob); thumbUrl.set(j.key, url);
+    const url = URL.createObjectURL(blob); keepThumb(j.key, url);
     if (j.el.isConnected) j.el.innerHTML = picImg(url);
   } catch (e) {
     thumbBad.add(j.key);
@@ -727,7 +738,7 @@ function thumbSpan(cls, e, l, dir) {
   if (!kind) return `<span class="${cls}">${inner}</span>`;
   if (kind === 'icon' || !S.previews) return `<span class="${cls}"${ie}>${inner}</span>`;
   const k = thumbKey(l, pstr(dir), e), u = thumbUrl.get(k);
-  if (u) return `<span class="${cls}">${picImg(u)}</span>`;
+  if (u) { thumbUrl.delete(k); thumbUrl.set(k, u); return `<span class="${cls}">${picImg(u)}</span>`; } // seen again: now the newest
   if (thumbBad.has(k)) return `<span class="${cls}"${ie}>${inner}</span>`;
   return `<span class="${cls} tp"${ie} data-tk="${esc(k)}" data-tl="${esc(l)}" data-tp="${esc(pstr([...dir, e.name]))}" data-tx="${kind}">${inner}</span>`;
 }
@@ -893,6 +904,61 @@ function renderList() {
   dropTarget($('#main'), () => ({ loc: S.view.loc, path: S.view.path }), 'dropping', null, true);
 }
 function renderAll() { renderTree(); renderAddr(); syncScope(); syncView(); renderIndexChip(); renderList(); }
+
+/* Drag a rectangle over empty space (in the list also over the date, type and size cells) to select several items, like
+   Explorer. A name or a tile is dragged out as a file instead. The rectangle is kept in list coordinates, so it grows while
+   the list scrolls, and the list scrolls by itself when the pointer is near its top or bottom edge. */
+if (!QUICK) (() => {
+  const L = $('#list');
+  let st = null, justDragged = false;
+  const rect = () => L.getBoundingClientRect();
+  const update = () => {
+    if (!st || !st.on) return;
+    const lr = rect(), edge = 28;
+    if (st.py < lr.top + edge) L.scrollTop -= Math.ceil((lr.top + edge - st.py) / 3);
+    else if (st.py > lr.bottom - edge) L.scrollTop += Math.ceil((st.py - (lr.bottom - edge)) / 3);
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const x0 = lr.left + st.sx - L.scrollLeft, y0 = lr.top + st.sy - L.scrollTop;
+    const x1 = clamp(st.px, lr.left, lr.left + L.clientWidth), y1 = clamp(st.py, lr.top, lr.bottom);
+    const b = { l: Math.min(x0, x1), t: Math.max(lr.top, Math.min(y0, y1)), r: Math.max(x0, x1), b: Math.min(lr.bottom, Math.max(y0, y1)) };
+    Object.assign(st.el.style, { left: b.l + 'px', top: b.t + 'px', width: Math.max(0, b.r - b.l) + 'px', height: Math.max(0, b.b - b.t) + 'px' });
+    const hit = new Set(st.base);
+    $$('#list .row').forEach(r => {
+      const c = r.getBoundingClientRect();
+      if (c.right >= b.l && c.left <= b.r && c.bottom >= b.t && c.top <= b.b) { hit.add(r.dataset.n); st.last = r.dataset.n; }
+    });
+    $$('#list .row').forEach(r => r.classList.toggle('sel', hit.has(r.dataset.n)));
+    const changed = hit.size !== S.sel.size;
+    S.sel = hit; if (changed) renderStatus();
+  };
+  const stop = () => { if (!st) return; clearInterval(st.tm); st.el?.remove(); st = null; };
+  L.addEventListener('mousedown', e => {
+    if (e.button !== 0 || S.recycleView || S.results) return;
+    if (e.target.closest('thead, button, input, a, .msg')) return;
+    const lr = rect(); if (e.clientX > lr.left + L.clientWidth || e.clientY > lr.top + L.clientHeight) return; // the scroll bars
+    const row = e.target.closest('.row');
+    if (row && (e.target.closest('.nm') || row.classList.contains('tile'))) return; // a name or a tile: dragged out as a file
+    e.preventDefault(); // no text selection, and no file drag started from a date or size cell
+    st = { sx: e.clientX - lr.left + L.scrollLeft, sy: e.clientY - lr.top + L.scrollTop, px: e.clientX, py: e.clientY, on: false, onRow: !!row, ctrl: e.ctrlKey || e.metaKey, base: e.ctrlKey || e.metaKey ? new Set(S.sel) : new Set(), el: null, last: null, x: e.clientX, y: e.clientY };
+  });
+  window.addEventListener('mousemove', e => {
+    if (!st) return;
+    if (!(e.buttons & 1)) return stop();
+    st.px = e.clientX; st.py = e.clientY;
+    if (!st.on && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 4) {
+      st.on = true; st.el = document.createElement('div'); st.el.className = 'band'; document.body.appendChild(st.el);
+      st.tm = setInterval(update, 40); // keeps the list scrolling while the pointer rests near an edge
+    }
+    update();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!st) return;
+    if (st.on) { update(); if (st.last) S.last = st.last; justDragged = true; setTimeout(() => { justDragged = false; }, 0); renderStatus(); }
+    else if (!st.onRow && !st.ctrl && S.sel.size) { S.sel.clear(); $$('#list .row.sel').forEach(r => r.classList.remove('sel')); renderStatus(); } // a click on empty space
+    stop();
+  });
+  document.addEventListener('click', e => { if (justDragged) { e.stopPropagation(); e.preventDefault(); } }, true); // the click that ends a drag selects nothing
+})();
 
 /* the browser's own drag picture (the item name) is hidden: the tip next to the cursor says what the drop will do */
 const BLANK = new Image(); BLANK.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -1429,7 +1495,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'c') doCopy();
   if ((e.ctrlKey || e.metaKey) && e.key === 'x') doCut();
   if ((e.ctrlKey || e.metaKey) && e.key === 'v') doPaste();
-  if (e.key === ' ' && S.sel.size === 1 && !S.results && isCloudLoc(S.view.loc)) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
+  if (e.key === ' ' && S.sel.size === 1 && !S.results && !S.recycleView) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
   if (e.key === 'Delete') askDelete();
   if (S.results) return;
   if (ARROWS[e.key]) { e.preventDefault(); const cols = S.grid ? gridCols() : 1; moveSel(e.key === 'ArrowUp' ? -cols : e.key === 'ArrowDown' ? cols : e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey); }
@@ -1753,7 +1819,7 @@ function syncQuickSwitches() { const q = quickOpts(); $('#swQuick').classList.to
   syncQuickSwitches(); renderTree();
 });
 /* Search index options: `settings.index = { pc_drives: ['C:'], exclude: [...], include_hidden: true, ntfs: true }` (pc_drives unset = every fixed drive) */
-const ixOpts = () => ({ include_hidden: true, ntfs: true, exclude: [], ...(S.settings.index || {}) });
+const ixOpts = () => ({ include_hidden: true, ntfs: true, skip_junk: true, exclude: [], ...(S.settings.index || {}) });
 const pcDriveLocs = () => S.locs.filter(l => l.kind === 'pc');
 const ixOn = l => { const d = ixOpts().pc_drives; return d ? d.includes(l.id.slice(3)) : !l.removable; };
 const ixText = st => !st ? 'not indexed' : st.state === 'building' ? `indexing… ${(st.count || 0).toLocaleString()} files` : st.state === 'stale' ? `updating… ${(st.count || 0).toLocaleString()} files` : st.state === 'ready' ? `${(st.count || 0).toLocaleString()} files` : st.state === 'error' ? 'failed: ' + st.message : '';
@@ -1766,14 +1832,15 @@ function renderIxDrives() {
   });
   $$('#ixDrives [data-rs]').forEach(b => b.onclick = () => call('rebuild_index', { location: b.dataset.rs }).catch(fail));
 }
-function syncIxControls() { renderIxDrives(); $('#swHidden').classList.toggle('on', ixOpts().include_hidden); $('#swNtfs').classList.toggle('on', ixOpts().ntfs !== false); $('#ixExclude').value = ixOpts().exclude.join('\n'); }
+function syncIxControls() { renderIxDrives(); $('#swHidden').classList.toggle('on', ixOpts().include_hidden); $('#swNtfs').classList.toggle('on', ixOpts().ntfs !== false); $('#swJunk').classList.toggle('on', ixOpts().skip_junk !== false); $('#ixExclude').value = ixOpts().exclude.join('\n'); }
 async function saveIndexSettings(patch, rescan = false) {
   S.settings = { ...S.settings, index: { ...ixOpts(), ...patch } };
   try { await call('set_settings', { settings: S.settings }); await call('sync_pc_indexes'); if (rescan) for (const l of pcDriveLocs().filter(ixOn)) call('rebuild_index', { location: l.id }).catch(() => { }); } catch (e) { fail(e); }
 }
 $('#swHidden').onclick = () => $('#swHidden').classList.toggle('on');
 $('#swNtfs').onclick = () => $('#swNtfs').classList.toggle('on');
-$('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), ntfs: $('#swNtfs').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
+$('#swJunk').onclick = () => $('#swJunk').classList.toggle('on');
+$('#ixApply').onclick = () => saveIndexSettings({ include_hidden: $('#swHidden').classList.contains('on'), ntfs: $('#swNtfs').classList.contains('on'), skip_junk: $('#swJunk').classList.contains('on'), exclude: $('#ixExclude').value.split('\n').map(x => x.trim()).filter(Boolean) }, true).then(() => toast('Rescanning with the new options'));
 $('#apDone').onclick = () => $('#ovSettings').classList.remove('show');
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.overlay').forEach(o => o.classList.remove('show')); });
 
