@@ -35,10 +35,10 @@ svg{display:block}
 .titlebar{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--stroke2)}
 .wc{display:flex;gap:2px;margin:-6px -12px -6px 4px}
 [data-mode=quick] .wc{display:none}
-.wb{width:42px;height:30px;border:0;background:transparent;color:var(--muted);border-radius:8px;display:grid;place-items:center;cursor:pointer;padding:0}
-.wb:hover{background:var(--glass3);color:var(--text)}
-.wb.x:hover{background:#e5484d;color:#fff}
-.wb svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.4}
+.winb{width:42px;height:30px;border:0;background:transparent;color:var(--muted);border-radius:8px;display:grid;place-items:center;cursor:pointer;padding:0}
+.winb:hover{background:var(--glass3);color:var(--text)}
+.winb.x:hover{background:#e5484d;color:#fff}
+.winb svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.4}
 .titlebar{user-select:none}
 .logo{width:22px;height:22px;display:block}
 .titlebar b{font-weight:650;color:var(--head);letter-spacing:.01em;font-size:14px}
@@ -465,7 +465,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="titlebar"><img class="logo" src="logo.svg" alt=""><b>Block</b>
     <span class="pill" id="adminPill" style="display:none"><span class="dot"></span>Admin</span><span class="spacer"></span>
     <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button>
-    <span class="wc"><button class="wb" id="wMin" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button><button class="wb" id="wMax" title="Maximize / restore"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx=".5"/></svg></button><button class="wb x" id="wClose" title="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></span></div>
+    <span class="wc"><button class="winb" id="wMin" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button><button class="winb" id="wMax" title="Maximize / restore"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx=".5"/></svg></button><button class="winb x" id="wClose" title="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></span></div>
 
 
   <div class="navbar">
