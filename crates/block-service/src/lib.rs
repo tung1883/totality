@@ -357,6 +357,11 @@ trait IndexSource: Send {
     /// forced rescan already had): a source that can tell an unchanged part of its volume from a changed one may
     /// reuse it from there instead of reading it again. Ignoring it is always correct, just more work.
     fn full_scan(&mut self, uuid: &str, xid: u64, cancel: &CancelToken, progress: &mut dyn FnMut(usize), old: Option<&Index>) -> Result<Index, Error>;
+    /// A fingerprint of what this source leaves out (skipped folders, hidden files). An index built under other rules
+    /// must not be the base of an incremental scan: it would carry the now skipped folders over. Empty: no rules.
+    fn rules_sig(&self) -> String {
+        String::new()
+    }
     /// What the previous index of this volume looked like (`Index::capacity_hint`), so the next scan can reserve room.
     fn size_hint(&mut self, _hint: (usize, usize, usize)) {}
     /// How the last `full_scan` read the volume.
@@ -478,6 +483,17 @@ impl IndexSource for WalkSource {
             None => with_progress(progress, |p| block_win::walk::walk(root, uuid, xid, opts, &|| cancel.is_cancelled(), p)),
         };
         res.map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { Error::Cancelled } else { Error::Io(e) })
+    }
+
+    fn rules_sig(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut ex: Vec<String> = self.opts.exclude.iter().map(|e| e.trim().to_lowercase()).collect();
+        ex.sort();
+        ex.dedup();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ex.hash(&mut h);
+        self.opts.include_hidden.hash(&mut h);
+        format!("{:016x}", h.finish())
     }
 
     fn size_hint(&mut self, hint: (usize, usize, usize)) {
@@ -3098,6 +3114,9 @@ impl Service {
         // whatever the slot is already serving (the stale saved copy just loaded above, or an older scan still
         // live during a forced rescan) is `full_scan`'s chance to skip the parts that did not actually change;
         // held only for the scan itself, well clear of the write lock taken once it is done, below
+        // ...but only when it was built under the same skip rules, else a folder that is skipped now would be carried over
+        let sig = src.rules_sig();
+        let reuse = sig.is_empty() || self.scan_sig(loc).as_deref() == Some(sig.as_str());
         let g = slot.idx.read().unwrap();
         let built = src.full_scan(
             &uuid,
@@ -3110,7 +3129,7 @@ impl Service {
                     self.emit("index:update", json!(st));
                 }
             },
-            g.as_ref(),
+            if reuse { g.as_ref() } else { None },
         );
         drop(g);
         match built {
@@ -3124,6 +3143,9 @@ impl Service {
                 let n = i.count();
                 let _ = i.save(&file);
                 *slot.idx.write().unwrap() = Some(i);
+                if !sig.is_empty() {
+                    self.set_scan_sig(loc, &sig);
+                }
                 slot.scan_ms.store(scan_started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 slot.scanned_at.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), Ordering::Relaxed);
                 slot.last_error.lock().unwrap().clear();
@@ -3294,16 +3316,37 @@ impl Service {
         self.inner.dir_roots.lock().unwrap().insert(loc.to_string(), root);
     }
 
-    /// `index` settings: `{pc_drives: ["C:"], exclude: ["node_modules"], include_hidden: true, ntfs: true}`.
+    /// `index` settings: `{pc_drives: ["C:"], exclude: ["node_modules"], skip_junk: true, include_hidden: true, ntfs: true}`.
     #[cfg(windows)]
     fn walk_options(&self) -> block_win::walk::WalkOptions {
         let st = self.get_settings();
         let ix = st.get("index");
+        let mut exclude: Vec<String> = ix.and_then(|i| i.get("exclude")).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        if ix.and_then(|i| i.get("skip_junk")).and_then(Value::as_bool).unwrap_or(true) {
+            exclude.extend(junk_excludes());
+        }
         block_win::walk::WalkOptions {
-            exclude: ix.and_then(|i| i.get("exclude")).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
+            exclude,
             include_hidden: ix.and_then(|i| i.get("include_hidden")).and_then(Value::as_bool).unwrap_or(true),
             ntfs: ix.and_then(|i| i.get("ntfs")).and_then(Value::as_bool).unwrap_or(true),
             ..Default::default()
+        }
+    }
+
+    /// Once after an update that changed what is skipped by default, scan the existing indexes again so the change shows
+    /// (an index built before it still holds the skipped folders and their memory).
+    pub fn apply_default_skips_once(&self) {
+        const VERSION: u64 = 1;
+        let mut st = self.get_settings();
+        if st.get("index").and_then(|i| i.get("junk_v")).and_then(Value::as_u64).unwrap_or(0) >= VERSION {
+            return;
+        }
+        if !st.get("index").is_some_and(Value::is_object) {
+            st["index"] = json!({});
+        }
+        st["index"]["junk_v"] = json!(VERSION);
+        if self.set_settings(st).is_ok() {
+            self.rescan_all();
         }
     }
 
@@ -3532,7 +3575,33 @@ impl Service {
         std::fs::read_to_string(self.inner.dir.join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
     }
 
-    pub fn set_settings(&self, v: Value) -> SResult<()> {
+    /// The skip rules the saved index of `loc` was built under (`index.scan_sigs`), see [`IndexSource::rules_sig`].
+    fn scan_sig(&self, loc: &str) -> Option<String> {
+        self.get_settings().get("index")?.get("scan_sigs")?.get(loc)?.as_str().map(String::from)
+    }
+
+    fn set_scan_sig(&self, loc: &str, sig: &str) {
+        let mut st = self.get_settings();
+        if !st.get("index").is_some_and(Value::is_object) {
+            st["index"] = json!({});
+        }
+        if !st["index"].get("scan_sigs").is_some_and(Value::is_object) {
+            st["index"]["scan_sigs"] = json!({});
+        }
+        st["index"]["scan_sigs"][loc] = json!(sig);
+        let _ = self.set_settings(st);
+    }
+
+    pub fn set_settings(&self, mut v: Value) -> SResult<()> {
+        // what the app keeps in the index settings by itself survives the page saving its own, older copy of them
+        let old = self.get_settings();
+        for key in ["junk_v", "scan_sigs"] {
+            if let Some(val) = old.get("index").and_then(|i| i.get(key)).cloned() {
+                if v.get("index").is_some_and(Value::is_object) && v["index"].get(key).is_none() {
+                    v["index"][key] = val;
+                }
+            }
+        }
         let tmp = self.inner.dir.join("settings.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| ServiceError::new("Apfs", e.to_string()))?)?;
         std::fs::rename(tmp, self.inner.dir.join("settings.json"))?;
@@ -3693,6 +3762,22 @@ mod ntfs_choice_tests {
     }
 }
 
+/// Folders nobody searches that hold huge numbers of files: dependency and build caches, version control data, browser
+/// caches and Windows internals. Skipped by default (`index.skip_junk`), on top of the person's own list.
+#[cfg(windows)]
+fn junk_excludes() -> Vec<String> {
+    let mut v: Vec<String> = ["node_modules", ".git", ".svn", ".hg", "__pycache__", ".pytest_cache", ".mypy_cache", ".gradle", ".cache", ".next", ".venv", "site-packages", "Code Cache", "GPUCache", "CacheStorage", "Service Worker", "INetCache"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    for (var, sub) in [("SystemRoot", "WinSxS"), ("SystemRoot", "Installer"), ("SystemRoot", "SoftwareDistribution"), ("SystemRoot", "Temp"), ("ProgramData", "Package Cache"), ("USERPROFILE", ".cargo\\registry"), ("USERPROFILE", ".rustup")] {
+        if let Some(base) = std::env::var_os(var) {
+            v.push(format!("{}\\{}", base.to_string_lossy().trim_end_matches('\\'), sub));
+        }
+    }
+    v
+}
+
 #[cfg(test)]
 mod copy_into_itself_tests {
     use super::*;
@@ -3769,5 +3854,17 @@ mod copy_into_itself_tests {
         other.dst.location = "pc:Z:".into();
         assert_eq!(svc.move_items(other).unwrap_err().kind, "Unsupported");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod junk_tests {
+    #[test]
+    fn well_known_junk_is_skipped_by_default() {
+        let j = super::junk_excludes();
+        assert!(j.iter().any(|x| x == "node_modules") && j.iter().any(|x| x == ".git"));
+        assert!(j.iter().any(|x| x.to_lowercase().ends_with("\\winsxs")));
+        // the user's temp folder is where tests and tools put their files: it must stay indexed
+        assert!(!j.iter().any(|x| x.to_lowercase().contains("appdata") && x.to_lowercase().ends_with("\\temp")));
     }
 }
