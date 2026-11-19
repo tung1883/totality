@@ -36,6 +36,16 @@ impl Shell {
         self.svc.get_settings().get("app").and_then(|a| a.get("hotkey")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(DEFAULT_HOTKEY).to_string()
     }
 
+    /// The small sound when the search window opens: on unless switched off (`app.sound`).
+    fn sound_on(&self) -> bool {
+        self.svc.get_settings().get("app").and_then(|a| a.get("sound")).and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    /// How loud that sound is, 0 to 100 (`app.sound_volume`, 50 by default).
+    fn sound_volume(&self) -> u32 {
+        self.svc.get_settings().get("app").and_then(|a| a.get("sound_volume")).and_then(Value::as_u64).map_or(50, |v| v.min(100) as u32)
+    }
+
     /// Closing the main window hides it to the tray: on by default once a hotkey is registered, off otherwise.
     fn close_to_tray(&self) -> bool {
         let set = self.svc.get_settings().get("app").and_then(|a| a.get("close_to_tray")).and_then(Value::as_bool);
@@ -122,6 +132,12 @@ fn toggle_main(app: &AppHandle) {
 /// Show the quick window centred (upper third) on the monitor the mouse is on, focused, search box ready.
 pub fn show_quick(app: &AppHandle, query: Option<String>) {
     let Some(w) = app.get_webview_window(QUICK) else { return };
+    // first of all: the sound should follow the key press at once, not wait for the window work below
+    #[cfg(windows)]
+    if shell(app).sound_on() {
+        block_win::sound::set_volume(shell(app).sound_volume());
+        block_win::sound::play_open();
+    }
     if let (Ok(cur), Ok(size)) = (app.cursor_position(), w.outer_size()) {
         let mon = app.monitor_from_point(cur.x, cur.y).ok().flatten().or_else(|| app.primary_monitor().ok().flatten());
         if let Some(m) = mon {
@@ -205,7 +221,7 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     // the quick window exists from the start (hidden), so the hotkey only has to show it
     let quick = WebviewWindowBuilder::new(app, QUICK, WebviewUrl::App("index.html?mode=quick".into()))
         .title("Block search")
-        .inner_size(760.0, 480.0)
+        .inner_size(620.0, 480.0)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -241,6 +257,12 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     if let Some(main) = app.get_webview_window("main") {
         let h = handle.clone();
         main.on_window_event(move |ev| {
+            // not the active window (another program in front, or minimized): the web view keeps only what it needs
+            if let WindowEvent::Focused(focused) = ev {
+                if let Some(w) = h.get_webview_window("main") {
+                    memory_level(&w, !*focused);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = ev {
                 let sh = shell(&h);
                 if !sh.quitting.load(Ordering::SeqCst) && sh.close_to_tray() {
@@ -284,6 +306,12 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     })
     .build(app)?;
 
+    // the sound device is opened now, so the first press of the hotkey is as quick as the later ones
+    #[cfg(windows)]
+    if shell(&handle).sound_on() {
+        block_win::sound::set_volume(shell(&handle).sound_volume());
+        std::thread::spawn(block_win::sound::warm_up);
+    }
     // global hotkey
     let wanted = shell(&handle).wanted_hotkey();
     if let Err(e) = register(&handle, &wanted) {
@@ -471,6 +499,18 @@ pub async fn capture_hotkey(app: AppHandle) -> Option<String> {
     }
 }
 
+/// Play the opening sound once, at the volume now saved (the volume slider in Settings uses it).
+#[tauri::command]
+pub fn preview_sound(app: AppHandle) {
+    #[cfg(windows)]
+    {
+        block_win::sound::set_volume(shell(&app).sound_volume());
+        block_win::sound::play_open();
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 #[tauri::command]
 pub fn app_prefs(app: AppHandle) -> Value {
     let sh = shell(&app);
@@ -484,6 +524,8 @@ pub fn app_prefs(app: AppHandle) -> Value {
         "hotkey_error": *sh.hotkey_error.lock().unwrap(),
         "default_hotkey": DEFAULT_HOTKEY,
         "close_to_tray": sh.close_to_tray(),
+        "sound": sh.sound_on(),
+        "sound_volume": sh.sound_volume(),
         "autostart": autostart,
     })
 }

@@ -251,8 +251,9 @@ fn sync_run(s: St, pair: SyncPair, force: bool) -> SResult<u64> {
 
 /// Raw file bytes (size-capped) for thumbnails; sent as a binary IPC response, not JSON.
 #[tauri::command(async)]
-fn read_bytes(s: St, location: String, path: String) -> SResult<tauri::ipc::Response> {
-    s.svc.read_bytes(&location, &path, 32 << 20).map(tauri::ipc::Response::new)
+fn read_bytes(s: St, location: String, path: String, max: Option<u64>) -> SResult<tauri::ipc::Response> {
+    // 32 MB for thumbnails and previews; the viewer asks for more for audio and video on this PC (never above 512 MB)
+    s.svc.read_bytes(&location, &path, max.unwrap_or(32 << 20).min(512 << 20)).map(tauri::ipc::Response::new)
 }
 
 /// Explorer's thumbnail for a file (HEIC, PDF, video...): 8-byte size header + RGBA.
@@ -510,7 +511,10 @@ fn main() {
             }));
             // index the PC drives in the background (saved copies load at once)
             let boot = svc.clone();
-            std::thread::spawn(move || boot.sync_pc_indexes());
+            std::thread::spawn(move || {
+                boot.sync_pc_indexes();
+                boot.apply_default_skips_once();
+            });
             app.manage(appshell::Shell::new(svc.clone()));
             app.manage(App { svc });
             #[cfg(windows)]
@@ -633,6 +637,7 @@ fn main() {
             appshell::set_hotkey,
             appshell::capture_hotkey,
             appshell::app_prefs,
+            appshell::preview_sound,
             appshell::set_autostart,
             appshell::quit_app,
             appshell::launcher_search,

@@ -9,6 +9,7 @@ pub mod assoc;
 pub mod autostart;
 pub mod launcher;
 pub mod hotkey_capture;
+pub mod sound;
 pub mod locks;
 pub mod ntfs;
 pub mod pipe;
