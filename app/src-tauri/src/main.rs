@@ -257,15 +257,18 @@ fn read_bytes(s: St, location: String, path: String, max: Option<u64>) -> SResul
 }
 
 /// Explorer's thumbnail for a file (HEIC, PDF, video...): 8-byte size header + RGBA.
-#[tauri::command(async)]
-fn shell_thumb(s: St, location: String, path: String) -> SResult<tauri::ipc::Response> {
-    s.svc.shell_thumb(&location, &path, 96 << 20).map(tauri::ipc::Response::new)
+#[tauri::command]
+async fn shell_thumb(s: St<'_>, location: String, path: String) -> SResult<tauri::ipc::Response> {
+    // Windows can take very long for one file (a cloud placeholder, a slow drive): not on Tauri's few worker threads
+    let svc = s.svc.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.shell_thumb(&location, &path, 96 << 20)).await.map_err(|e| block_service::ServiceError { kind: "Io".into(), message: e.to_string() })?.map(tauri::ipc::Response::new)
 }
 
 /// Explorer's file-type icon for an extension, same packing.
-#[tauri::command(async)]
-fn file_icon(s: St, ext: String) -> SResult<tauri::ipc::Response> {
-    s.svc.file_icon(&ext).map(tauri::ipc::Response::new)
+#[tauri::command]
+async fn file_icon(s: St<'_>, ext: String) -> SResult<tauri::ipc::Response> {
+    let svc = s.svc.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.file_icon(&ext)).await.map_err(|e| block_service::ServiceError { kind: "Io".into(), message: e.to_string() })?.map(tauri::ipc::Response::new)
 }
 
 #[tauri::command(async)]
@@ -492,6 +495,10 @@ fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
 }
 
 fn main() {
+    // Tauri runs its commands on a tokio pool with one worker per core, and a command holds its worker for as long as it
+    // takes; a few slow ones could hold them all and the search would never be answered. Many more workers make that
+    // practically impossible, and idle ones cost nothing.
+    std::env::set_var("TOKIO_WORKER_THREADS", "48");
     let launch = block_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
     #[cfg(windows)]
     if !launch.relaunch && appshell::hand_over(&launch) {

@@ -3,6 +3,7 @@
 //! (or text typed after `>`) are ever launched.
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -139,10 +140,10 @@ const CATALOG: &[Row] = &[
     (F, "Documents folder", "documents my documents", "shell:Personal", ""),
     (F, "Desktop folder", "desktop", "shell:Desktop", ""),
     // Block itself (handled by the app window, not launched through the shell)
-    (B, "Open Block", "block file manager main window", "block:open", ""),
-    (B, "Block settings", "block preferences hotkey index", "block:settings", ""),
-    (B, "Rescan Block indexes", "rebuild search index refresh files", "block:rescan", ""),
-    (B, "Quit Block", "exit close block", "block:quit", ""),
+    (B, "Open Block", "block file manager main window", "open", ""),
+    (B, "Block settings", "block preferences hotkey index", "settings", ""),
+    (B, "Rescan Block indexes", "rebuild search index refresh files", "rescan", ""),
+    (B, "Quit Block", "exit close block", "quit", ""),
 ];
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -199,16 +200,31 @@ fn read_apps() -> Vec<Entry> {
 
 /// Apps known so far; a list older than ten minutes is refreshed in the background (the first call waits for it).
 fn apps() -> Vec<Entry> {
-    let stale = {
+    let (first, stale) = {
         let g = APPS.lock().unwrap();
         match &*g {
-            Some((t, _)) => t.elapsed() > APPS_FRESH,
-            None => true,
+            Some((t, _)) => (false, t.elapsed() > APPS_FRESH),
+            None => (true, true),
         }
     };
-    let first = APPS.lock().unwrap().is_none();
-    if stale && first {
-        *APPS.lock().unwrap() = Some((Instant::now(), read_apps()));
+    if first {
+        // One reader at a time, and nobody waits for it for long: the read happens on its own thread, a search waits up to
+        // two seconds for it and then goes on with what it has (the built-in entries), so a slow Start menu cannot hold
+        // searches up, however many keystrokes ask for the list meanwhile.
+        static LOADING: AtomicBool = AtomicBool::new(false);
+        if !LOADING.swap(true, Ordering::SeqCst) {
+            std::thread::spawn(|| {
+                let v = read_apps();
+                *APPS.lock().unwrap() = Some((Instant::now(), v));
+                LOADING.store(false, Ordering::SeqCst);
+            });
+        }
+        for _ in 0..40 {
+            if APPS.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     } else if stale {
         // keep serving the old list while a new one is read
         if let Some((t, _)) = APPS.lock().unwrap().as_mut() {
@@ -328,6 +344,18 @@ pub fn note_use(settings: &mut Value, id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn block_commands_have_the_ids_the_app_handles() {
+        // appshell.rs `launcher_run` takes `block:<command>` with these commands
+        let known = ["open", "settings", "rescan", "quit"];
+        let ids: Vec<String> = static_entries().into_iter().filter(|e| e.kind == "block").map(|e| e.id).collect();
+        assert_eq!(ids.len(), known.len());
+        for id in ids {
+            let cmd = id.strip_prefix("block:").unwrap_or_else(|| panic!("{id} does not start with block:"));
+            assert!(known.contains(&cmd), "{id}: the app does not know the command {cmd}");
+        }
+    }
+
     use super::*;
 
     fn names(q: &str) -> Vec<String> {

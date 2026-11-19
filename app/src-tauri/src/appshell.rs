@@ -545,15 +545,21 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 }
 
 /// Quick window launcher: apps, Settings pages, tools and Block's own commands that match the typed text.
-#[tauri::command(async)]
-pub fn launcher_search(app: AppHandle, query: String) -> Value {
-    json!(shell(&app).svc.launcher_search(&query))
+/// Commands marked plain `async` run on Tauri's few worker threads (one per core) and hold one for as long as they take;
+/// reading the Start menu can be slow, so this one runs on the blocking pool and cannot starve the search.
+#[tauri::command]
+pub async fn launcher_search(app: AppHandle, query: String) -> Result<Value, String> {
+    let svc = shell(&app).svc.clone();
+    tauri::async_runtime::spawn_blocking(move || json!(svc.launcher_search(&query))).await.map_err(|e| e.to_string())
 }
 
-/// The icon of an app in the launcher list (8-byte size header + RGBA, like thumbnails).
-#[tauri::command(async)]
-pub fn launcher_icon(app: AppHandle, id: String) -> Result<tauri::ipc::Response, String> {
-    shell(&app).svc.launcher_icon(&id).map(tauri::ipc::Response::new).map_err(|e| e.message)
+/// The icon of an app in the launcher list (8-byte size header + RGBA, like thumbnails). Windows can be slow to give the
+/// icon of a Store app, so it is asked for on the blocking pool too.
+#[tauri::command]
+pub async fn launcher_icon(app: AppHandle, id: String) -> Result<tauri::ipc::Response, String> {
+    let svc = shell(&app).svc.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || svc.launcher_icon(&id)).await.map_err(|e| e.to_string())?;
+    bytes.map(tauri::ipc::Response::new).map_err(|e| e.message)
 }
 
 /// Launch an entry of the list. `block:...` entries are Block's own commands; everything else goes to Windows.

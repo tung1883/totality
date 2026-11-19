@@ -295,19 +295,26 @@ async function runSearch() {
   }
   try {
     const sc = effScope(), so = sortOf();
-    const [r, lh] = await Promise.all([
-      call('search_page', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: effQuery(raw), sort: so.key, desc: so.desc, limit: RES_LIMIT }),
-      QUICK ? call('launcher_search', { query: raw }).catch(() => []) : [],
-    ]);
+    // apps and settings come from their own search, which can take a moment the first time: the files do not wait for it
+    let lh = [], lhDone = !QUICK;
+    const appsP = QUICK ? call('launcher_search', { query: raw }).catch(() => []) : null;
+    if (appsP) appsP.then(v => { lh = v; lhDone = true; });
+    const r = await call('search_page', { location: sc === 'disk' ? S.view.loc : sc === 'pc' ? '@pc' : null, query: effQuery(raw), sort: so.key, desc: so.desc, limit: QUICK ? 300 : RES_LIMIT });
     if (raw !== S.q) { if (r.content_job) call('cancel', { job: r.content_job }).catch(() => { }); return; }
     S.err = r.error || null;
     if (r.content_job) { S.contentJob = r.content_job; S.contentProg = { scanned: 0, total: r.total, matches: 0, done: false }; S.results = []; S.total = 0; S.rs = new Set(); }
     else {
-      const apps = lh.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
+      const asRows = list => list.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
+      const apps = asRows(lh);
       S.results = apps.concat(r.hits); S.total = r.total + apps.length; S.rs = new Set(S.results.length ? [0] : []);
+      if (!lhDone) appsP.then(v => { // the apps arrived after the files: add them above the files, if this is still the search on screen
+        if (raw !== S.q || !S.results || S.contentJob) return;
+        const rows = asRows(v); S.results = rows.concat(S.results.filter(h => !h.launch)); S.total = r.total + rows.length; S.rs = new Set(S.results.length ? [0] : []);
+        try { renderResults(false); } catch (e) { /* the list stays as it was */ }
+      });
     }
   } catch (e) { return fail(e); }
-  renderResults(true);
+  try { renderResults(true); } catch (e) { $('#list').innerHTML = `<div class="empty err">${esc(errText(e))}</div>`; return; } // a failed draw says why, not an old empty list
   noteRecent(raw);
 }
 /* the name with the matched characters in <mark> (the server sends the ranges) */
@@ -379,7 +386,7 @@ function drawResults(top) {
       continue;
     }
     const w = where(h);
-    html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}${hl(h)}</span></td><td class="w" title="${esc(w)}">${whereHtml(h)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir && !h.size ? '' : fmt(h.size)}</td></tr>`;
+    html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}<span>${hl(h)}</span></span></td><td class="w" title="${esc(w)}">${whereHtml(h)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir && !h.size ? '' : fmt(h.size)}</td></tr>`;
   }
   tb.innerHTML = html + sp((hs.length - last) * ROW);
   const rows = tb.querySelectorAll('tr.row');
@@ -399,13 +406,18 @@ function launchIcon(h) {
   const d = { setting: ic('gear', 'sm'), control: ic('sliders', 'sm'), tool: ic('wrench', 'sm'), folder: folderIc(), run: ic('run', 'sm'), block: ic('appic', 'sm') }[h.kind] || ic('appic', 'sm');
   return `<span class="th">${d}</span>`;
 }
+const launchIconBusy = new Set();
 function loadLaunchIcons() {
   $$('#list [data-li]').forEach(async el => {
-    const id = el.dataset.li; if (launchIconUrl.get(id) === null) return;
-    try {
-      if (!launchIconUrl.has(id)) launchIconUrl.set(id, URL.createObjectURL(await rgbaBlob(await call('launcher_icon', { id }), 'image/png')));
-      if (el.isConnected) el.innerHTML = icoImg(launchIconUrl.get(id));
-    } catch (e) { launchIconUrl.set(id, null); }
+    const id = el.dataset.li, known = launchIconUrl.get(id);
+    if (known === null) return;
+    if (known) { if (el.isConnected) el.innerHTML = icoImg(known); return; }
+    if (launchIconBusy.has(id)) return; // already asked for: every redraw used to ask again, and a slow answer piled the questions up
+    launchIconBusy.add(id);
+    try { launchIconUrl.set(id, URL.createObjectURL(await rgbaBlob(await call('launcher_icon', { id }), 'image/png'))); }
+    catch (e) { launchIconUrl.set(id, null); }
+    launchIconBusy.delete(id);
+    const u = launchIconUrl.get(id); if (u) $$('#list [data-li]').forEach(x => { if (x.dataset.li === id && x.isConnected) x.innerHTML = icoImg(u); });
   });
 }
 function renderResults(reset) {
@@ -1885,11 +1897,12 @@ async function autoOpenDisks(show) {
     renderResults(false);
   });
   await T.event.listen('index:update', e => {
-    const st = e.payload;
+    const st = e.payload, was = S.idx.get(st.location);
     if (st.state === 'off') S.idx.delete(st.location); else S.idx.set(st.location, st);
     renderIndexChip(); syncScope();
     const ixs = document.querySelector(`#ixDrives [data-st="${CSS.escape(st.location)}"]`); if (ixs) ixs.textContent = ixText(S.idx.get(st.location));
-    if (S.q && st.state === 'ready') runSearch(); else if (S.results && !S.results.length) renderResults();
+    // again only when an index has just become ready (a status of 'ready' also comes about every second while files change: redoing the search then kept the page busy)
+    if (S.q && st.state === 'ready' && was && was.state !== 'ready') runSearch(); else if (S.results && !S.results.length && !(was && was.state === st.state)) renderResults();
   });
   try { (await call('index_status')).forEach(s => S.idx.set(s.location, s)); } catch (e) { }
   let t = null;
