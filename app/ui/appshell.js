@@ -57,9 +57,16 @@ function quickMenu(e, h) {
 
 if (QUICK) {
   document.documentElement.dataset.mode = 'quick';
+  /* one rounded box: the glass (a button that runs the search), the text, and the where-to-search button inside it */
+  {
+    const input = $('#search'), scope = $('#scope'), box = document.createElement('div'), glass = document.createElement('button');
+    box.className = 'qbox'; glass.className = 'qglass'; glass.type = 'button'; glass.title = 'Search'; glass.innerHTML = ic('search');
+    glass.onclick = () => { input.focus(); if (input.value.trim()) onSearchInput(); };
+    input.before(box); box.append(glass, input, scope);
+  }
   const focusSearch = q => { const s = $('#search'); if (q) { s.value = q; onSearchInput(); } s.focus(); s.select(); };
   T.event.listen('quick:shown', e => focusSearch(e.payload && e.payload.query));
-  const current =() => S.results && S.results[S.rs.size ? Math.min(...S.rs) : 0];
+  const current = () => S.results && S.results[S.rs.size ? Math.min(...S.rs) : 0];
   /* capture phase: these keys belong to the quick window, not to the page's own handlers */
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
@@ -99,6 +106,8 @@ async function syncAppControls() {
   $('#hkStatus').style.color = appPrefs.hotkey_error ? 'var(--bad, #e66)' : '';
   $('#swTray').classList.toggle('on', !!appPrefs.close_to_tray);
   $('#swAuto').classList.toggle('on', !!appPrefs.autostart);
+  $('#swSound').classList.toggle('on', appPrefs.sound !== false);
+  $('#soundVol').value = appPrefs.sound_volume ?? 50;
 }
 if (!QUICK) {
   /* the keys are read by a keyboard hook in the app (Windows hands some, like Alt+Space, to itself before the page) */
@@ -124,6 +133,8 @@ if (!QUICK) {
     syncAppControls();
   };
   $('#swTray').onclick = async () => { const on = !$('#swTray').classList.contains('on'); $('#swTray').classList.toggle('on', on); await saveAppSettings({ close_to_tray: on }); };
+  $('#soundVol').onchange = async () => { await saveAppSettings({ sound_volume: +$('#soundVol').value }); call('preview_sound').catch(() => { }); }; // the sound plays once at the new level
+  $('#swSound').onclick = async () => { const on = !$('#swSound').classList.contains('on'); $('#swSound').classList.toggle('on', on); await saveAppSettings({ sound: on }); };
   $('#swAuto').onclick = async () => {
     const on = !$('#swAuto').classList.contains('on');
     try { await call('set_autostart', { enabled: on }); $('#swAuto').classList.toggle('on', on); } catch (e) { fail(e); }
