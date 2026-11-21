@@ -130,7 +130,7 @@ async function ensureConnected(id) {
     return true;
   } catch (e) {
     if (e.kind === 'NeedsAdmin') {
-      confirmDlg('Administrator rights needed', 'Reading a Mac disk directly needs administrator rights. Restart the app as Administrator? (Windows will ask for permission.)', 'Restart as Administrator', () => call('relaunch_admin').catch(fail));
+      confirmDlg('Administrator rights needed', 'Restart the app as Admin?', 'Restart as Administrator', () => call('relaunch_admin').catch(fail));
     } else fail(e);
     return false;
   }
