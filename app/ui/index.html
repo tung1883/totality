@@ -58,21 +58,22 @@ svg{display:block}
 
 /* transfers (top) */
 /* Transfers: one icon at the right end of the toolbar (a ring fills while something runs, the badge counts what is active); its list is a popover */
-.xferbtn{position:relative}.xic{position:relative;display:inline-flex;align-items:center}.xic [data-i]{display:inline-flex;line-height:0}
-.xring{position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;background:conic-gradient(var(--a2) calc(var(--p,0)*1%),transparent 0);-webkit-mask:radial-gradient(circle,transparent 60%,#000 63%);mask:radial-gradient(circle,transparent 60%,#000 63%);opacity:0;transition:opacity .2s;pointer-events:none}
-.xferbtn.xact .xring{opacity:1}
-.xbadge{position:absolute;right:-2px;top:-2px;min-width:15px;height:15px;border-radius:99px;background:var(--a3);color:#fff;font-size:10px;font-weight:700;line-height:1;display:none;place-items:center;padding:0 4px;pointer-events:none}
-.xferbtn.xact .xbadge{display:grid}
+.xferbtn{position:relative;overflow:hidden;isolation:isolate;height:32px;padding:0 13px 0 9px;gap:6px;border-radius:99px;border-color:var(--stroke);background:var(--glass2)}
+.xferbtn::before{content:"";position:absolute;inset:0;width:calc(var(--p,0)*1%);background:color-mix(in srgb,var(--a3) 38%,transparent);z-index:-1;transition:width .3s;opacity:0}
+.xferbtn.xact::before{opacity:1}
+.xferbtn.xact{border-color:color-mix(in srgb,var(--a2) 60%,transparent)}
+.xferbtn.xdone .ico{color:var(--ok)}
 .xferbtn.open{background:var(--glass3);border-color:var(--stroke)}
 .xpop{position:fixed;z-index:80;display:none;width:min(440px,94vw);background:var(--pop);color:var(--popt);border:1px solid var(--stroke);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
 .xpop.show{display:block}
 .xph{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 16px;border-bottom:1px solid var(--stroke2)}
 .xph b{font-weight:650;color:var(--head);font-size:14px}
 .xempty{padding:26px 16px;text-align:center;color:var(--muted)}
-.tlist{padding:10px;display:grid;gap:10px;max-height:min(60vh,440px);overflow:auto;grid-template-columns:1fr}.tlist:empty{display:none}
-.job{background:var(--glass);border:1px solid var(--stroke);border-radius:12px;padding:11px 14px}
+.tlist{padding:10px;display:grid;gap:10px;max-height:min(60vh,440px);overflow-x:hidden;overflow-y:auto;grid-template-columns:minmax(0,1fr)}.tlist:empty{display:none}
+.job{min-width:0;background:var(--glass);border:1px solid var(--stroke);border-radius:12px;padding:11px 14px}
 .job .top{display:flex;gap:10px;align-items:center}
 .job .title{font-weight:650;color:var(--head);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.job .cnt{flex:none}
 .job .route{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar{height:6px;background:var(--glass3);border-radius:99px;overflow:hidden;margin:9px 0 7px;position:relative}
 .bar i{display:block;height:100%;width:0;border-radius:99px;background:var(--a2);transition:width .15s linear;position:relative;overflow:hidden}
@@ -482,7 +483,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <button class="btn flat" id="btnSync"><span data-i="sync"></span>Sync…</button>
     <button class="btn flat" id="btnMount"><span data-i="mount"></span>Mount as drive</button>
     <span class="spacer"></span>
-    <button class="btn flat xferbtn" id="xferBtn" title="No transfers"><span class="xic"><span data-i="xfer"></span><span class="xring"></span><span class="xbadge"></span></span>Transfers</button>
+    <button class="btn flat xferbtn" id="xferBtn" title="No transfers"><span data-i="xfer"></span>Transfers</button>
   </div>
 
   <div class="body">

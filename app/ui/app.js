@@ -1619,8 +1619,10 @@ function summarize() {
   const all = [...S.jobs.values()], act = all.filter(j => !finishedPhase(j.phase));
   const tot = act.reduce((a, j) => a + j.bytes_total, 0), dn = act.reduce((a, j) => a + Math.min(j.bytes_done, j.bytes_total), 0), pct = tot ? Math.round(100 * dn / tot) : 0;
   /* the toolbar icon: a ring that fills while something runs, a badge with how many are active, a tooltip with the numbers */
-  const xb = $('#xferBtn'); xb.classList.toggle('xact', act.length > 0); xb.style.setProperty('--p', pct);
-  $('.xbadge', xb).textContent = act.length;
+  const xb = $('#xferBtn'), xdone = !act.length && all.length > 0;
+  xb.classList.toggle('xact', act.length > 0); xb.classList.toggle('xdone', xdone); xb.style.setProperty('--p', pct);
+  const xi = xb.querySelector('[data-i]'), want = xdone ? 'check' : 'xfer';
+  if (xi.dataset.i !== want) { xi.dataset.i = want; xi.innerHTML = ic(want); }
   xb.title = act.length ? `${act.length} active · ${pct}%` : (all.length ? 'Transfers: all done' : 'No transfers');
   $('#tempty').style.display = all.length ? 'none' : '';
   $('#btnClear').style.display = all.some(j => finishedPhase(j.phase)) ? '' : 'none';
