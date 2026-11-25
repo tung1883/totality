@@ -641,9 +641,26 @@ const thumbQ = []; let thumbBusy = 0, thumbObs = null;
 function pumpThumbs() {
   const cap = isPc(S.view.loc) ? 2 : 8;
   while (thumbBusy < cap && thumbQ.length) {
-    const j = thumbQ.shift(); if (j.cancel) continue;
+    const j = nextThumb(); if (!j) break;
     thumbBusy++; makeThumb(j).finally(() => { thumbBusy--; pumpThumbs(); });
   }
+}
+/* which waiting thumbnail to make next: the tiles you are looking at come first, in reading order (top to bottom, left
+   to right), then those only near the view (the observer starts a little ahead, see rootMargin). Plain queue order made
+   the view wait behind tiles just outside it, and after a scroll the newly shown tiles behind ones queued earlier. */
+function nextThumb() {
+  for (let i = thumbQ.length - 1; i >= 0; i--) if (thumbQ[i].cancel) thumbQ.splice(i, 1);
+  if (!thumbQ.length) return null;
+  const box = $('#list')?.getBoundingClientRect();
+  let best = 0, bestScore = Infinity;
+  if (box) for (let i = 0; i < thumbQ.length; i++) {
+    const el = thumbQ[i].el; if (!el || !el.isConnected) continue;
+    const r = el.getBoundingClientRect(), off = r.bottom <= box.top || r.top >= box.bottom;
+    // off screen after everything on screen; then by row, then by column (a row is far less than 1e6 px wide)
+    const score = (off ? 1e12 : 0) + Math.round(r.top - box.top + 1e5) * 1e6 + Math.round(r.left - box.left + 1e5);
+    if (score < bestScore) { best = i; bestScore = score; }
+  }
+  return thumbQ.splice(best, 1)[0];
 }
 /* up to 2 of a folder's own items to preview: images first (newest), then any other file (newest), then — only
    once there is no file at all — its own subfolders (newest), so a folder of folders still shows something. */
