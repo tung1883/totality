@@ -143,15 +143,16 @@ pub fn shell_icon(ext: &str, px: u32) -> Option<Rgba> {
     shell_image(&p, px, ICON_ONLY)
 }
 
-/// ShellExecute a verb on a file: "open" (default app), "openas" (the Open with dialog), "properties".
+/// ShellExecute a verb on a file: "open" (default app), "openas" (the Open with dialog), "properties", or "" for the
+/// file's own default verb (a `.cpl` has `cplopen` and no `open`, so "open" fails on it).
 pub fn execute(verb: &str, file: &str, params: Option<&str>) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     let w = |s: &str| -> Vec<u16> { std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect() };
-    let (v, f, p) = (w(verb), w(file), params.map(w));
+    let (v, f, p) = ((!verb.is_empty()).then(|| w(verb)), w(file), params.map(w));
     let r = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
             std::ptr::null_mut(),
-            v.as_ptr(),
+            v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
             f.as_ptr(),
             p.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
             std::ptr::null(),
@@ -159,7 +160,7 @@ pub fn execute(verb: &str, file: &str, params: Option<&str>) -> Result<(), Strin
         )
     };
     if (r as isize) <= 32 {
-        Err(format!("Windows could not {verb} this file (code {})", r as isize))
+        Err(format!("Windows could not {} this file (code {})", if verb.is_empty() { "open" } else { verb }, r as isize))
     } else {
         Ok(())
     }
