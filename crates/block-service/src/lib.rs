@@ -280,6 +280,12 @@ enum Loc {
     Swarm,
 }
 
+/// The name of the top folder of a location's index, as a search may name it: `D:` for `pc:D:` (so `manhwa d:` finds
+/// the folder manhwa on D:, and `d:\work\x` is a path from the drive). Other locations have none yet.
+pub(crate) fn index_root(location: &str) -> &str {
+    location.strip_prefix("pc:").unwrap_or("")
+}
+
 fn parse_loc(id: &str) -> SResult<Loc> {
     if let Some(l) = id.strip_prefix("pc:") {
         return Ok(Loc::Pc(l.to_string()));
@@ -3534,7 +3540,7 @@ impl Service {
         let mut all: Vec<(block_index::Hit, String)> = Vec::new();
         for (loc, slot) in slots {
             if let Some(idx) = slot.idx.read().unwrap().as_ref() {
-                let r = idx.search_sorted(&q, spec, limit);
+                let r = idx.search_sorted_in(&q, spec, limit, index_root(&loc));
                 total += r.total;
                 all.extend(r.hits.into_iter().map(|h| (h, loc.clone())));
             }

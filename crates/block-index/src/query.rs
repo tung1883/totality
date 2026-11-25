@@ -247,6 +247,10 @@ impl Query {
     }
 
     fn term(&mut self, text: &str, mods: Mods, lit: bool) {
+        // a drive on its own (`D:`, `d:\`) is the name of the top folder of that drive's index: a plain word like any other
+        let b = text.as_bytes();
+        let drive = !mods.regex && b.len() >= 2 && b.len() <= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'\\' || b[2] == b'/');
+        let text = if drive { &text[..2] } else { text };
         let on_path = mods.path || (!mods.regex && text.contains(['/', '\\']));
         let raw = if on_path && !mods.regex { text.replace('\\', "/") } else { text.to_string() };
         let keep = fold_keep(&raw);
@@ -504,6 +508,10 @@ pub(crate) struct Scratch {
     path_folded: String,
     path_orig: String,
     built_for: usize,
+    /// the name of the index's top folder (`D:` for a PC drive), first in every path; empty when it has none
+    root: String,
+    /// where each word was found in the name being ranked (see `test`)
+    at: Vec<Option<(usize, usize)>>,
 }
 
 impl Scratch {
@@ -519,6 +527,10 @@ impl Scratch {
         }
         self.path_folded.clear();
         self.path_orig.clear();
+        if !self.root.is_empty() {
+            self.path_folded.push_str(&fold(&self.root));
+            self.path_orig.push_str(&self.root);
+        }
         for &id in self.ids.iter().rev() {
             if !self.path_orig.is_empty() {
                 self.path_folded.push('/');
@@ -540,6 +552,80 @@ pub(crate) struct Plan<'a> {
     /// worked out for all items in one pass. Without a separator in the term that settles the match; with one it only
     /// rules items out, so the (expensive) full path is built just for the few that are left.
     under: Vec<Option<(Vec<bool>, bool)>>,
+    /// per term: for a plain word that may be found in a folder above the item instead of in its own name (queries of
+    /// two or more words, see [`Plan::above_ok`]), "some folder above this item, or the top folder, has the word"
+    above: Vec<Option<Vec<bool>>>,
+    /// seconds since 1970 when the search started (how recent a file is counts a little in the ranking)
+    now: i64,
+    /// depth of every item below the top folder, capped (made on first use: one pass, cheaper than walking up from
+    /// each of many matches)
+    depths: std::cell::OnceCell<Vec<u8>>,
+}
+
+impl Plan<'_> {
+    /// May term `n` be found in a folder above the item rather than in its own name? Only plain words (no wildcard,
+    /// regex or modifier) of two characters or more (a single letter somewhere above says nothing, and would make
+    /// nearly everything a match), and only when there is more than one word: one of them still has to be in the name.
+    fn above_ok(q: &Query, n: usize) -> bool {
+        let t = &q.terms[n];
+        let words = q.terms.iter().filter(|t| !t.on_path).count();
+        words >= 2 && !t.on_path && matches!(&t.m, Matcher::Sub(s) if s.chars().count() >= 2) && !t.mods.case && !t.mods.diacritics && !t.mods.ww
+    }
+}
+
+// -- ranking ------------------------------------------------------------------------------------------------------
+// One score per match, higher is better, in tenths of a point (so the length penalty can be 0.1 per character). How a
+// word matches the name is worth far more than everything else, so a better name match always wins; the rest only
+// orders matches of about the same quality. See `ranking_*` tests.
+/// the word is the whole name, or the name without its extension
+const W_EXACT: i64 = 1000;
+/// the name starts with the word
+const W_PREFIX: i64 = 800;
+/// a word of the name starts with it (`_report`, `-report`, `MyReport`)
+const W_WORD_START: i64 = 600;
+/// somewhere inside the name
+const W_INSIDE: i64 = 300;
+/// a wildcard or regular expression that matched the name
+const W_PATTERN: i64 = 600;
+/// only in a folder above the item (or the drive), or a path term
+const W_ABOVE: i64 = 100;
+/// the words found in the name come in the order they were typed
+const W_IN_ORDER: i64 = 150;
+/// two words that follow each other in the query also do in the name (`annual report` in `annual_report.pdf`)
+const W_ADJACENT: i64 = 100;
+/// modified in the last week / month / year
+const W_RECENT: [(i64, i64); 3] = [(7 * 86400, 100), (30 * 86400, 60), (365 * 86400, 20)];
+/// per folder level below the top (at most `DEPTH_CAP` levels)
+const W_DEPTH: i64 = 10;
+const DEPTH_CAP: i64 = 10;
+/// per character of the name
+const W_LENGTH: i64 = 1;
+/// folders a little before files when everything else is equal
+const W_FOLDER: i64 = 1;
+/// keeps `rank` (lower is better) positive whatever the score
+const SCORE_BASE: i64 = 1 << 40;
+
+/// The score of a plain word found at byte `pos` of the folded name `f` (original name `orig`).
+fn word_score(f: &str, orig: &str, s: &str, pos: usize) -> i64 {
+    let stem = f.rfind('.').filter(|&d| d > 0).map_or(f, |d| &f[..d]);
+    if f == s || stem == s {
+        return W_EXACT;
+    }
+    if pos == 0 {
+        return W_PREFIX;
+    }
+    let before = f[..pos].chars().next_back();
+    if before.is_some_and(|c| !c.is_alphanumeric()) {
+        return W_WORD_START;
+    }
+    // camelCase: only where the folded name lines up with the original one byte for byte
+    if orig.is_ascii() && orig.len() == f.len() {
+        let o = orig.as_bytes();
+        if o[pos].is_ascii_uppercase() && o[pos - 1].is_ascii_lowercase() {
+            return W_WORD_START;
+        }
+    }
+    W_INSIDE
 }
 
 impl Term {
@@ -591,7 +677,7 @@ impl Term {
 }
 
 impl Index {
-    pub(crate) fn plan<'a>(&self, q: &'a Query) -> Option<Plan<'a>> {
+    pub(crate) fn plan<'a>(&self, q: &'a Query, root: &str) -> Option<Plan<'a>> {
         let parent = match &q.parent {
             Some(p) => Some(self.find(&p.path).filter(|&id| self.is_dir(id))?),
             None => None,
@@ -607,21 +693,37 @@ impl Index {
                 Matcher::Sub(s) if t.on_path && !t.mods.case && !t.mods.diacritics && !t.mods.ww && !s.contains('\0') => {
                     // every part of the term sits inside one folder or file name, so the longest part must be in some name
                     let longest = s.split('/').max_by_key(|c| c.len()).unwrap_or("");
-                    (!longest.is_empty()).then(|| (self.under_word(longest), !s.contains('/')))
+                    (!longest.is_empty()).then(|| (self.under_word(longest, root), !s.contains('/')))
                 }
                 _ => None,
             })
             .collect();
-        Some(Plan { q, parent, infolder, under })
+        let above = (0..q.terms.len())
+            .map(|n| match &q.terms[n].m {
+                Matcher::Sub(s) if Plan::above_ok(q, n) => Some(self.above_word(s, root)),
+                _ => None,
+            })
+            .collect();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        Some(Plan { q, parent, infolder, under, above, now, depths: std::cell::OnceCell::new() })
     }
 
-    /// For every item: does its own name contain `word`, or the name of any folder above it? (parents come first)
-    fn under_word(&self, word: &str) -> Vec<bool> {
+    /// The items whose own name contains `word` (the root counts when the top folder's name `root` does).
+    fn own_word(&self, word: &str, root: &str) -> Vec<bool> {
         let mut hit = vec![false; self.parent.len()];
         let finder = memchr::memmem::Finder::new(word.as_bytes());
         for off in finder.find_iter(self.folded.as_bytes()) {
             hit[self.fold_off.partition_point(|&o| o as usize <= off) - 1] = true;
         }
+        if !hit.is_empty() && !root.is_empty() && fold(root).contains(word) {
+            hit[0] = true;
+        }
+        hit
+    }
+
+    /// For every item: does its own name contain `word`, or the name of any folder above it? (parents come first)
+    fn under_word(&self, word: &str, root: &str) -> Vec<bool> {
+        let mut hit = self.own_word(word, root);
         for i in 1..self.parent.len() {
             let p = self.parent[i];
             if p != NONE && hit[p as usize] {
@@ -631,37 +733,78 @@ impl Index {
         hit
     }
 
-    /// Every item matching `q` as `(rank, id)`. With `fast`, one substring scan over the whole folded-name blob
-    /// finds the candidates of the longest plain word; otherwise every item is tested (also used to cross-check).
-    pub(crate) fn collect(&self, q: &Query, fast: bool) -> Vec<(u64, u32)> {
+    /// For every item: does a folder above it (not the item itself), or the top folder `root`, have `word` in its name?
+    fn above_word(&self, word: &str, root: &str) -> Vec<bool> {
+        let own = self.own_word(word, root);
+        let mut above = vec![false; own.len()];
+        for i in 1..self.parent.len() {
+            let p = self.parent[i];
+            if p != NONE {
+                above[i] = own[p as usize] || above[p as usize];
+            }
+        }
+        above
+    }
+
+    /// The depth of item `i` below the top folder (1 for an item at the top), capped at 255.
+    fn depth(&self, i: usize, plan: &Plan) -> i64 {
+        let d = plan.depths.get_or_init(|| {
+            let mut d = vec![0u8; self.parent.len()];
+            for i in 1..self.parent.len() {
+                let p = self.parent[i];
+                if p != NONE {
+                    d[i] = d[p as usize].saturating_add(1); // parents come first
+                }
+            }
+            d
+        });
+        d[i] as i64
+    }
+
+    /// Every item matching `q` as `(rank, id)`, for an index whose top folder is called `root` (`D:`; may be empty).
+    /// With `fast`, substring scans over the whole folded-name blob find the candidates; otherwise every item is tested
+    /// (also used to cross-check).
+    pub(crate) fn collect(&self, q: &Query, fast: bool, root: &str) -> Vec<(u64, u32)> {
         if q.error.is_some() {
             return Vec::new();
         }
-        let Some(plan) = self.plan(q) else { return Vec::new() }; // a parent: / infolder: folder that does not exist
-        let mut sc = Scratch::default();
+        let Some(plan) = self.plan(q, root) else { return Vec::new() }; // a parent: / infolder: folder that does not exist
+        let mut sc = Scratch { root: root.to_string(), ..Default::default() };
         let mut found: Vec<(u64, u32)> = Vec::new();
-        let driver = q
+        let words: Vec<(usize, &String)> = q
             .terms
             .iter()
-            .filter(|t| !t.on_path)
-            .filter_map(|t| if let Matcher::Sub(s) = &t.m { Some(s) } else { None })
-            .filter(|s| !s.is_empty() && !s.contains('\0'))
-            .max_by_key(|s| s.len());
-        match driver {
-            Some(word) if fast => {
+            .enumerate()
+            .filter(|(_, t)| !t.on_path)
+            .filter_map(|(n, t)| if let Matcher::Sub(s) = &t.m { Some((n, s)) } else { None })
+            .filter(|(_, s)| !s.is_empty() && !s.contains('\0'))
+            .collect();
+        // A word that has to be in the name itself narrows the search to the names holding it: the longest one, as it
+        // has the fewest. When every word may also be in a folder above, at least one is still in the name, so the
+        // candidates are the names holding any of them.
+        let must = words.iter().filter(|(n, _)| !Plan::above_ok(q, *n)).max_by_key(|(_, s)| s.len()).map(|&(_, s)| vec![s]);
+        let pattern_in_name = q.terms.iter().any(|t| !t.on_path && !matches!(t.m, Matcher::Sub(_)));
+        let drivers: Option<Vec<&String>> = must.or_else(|| (!pattern_in_name && !words.is_empty()).then(|| words.iter().map(|&(_, s)| s).collect()));
+        match drivers {
+            Some(drivers) if fast => {
                 // names are separated by NUL in the blob, so a hit can never straddle two names; the blob has no case and
                 // no accents, so it also finds the candidates of `case:` and `diacritics:` terms (checked by `test`)
-                let finder = memchr::memmem::Finder::new(word.as_bytes());
                 let blob = self.folded.as_bytes();
-                let mut last = usize::MAX;
-                for off in finder.find_iter(blob) {
-                    let i = self.fold_off.partition_point(|&o| o as usize <= off) - 1;
-                    if i == last || i == 0 {
-                        continue;
+                let mut ids: Vec<u32> = Vec::new();
+                for word in drivers {
+                    let finder = memchr::memmem::Finder::new(word.as_bytes());
+                    for off in finder.find_iter(blob) {
+                        let i = self.fold_off.partition_point(|&o| o as usize <= off) - 1;
+                        if i != 0 && ids.last() != Some(&(i as u32)) {
+                            ids.push(i as u32);
+                        }
                     }
-                    last = i;
-                    if let Some(rank) = self.test(i, &plan, &mut sc) {
-                        found.push((rank, i as u32));
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                for i in ids {
+                    if let Some(rank) = self.test(i as usize, &plan, &mut sc) {
+                        found.push((rank, i));
                     }
                 }
             }
@@ -720,23 +863,59 @@ impl Index {
                 return None;
             }
         }
-        let mut quality = 3u64;
+        let orig = self.name(i as u32);
+        let mut score = 0i64;
+        let (mut in_name, mut words) = (0usize, 0usize);
+        // where each word found in the name sits in it, in query order: (byte position, length), for the order bonuses
+        let mut at = std::mem::take(&mut sc.at);
+        at.clear();
         for (n, t) in q.terms.iter().enumerate().filter(|(_, t)| !t.on_path) {
-            let pos = t.matches(self, i, sc)?;
-            if n == 0 {
-                if let Matcher::Sub(s) = &t.m {
-                    // ranking looks at the plain folded name: for plain words the match position is already that
-                    let plain = !t.mods.case && !t.mods.diacritics && !t.mods.ww;
-                    let at = if plain { Some(pos) } else { f.find(s.as_str()) };
-                    quality = match at {
-                        Some(_) if f.len() == s.len() => 0,
-                        Some(0) => 1,
-                        Some(p) if !f[..p].chars().next_back().is_some_and(char::is_alphanumeric) => 2,
-                        _ => 3,
-                    };
+            words += 1;
+            match t.matches(self, i, sc) {
+                Some(pos) => {
+                    in_name += 1;
+                    match &t.m {
+                        Matcher::Sub(s) => {
+                            // ranking looks at the plain folded name: for plain words the match position is already that
+                            let plain = !t.mods.case && !t.mods.diacritics && !t.mods.ww;
+                            let p = if plain { Some(pos) } else { f.find(s.as_str()) };
+                            score += p.map_or(W_INSIDE, |p| word_score(f, orig, s, p));
+                            at.push(p.map(|p| (p, s.len())));
+                        }
+                        _ => {
+                            score += W_PATTERN;
+                            at.push(None);
+                        }
+                    }
+                }
+                // not in the name: a plain word of a longer query may be in a folder above instead
+                None if plan.above[n].as_ref().is_some_and(|a| a[i]) => {
+                    score += W_ABOVE;
+                    at.push(None);
+                }
+                None => {
+                    sc.at = at;
+                    return None;
                 }
             }
         }
+        if words > 0 && in_name == 0 {
+            sc.at = at;
+            return None; // every word only above it: that is a match for the folder, not for everything inside it
+        }
+        if at.len() >= 2 {
+            let (mut placed, mut prev, mut in_order) = (0, None::<usize>, true);
+            for &(p, _) in at.iter().flatten() {
+                placed += 1;
+                in_order &= prev.map_or(true, |q| q < p);
+                prev = Some(p);
+            }
+            if placed >= 2 && in_order {
+                score += W_IN_ORDER;
+            }
+            score += W_ADJACENT * at.windows(2).filter(|w| matches!((w[0], w[1]), (Some((a, la)), Some((b, _))) if b >= a + la && b <= a + la + 1)).count() as i64;
+        }
+        sc.at = at;
         for (n, t) in q.terms.iter().enumerate().filter(|(_, t)| t.on_path) {
             match &plan.under[n] {
                 Some((under, exact)) => {
@@ -751,8 +930,18 @@ impl Index {
                     t.matches(self, i, sc)?;
                 }
             }
+            score += W_ABOVE;
         }
-        Some(quality << 40 | (dir as u64) << 32 | f.len().min(u32::MAX as usize) as u64)
+        let age = plan.now - self.mtime.get(i);
+        if self.mtime.get(i) > 0 && age >= 0 {
+            score += W_RECENT.iter().find(|&&(within, _)| age < within).map_or(0, |&(_, w)| w);
+        }
+        score -= W_DEPTH * (self.depth(i, plan) - 1).clamp(0, DEPTH_CAP);
+        score -= W_LENGTH * orig.chars().count() as i64;
+        if dir {
+            score += W_FOLDER;
+        }
+        Some((SCORE_BASE - score.clamp(-SCORE_BASE + 1, SCORE_BASE - 1)) as u64)
     }
 }
 
@@ -1055,8 +1244,8 @@ mod tests {
         let i = sample();
         for q in ["test", "case:Test", "case:test", "ww:test", "ww:file", "diacritics:cafe", "diacritics:café", "cafe", "regex:^my", "path:docs work", "txt ww:file", "cafe diacritics: caf", "report ext:txt", "docs/work rs", "case: Report nocase: txt", "len:>9 test", "attrib:h cafe", "parent:docs caf"] {
             let query = Query::parse(q);
-            let mut fast = i.collect(&query, true);
-            let mut slow = i.collect(&query, false);
+            let mut fast = i.collect(&query, true, "");
+            let mut slow = i.collect(&query, false, "");
             fast.sort();
             slow.sort();
             assert_eq!(fast, slow, "query {q:?}");
@@ -1083,7 +1272,7 @@ mod tests {
             }
         }
         i.compute_folder_sizes();
-        let queries = ["report", "case:Report", "ww:report", "diacritics:report", "regex:^report_.*\\.pdf$", "regex:\\d{5}\\.txt$", "path:report", "report/photo", "attrib:h", "attrib:h report", "len:>30", "size:1mb..10mb", "date:2026", "parent:report-20", "infolder:report-20", "folder: size:>1mb", "regex:photo ext:jpg", "a"];
+        let queries = ["report", "case:Report", "ww:report", "diacritics:report", "regex:^report_.*\\.pdf$", "regex:\\d{5}\\.txt$", "path:report", "report/photo", "attrib:h", "attrib:h report", "len:>30", "size:1mb..10mb", "date:2026", "parent:report-20", "infolder:report-20", "folder: size:>1mb", "regex:photo ext:jpg", "a", "report photo", "report d:", "photo report-20", "*.jpg report", "a e"];
         println!("1M names:");
         for q in queries {
             let query = Query::parse(q);
@@ -1091,5 +1280,105 @@ mod tests {
             let r = i.search_sorted(&query, SortSpec::default(), 200);
             println!("  {:34} {:7.1} ms  total {:>8}  {}", q, t.elapsed().as_secs_f64() * 1000.0, r.total, r.error.as_deref().unwrap_or(""));
         }
+    }
+
+    /// Paths in result order (best first), for an index whose top folder is called `root`.
+    fn ranked(i: &Index, q: &str, root: &str) -> Vec<String> {
+        i.search_sorted_in(&Query::parse(q), SortSpec::default(), 100, root).hits.into_iter().map(|h| h.path).collect()
+    }
+
+    fn sorted_names(i: &Index, q: &str, root: &str) -> Vec<String> {
+        let mut v: Vec<String> = i.search_sorted_in(&Query::parse(q), SortSpec::default(), 100, root).hits.into_iter().map(|h| h.name).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn words_can_match_a_folder_above_when_one_is_in_the_name() {
+        let i = sample();
+        // `work` is the folder the reports are in
+        assert_eq!(sorted_names(&i, "work report", ""), ["Report1.txt", "report22.TXT"]);
+        assert_eq!(sorted_names(&i, "report work", ""), ["Report1.txt", "report22.TXT"]);
+        assert_eq!(sorted_names(&i, "pictures img", ""), ["IMG_001.JPG"]);
+        // every word only above an item is no match for it: `docs work` is the folder work, not the files in it
+        assert_eq!(sorted_names(&i, "docs work", ""), ["work"]);
+        // one word still has to be in the name itself: alone it never reaches into folders
+        assert_eq!(sorted_names(&i, "docs", ""), ["docs", "docs-photo.png"]);
+        assert!(sorted_names(&i, "work nothinglikethis", "").is_empty());
+        // a single letter is not looked for above (it is in almost every path)
+        assert!(sorted_names(&i, "img c", "").is_empty()); // `c` is only in `Pictures`, above it
+        assert_eq!(sorted_names(&i, "img ct", ""), ["IMG_001.JPG"]);
+        // wildcards and modifiers stay on the name
+        assert_eq!(sorted_names(&i, "work case:report", ""), ["report22.TXT"]);
+        assert_eq!(sorted_names(&i, "pictures *.jpg", ""), ["IMG_001.JPG"]);
+    }
+
+    #[test]
+    fn the_drive_is_the_top_folder() {
+        let i = sample();
+        for q in ["report D:", "report d:", "D: report", "report d:\\", "report D:/"] {
+            assert_eq!(sorted_names(&i, q, "D:"), ["Report1.txt", "report22.TXT"], "{q}");
+            assert!(sorted_names(&i, q, "C:").is_empty(), "{q} on C:");
+            assert!(sorted_names(&i, q, "").is_empty(), "{q} with no top folder");
+        }
+        assert_eq!(sorted_names(&i, "pictures D:", "D:"), ["Pictures"]);
+        // path terms start at the drive
+        assert_eq!(sorted_names(&i, "d:/pictures/img", "D:"), ["IMG_001.JPG"]);
+        assert_eq!(sorted_names(&i, "path:d:/docs/work/test", "D:"), ["test file.txt", "testing.rs"]);
+        assert!(sorted_names(&i, "d:/pictures/img", "C:").is_empty());
+        assert_eq!(sorted_names(&i, "docs/work/test", "D:").len(), 2); // a path without the drive still matches
+    }
+
+    #[test]
+    fn ranking_by_how_the_name_matches() {
+        let mut i = Index::new("t", 1);
+        let old = i.add(ROOT, "old", true, 0, 0);
+        let x = i.add(old, "x", true, 0, 0);
+        i.add(x, "manhwa", true, 0, 0); // exact, but deep
+        i.add(ROOT, "xmanhwax.txt", false, 1, 0); // inside
+        i.add(ROOT, "my_manhwa.txt", false, 1, 0); // start of a word
+        i.add(ROOT, "MyManhwaList.txt", false, 1, 0); // start of a camelCase word
+        i.add(ROOT, "manhwa_reader.exe", false, 1, 0); // prefix
+        i.add(ROOT, "manhwa", true, 0, 0); // exact, at the top
+        i.add(ROOT, "manhwa.zip", false, 1, 0); // exact without the extension
+        let r = ranked(&i, "manhwa", "");
+        assert_eq!(r[..2], ["manhwa", "manhwa.zip"]);
+        assert_eq!(r[2], "old/x/manhwa");
+        assert_eq!(r[3], "manhwa_reader.exe");
+        assert_eq!(r[6], "xmanhwax.txt");
+        assert!(r[4..6].contains(&"my_manhwa.txt".to_string()) && r[4..6].contains(&"MyManhwaList.txt".to_string()));
+    }
+
+    #[test]
+    fn ranking_words_in_order_and_together_and_in_the_name() {
+        let mut i = Index::new("t", 1);
+        i.add(ROOT, "report_annual_2020.pdf", false, 1, 0);
+        i.add(ROOT, "annual_report.pdf", false, 1, 0);
+        i.add(ROOT, "annual_old_report.pdf", false, 1, 0);
+        assert_eq!(ranked(&i, "annual report", ""), ["annual_report.pdf", "annual_old_report.pdf", "report_annual_2020.pdf"]);
+        // a word in the name beats the same word only in a folder above
+        let mut j = Index::new("t", 1);
+        let acme = j.add(ROOT, "ACME", true, 0, 0);
+        j.add(acme, "invoice.pdf", false, 1, 0);
+        j.add(ROOT, "acme_invoice.pdf", false, 1, 0);
+        assert_eq!(ranked(&j, "invoice acme", ""), ["acme_invoice.pdf", "ACME/invoice.pdf"]);
+    }
+
+    #[test]
+    fn ranking_prefers_recent_then_shallow_then_short() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let mut i = Index::new("t", 1);
+        let a = i.add(ROOT, "a", true, 0, 0);
+        let b = i.add(ROOT, "b", true, 0, 0);
+        i.add(a, "notes.txt", false, 1, now - 2 * 365 * 86400);
+        i.add(b, "notes.txt", false, 1, now - 86400);
+        assert_eq!(ranked(&i, "notes", "")[0], "b/notes.txt");
+        let mut j = Index::new("t", 1);
+        let p = j.add(ROOT, "p", true, 0, 0);
+        let deep = j.add(p, "q", true, 0, 0);
+        j.add(deep, "notes.txt", false, 1, 0);
+        j.add(ROOT, "notes.txt", false, 1, 0);
+        j.add(ROOT, "notes-long-name.txt", false, 1, 0);
+        assert_eq!(ranked(&j, "notes", ""), ["notes.txt", "p/q/notes.txt", "notes-long-name.txt"]);
     }
 }

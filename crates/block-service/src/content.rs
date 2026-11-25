@@ -60,7 +60,7 @@ impl Service {
         let mut files: Vec<SearchHit> = Vec::new();
         for (loc, slot) in &slots {
             if let Some(idx) = slot.idx.read().unwrap().as_ref() {
-                let r = idx.search_sorted(q, spec, cap + 1);
+                let r = idx.search_sorted_in(q, spec, cap + 1, crate::index_root(loc));
                 total += r.total;
                 files.extend(r.hits.iter().filter(|h| !h.is_dir).map(|h| labels_ranges(h, loc)));
             }
