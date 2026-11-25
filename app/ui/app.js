@@ -641,9 +641,26 @@ const thumbQ = []; let thumbBusy = 0, thumbObs = null;
 function pumpThumbs() {
   const cap = isPc(S.view.loc) ? 2 : 8;
   while (thumbBusy < cap && thumbQ.length) {
-    const j = thumbQ.shift(); if (j.cancel) continue;
+    const j = nextThumb(); if (!j) break;
     thumbBusy++; makeThumb(j).finally(() => { thumbBusy--; pumpThumbs(); });
   }
+}
+/* which waiting thumbnail to make next: the tiles you are looking at come first, in reading order (top to bottom, left
+   to right), then those only near the view (the observer starts a little ahead, see rootMargin). Plain queue order made
+   the view wait behind tiles just outside it, and after a scroll the newly shown tiles behind ones queued earlier. */
+function nextThumb() {
+  for (let i = thumbQ.length - 1; i >= 0; i--) if (thumbQ[i].cancel) thumbQ.splice(i, 1);
+  if (!thumbQ.length) return null;
+  const box = $('#list')?.getBoundingClientRect();
+  let best = 0, bestScore = Infinity;
+  if (box) for (let i = 0; i < thumbQ.length; i++) {
+    const el = thumbQ[i].el; if (!el || !el.isConnected) continue;
+    const r = el.getBoundingClientRect(), off = r.bottom <= box.top || r.top >= box.bottom;
+    // off screen after everything on screen; then by row, then by column (a row is far less than 1e6 px wide)
+    const score = (off ? 1e12 : 0) + Math.round(r.top - box.top + 1e5) * 1e6 + Math.round(r.left - box.left + 1e5);
+    if (score < bestScore) { best = i; bestScore = score; }
+  }
+  return thumbQ.splice(best, 1)[0];
 }
 /* up to 2 of a folder's own items to preview: images first (newest), then any other file (newest), then — only
    once there is no file at all — its own subfolders (newest), so a folder of folders still shows something. */
@@ -664,6 +681,26 @@ function fcardHtml(pos, f, r) {
   if (r.url) return `<div class="fcard ${pos}">${picImg(r.url)}</div>`;
   return `<div class="fcard ${pos} doccard" title="${esc(f.name)}${r.why ? ' — ' + esc(r.why) : ''}"><span class="ftag" style="background:${kindColor(ext)}">${esc(ext ? ext.toUpperCase() : '?')}</span></div>`;
 }
+/* Windows' thumbnail service can take very long or never answer at all (seen on a busy USB disk), and a thumbnail job
+   holds one of only a few slots (pumpThumbs) while it waits: two stuck files used to leave the rest of a folder blank
+   until Block restarted. So every thumbnail call gets a time limit. A picture that Windows does not answer for in time
+   is decoded here instead; anything that still runs out of time is not marked as failed, and is tried again when its
+   tile comes back into view. (The stuck call itself keeps one background thread until Windows answers.) */
+const SHELL_WAIT = 5000, SHELL_WAIT_SLOW = 20000, READ_WAIT = 20000;
+function within(ms, p) {
+  let t;
+  return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no({ kind: 'Timeout', message: 'no answer in time' }), ms); })]).finally(() => clearTimeout(t));
+}
+/* Once it stops answering, Windows' thumbnailer usually stays stuck for every file for a while (Explorer is slow then too),
+   and paying the full wait for each one made a folder fill in at one picture every few seconds. So after a time-out it
+   is left alone for SHELL_REST: pictures are decoded here straight away, and the kinds only Windows can draw are put off. */
+const SHELL_REST = 120000; let shellStuckUntil = 0;
+const shellOk = () => Date.now() >= shellStuckUntil;
+const shellRests = () => Promise.reject({ kind: 'Timeout', message: "Windows' thumbnailer is not answering" });
+// a picture has the browser's decoder to fall back on, so Windows gets less time; HEIC, PDF, video... have nothing else
+const shellThumb = (loc, path, slow) => !shellOk() ? shellRests() : within(slow ? SHELL_WAIT_SLOW : SHELL_WAIT, call('shell_thumb', { location: loc, path }))
+  .catch(e => { if (e && e.kind === 'Timeout') shellStuckUntil = Date.now() + SHELL_REST; throw e; });
+const thumbBytes = (loc, path) => within(READ_WAIT, call('read_bytes', { location: loc, path }));
 async function makeFolderPreview(j) {
   try {
     const entries = await call('list_dir', { location: j.loc, path: j.path });
@@ -677,15 +714,15 @@ async function makeFolderPreview(j) {
       if (f.size <= 0) return { url: null, why: 'size 0' };
       if (f.size > THUMB_MAX) return { url: null, why: `too large (${f.size} bytes, cap ${THUMB_MAX})` };
       const fpath = j.path ? `${j.path}/${f.name}` : f.name;
-      const viaShell = async () => URL.createObjectURL(await rgbaBlob(await call('shell_thumb', { location: j.loc, path: fpath })));
+      const viaShell = async () => URL.createObjectURL(await rgbaBlob(await shellThumb(j.loc, fpath)));
       const viaDecode = async () => {
-        const bmp = await createImageBitmap(new Blob([await call('read_bytes', { location: j.loc, path: fpath })]));
+        const bmp = await createImageBitmap(new Blob([await thumbBytes(j.loc, fpath)]));
         const k = Math.min(1, THUMB_PX / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
         const c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(bmp, 0, 0, w, h); bmp.close();
         return URL.createObjectURL(await c.convertToBlob({ type: 'image/webp', quality: 0.8 }));
       };
       // on This PC, shell_thumb reads straight from the path — no whole file over IPC first, unlike decoding here
-      const [first, second] = isPc(j.loc) ? [viaShell, viaDecode] : [viaDecode, viaShell];
+      const [first, second] = isPc(j.loc) && shellOk() ? [viaShell, viaDecode] : [viaDecode, viaShell];
       try { return { url: await first(), why: null }; }
       catch (e) {
         try { return { url: await second(), why: null }; }
@@ -708,22 +745,22 @@ async function makeThumb(j) {
     if (blob === 'none') throw { kind: 'Unsupported' };
     if (!blob) {
       const decode = async () => {
-        const bmp = await createImageBitmap(new Blob([await call('read_bytes', { location: j.loc, path: j.path })]));
+        const bmp = await createImageBitmap(new Blob([await thumbBytes(j.loc, j.path)]));
         const k = Math.min(1, THUMB_PX / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
         const c = new OffscreenCanvas(w, h); c.getContext('2d').drawImage(bmp, 0, 0, w, h); bmp.close();
         return c.convertToBlob({ type: 'image/webp', quality: 0.8 });
       };
-      if (j.kind === 'shell') blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path }));
-      else if (isPc(j.loc)) {
+      if (j.kind === 'shell') blob = await rgbaBlob(await shellThumb(j.loc, j.path, true));
+      else if (isPc(j.loc) && shellOk()) {
         // on This PC, shell_thumb reads straight from the path — no whole file over IPC first, unlike decode()
-        try { blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path })); }
+        try { blob = await rgbaBlob(await shellThumb(j.loc, j.path)); }
         catch (e) { blob = await decode(); } // a type Explorer has no handler for: fall back to the browser
       } else {
         try { blob = await decode(); }
         catch (decodeErr) {
           // a "picture" extension the browser's own decoder refuses (corrupt file, an encoder quirk...): Windows'
           // own codecs are often more forgiving, same fallback already used for HEIC/PDF/video
-          blob = await rgbaBlob(await call('shell_thumb', { location: j.loc, path: j.path }));
+          blob = await rgbaBlob(await shellThumb(j.loc, j.path, true));
         }
       }
       idbPut(j.key, blob);
@@ -731,6 +768,7 @@ async function makeThumb(j) {
     const url = URL.createObjectURL(blob); keepThumb(j.key, url);
     if (j.el.isConnected) j.el.innerHTML = picImg(url);
   } catch (e) {
+    if (e && e.kind === 'Timeout') return; // no answer in time (a busy disk, a stuck handler): keep the plain icon, try again when the tile is shown again
     thumbBad.add(j.key);
     if (!e || !e.kind || e.kind === 'Unsupported') idbPut(j.key, 'none'); // no thumbnail / undecodable: do not retry next time
     const x = extOf(j.path), u = x && await loadIcon(x);

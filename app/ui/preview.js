@@ -129,7 +129,11 @@
     if (Q.coverUrl) { URL.revokeObjectURL(Q.coverUrl); Q.coverUrl = null; }
     Q.i = (i + Q.entries.length) % Q.entries.length; Q.zoom = 1; Q.tx = Q.ty = 0;
     const f = Q.entries[Q.i], k = kind(f.name, f.size, Q.big), tok = Q.tok = (Q.tok || 0) + 1; Q.k = k;
-    S.sel = new Set([f.name]); renderList();
+    // only the highlight moves: a full renderList() rebuilt every tile of the folder (and re-watched all their
+    // thumbnails) on each step, about a second per file in a folder of a few thousand pictures
+    S.sel = new Set([f.name]); S.last = f.name;
+    $$('#list .row').forEach(r => r.classList.toggle('sel', r.dataset.n === f.name)); renderStatus();
+    $('#list .row.sel')?.scrollIntoView({ block: 'nearest' }); // the list behind follows, so closing the viewer lands on this file
     const meta = [`${Q.i + 1} of ${Q.entries.length}`, fmt(f.size), fmtDate(f.mtime)].filter(Boolean).join(' · ');
     const zoomBtn = k === 'img' ? `<button class="qib" id="qzoom" data-a="zoom" title="Zoom in (double-click the picture)">${ic('fit')}</button>` : '';
     root().style.top = ($('.titlebar')?.offsetHeight || 0) + 'px'; // the window buttons stay usable
