@@ -150,9 +150,19 @@
       if (!Q || Q.tok !== tok) return; // moved on to another file while this one was loading
       const e = extOf(f.name);
       if (k === 'txt') {
-        const text = new TextDecoder().decode(raw), n = text.split('\n').length;
-        body.innerHTML = `<div class="qtxt" style="font-size:${fsGet()}px"><pre class="gut">${Array.from({ length: n }, (_, q) => q + 1).join('\n')}</pre><pre class="code"></pre></div>`;
-        body.querySelector('.code').textContent = text; setRow('lines', n.toLocaleString()); return;
+        let text = new TextDecoder().decode(raw), lines = text.split('\n'), long = lines.some(l => l.length > LONG_LINE);
+        if (long && looksJson(text)) { text = prettyJson(text); lines = text.split('\n'); long = lines.some(l => l.length > LONG_LINE); }
+        const n = lines.length; Q.lines = n;
+        if (long) { // wrapped, one element per line, so each number stays beside the start of its line
+          body.innerHTML = `<div class="qtxt wrap" style="font-size:${fsGet()}px;--gw:${String(n).length + 1}ch"><div class="code"></div></div>`;
+          const box = body.querySelector('.code'), frag = document.createDocumentFragment();
+          for (const l of lines) { const d = document.createElement('div'); d.textContent = l || ' '; frag.appendChild(d); }
+          box.appendChild(frag);
+        } else {
+          body.innerHTML = `<div class="qtxt" style="font-size:${fsGet()}px"><pre class="gut">${Array.from({ length: n }, (_, q) => q + 1).join('\n')}</pre><pre class="code"></pre></div>`;
+          body.querySelector('.code').textContent = text;
+        }
+        setRow('lines', n.toLocaleString()); return;
       }
       if (k === 'aud') return setupAudio(body, f, raw, tok);
       if (k === 'vid') return setupVideo(body, f, raw, tok);
@@ -168,6 +178,33 @@
       if (!Q || Q.tok !== tok) return;
       body.innerHTML = noPreview(f, 'bad', errText(err));
     }
+  }
+  /* One very long line (minified JSON, a one-line log...) made the viewer crawl: the browser lays out and paints it as a
+     single run, millions of pixels wide. JSON on such lines is set out one value per line, by its own characters (no
+     JSON.parse round trip, so numbers and text stay exactly as written); a line still that long is wrapped. */
+  const LONG_LINE = 4000;
+  const looksJson = s => /^\s*[[{]/.test(s) && /[\]}]\s*$/.test(s);
+  function prettyJson(s) {
+    const out = [], pad = d => '\n' + '  '.repeat(d); let d = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '"') { // a string goes over as it is, escapes and all
+        let j = i + 1; while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1;
+        out.push(s.slice(i, j + 1)); i = j; continue;
+      }
+      if (c === '{' || c === '[') {
+        let j = i + 1; while (j < s.length && /\s/.test(s[j])) j++;
+        if (s[j] === (c === '{' ? '}' : ']')) { out.push(c + s[j]); i = j; } // {} and [] stay together
+        else out.push(c + pad(++d));
+      } else if (c === '}' || c === ']') { d = Math.max(0, d - 1); out.push(pad(d) + c); }
+      else if (c === ',') out.push(',' + pad(d));
+      else if (c === ':') out.push(': ');
+      else if (!/\s/.test(c)) { // a number, true, false, null: up to the next delimiter
+        let j = i; while (j < s.length && !/[\s,:\]}"]/.test(s[j])) j++;
+        out.push(s.slice(i, j)); i = j - 1;
+      }
+    }
+    return out.join('');
   }
   function noPreview(f, why, msg) {
     const t = why === 'big' ? `Too large to preview (${fmt(f.size)})` : why === 'bad' ? (msg || 'This file could not be previewed') : `No preview for .${esc(extOf(f.name) || 'this type')}`;
@@ -221,7 +258,7 @@
     const m = $('#qbody').querySelector('img,video,audio');
     if (m && m.naturalWidth) setRow('dim', `${m.naturalWidth} × ${m.naturalHeight}`);
     if (m && m.duration) { setRow('dur', dur(m.duration)); if (m.videoWidth) setRow('dim', `${m.videoWidth} × ${m.videoHeight}`); }
-    const gut = $('#qbody .gut'); if (gut) setRow('lines', gut.textContent.split('\n').length.toLocaleString());
+    if (Q.k === 'txt' && Q.lines) setRow('lines', Q.lines.toLocaleString());
     fillAudioRows();
   }
 

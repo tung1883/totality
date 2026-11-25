@@ -351,6 +351,8 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .qvrow .qtm{color:rgba(255,255,255,.85);min-width:0;margin-left:6px}.qvrow .qib{color:#fff}.qvrow .qib:hover{background:rgba(255,255,255,.16)}.qvrow .qib.on{color:var(--accent)}
 .qvrow .qvol{color:#fff}.qvrow .qpill{background:rgba(255,255,255,.16);color:#fff}
 .qtxt{width:min(100%,900px);height:100%;overflow:auto;display:flex;align-items:flex-start;font:12.5px/1.7 Consolas,"Cascadia Mono",monospace;padding:12px 0}
+.qtxt.wrap{display:block}.qtxt.wrap .code{counter-reset:ln;min-width:0}.qtxt.wrap .code>div{counter-increment:ln;position:relative;padding-left:calc(var(--gw) + 22px);white-space:pre-wrap;overflow-wrap:anywhere}
+.qtxt.wrap .code>div::before{content:counter(ln);position:absolute;left:8px;width:var(--gw);text-align:right;color:rgba(231,232,234,.3);user-select:none}
 .qtxt pre{margin:0;font:inherit;white-space:pre}.qtxt .gut{flex:none;color:rgba(231,232,234,.3);text-align:right;padding:0 14px 0 8px;user-select:none;position:sticky;left:0;background:inherit}.qtxt .code{flex:1;min-width:max-content;color:var(--text)}
 /* the audio player */
 .qa{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;--accent:var(--blue);--p:0%}
