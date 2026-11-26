@@ -27,6 +27,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
+/// How often a live (watched) drive index is written back to disk while it changes. Each save rewrites the whole
+/// file, and drives are rescanned at start, so this is rare on purpose (see `live_loop`).
+const INDEX_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 pub type EmitFn = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 // -- boundary types -----------------------------------------------------------------------------------
@@ -3429,7 +3433,13 @@ impl Service {
     }
 
     /// Keep a walked index current: apply file-system changes as they arrive (batched about every 150 ms), compact
-    /// it when many items died, save it once a minute while it changes, and rescan when events were lost.
+    /// it when many items died, save it every `INDEX_SAVE_EVERY` while it changes, and rescan when events were lost.
+    ///
+    /// A save rewrites the whole index (76 MB for a 2.4 M-item C:), and on the system drive something always
+    /// changes, so saving once a minute kept the disk writing about 1.3 MB/s for ever. Every drive is rescanned at
+    /// start anyway, so the saved copy only has to be roughly current: it is written far less often, and changes
+    /// inside the app's own folders (its data folder and WebView storage) are ignored, because writing the index or
+    /// its log there counted as a change and kept asking for the next save.
     /// Runs until the slot is cancelled (replaced, switched off, unplugged).
     #[cfg(windows)]
     fn live_loop(&self, loc: String, slot: Arc<Slot>, epoch: u64, rx: std::sync::mpsc::Receiver<totality_win::watch::Change>, live: LiveWatch, file: PathBuf) {
@@ -3447,6 +3457,17 @@ impl Service {
         let _flag = LiveFlag(slot.clone());
         let (mut dirty, mut last_save, mut last_status) = (false, Instant::now(), Instant::now());
         let mut shown = 0usize;
+        // the app's own folders on this drive, as index paths ("users/x/appdata/roaming/totality")
+        let own: Vec<String> = [Some(self.inner.dir.clone()), std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("local.totality"))]
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.strip_prefix(&live.root).ok().map(|r| r.to_string_lossy().replace('\\', "/").to_lowercase()))
+            .filter(|r| !r.is_empty())
+            .collect();
+        let is_own = |p: &str| {
+            let p = p.to_lowercase();
+            own.iter().any(|o| p == *o || p.starts_with(&format!("{o}/")))
+        };
         // load of the last 10 s: batches, events, time spent applying them
         let (mut win_start, mut win_batches, mut win_events, mut win_busy) = (Instant::now(), 0u32, 0usize, std::time::Duration::ZERO);
         loop {
@@ -3476,6 +3497,14 @@ impl Service {
                     }
                 }
                 batch.dedup();
+                batch.retain(|c| match c {
+                    Change::Created(p) | Change::Removed(p) | Change::Modified(p) => !is_own(p),
+                    Change::Renamed(a, b) => !(is_own(a) && is_own(b)),
+                    Change::Overflow | Change::Lost => true,
+                });
+                if batch.is_empty() {
+                    continue; // only the app's own files changed
+                }
                 let busy_from = Instant::now();
                 win_batches += 1;
                 win_events += batch.len();
@@ -3538,7 +3567,7 @@ impl Service {
                     self.set_index_status(&slot, "ready", n, "", &loc);
                 }
             }
-            if dirty && last_save.elapsed().as_secs() >= 60 {
+            if dirty && last_save.elapsed() >= INDEX_SAVE_EVERY {
                 if let Some(idx) = slot.idx.read().unwrap().as_ref() {
                     let _ = idx.save(&file);
                 }
