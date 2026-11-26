@@ -133,8 +133,10 @@ pub fn list_apps() -> Vec<AppEntry> {
 }
 
 /// Open `target` (a path, URL, `shell:` or `ms-settings:` address, program name). `admin` asks for "Run as administrator".
+/// Otherwise no verb is named, so Windows uses the target's own default: Control Panel items (`ncpa.cpl`) have
+/// `cplopen` and no `open`, and asking for `open` made Windows refuse them.
 pub fn launch(target: &str, params: Option<&str>, admin: bool) -> Result<(), String> {
-    crate::shell::execute(if admin { "runas" } else { "open" }, target, params)
+    crate::shell::execute(if admin { "runas" } else { "" }, target, params)
 }
 
 /// Split what a person typed into the program and its arguments: `"C:\Program Files\x.exe" -a b` or `notepad file.txt`.

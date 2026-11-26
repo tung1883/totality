@@ -155,6 +155,21 @@ html[data-mode=quick],html[data-mode=quick] body{background:transparent!importan
 [data-mode=quick] .qbox #scope{flex:none;width:auto;padding:5px 11px;font-size:12.5px;border-radius:8px;background:var(--glass3);color:var(--muted)}
 [data-mode=quick] .qbox #scope:hover{color:var(--text)}
 [data-mode=quick] th:nth-child(3),[data-mode=quick] td.m{display:none}
+/* the quick window's action list (→ on a result): replaces the results until ← or Esc */
+.qact{padding:4px 8px 10px}
+.qact .qah{display:flex;align-items:center;gap:10px;padding:8px 10px 10px;margin-bottom:6px;border-bottom:1px solid var(--stroke)}
+.qact .qah .th{flex:none}
+.qact .qah div{min-width:0;display:flex;flex-direction:column}
+.qact .qah b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qact .qah small{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qact .qai{display:flex;align-items:center;justify-content:space-between;gap:16px;height:32px;padding:0 12px;border-radius:8px;cursor:pointer;font-size:13.5px}
+.qact .qai:hover{background:var(--glass3)}
+.qact .qai.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--stroke2)}
+.qact .qai .kb{color:var(--muted);font-size:12px}
+.qact .qai.danger{color:var(--bad,#e66)}
+.qact hr{border:0;border-top:1px solid var(--stroke);margin:5px 8px}
+.qact .none{padding:14px 12px;color:var(--muted)}
+[data-mode=quick] #qlook{border-radius:16px;overflow:hidden}
 /* settings dialog */
 .dlg.settings{width:min(660px,94vw);height:min(640px,88vh)}
 .tabs{display:flex;gap:4px;padding:2px 20px 10px;border-bottom:1px solid var(--stroke2);flex-wrap:wrap}
@@ -351,6 +366,8 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .qvrow .qtm{color:rgba(255,255,255,.85);min-width:0;margin-left:6px}.qvrow .qib{color:#fff}.qvrow .qib:hover{background:rgba(255,255,255,.16)}.qvrow .qib.on{color:var(--accent)}
 .qvrow .qvol{color:#fff}.qvrow .qpill{background:rgba(255,255,255,.16);color:#fff}
 .qtxt{width:min(100%,900px);height:100%;overflow:auto;display:flex;align-items:flex-start;font:12.5px/1.7 Consolas,"Cascadia Mono",monospace;padding:12px 0}
+.qtxt.wrap{display:block}.qtxt.wrap .code{counter-reset:ln;min-width:0}.qtxt.wrap .code>div{counter-increment:ln;position:relative;padding-left:calc(var(--gw) + 22px);white-space:pre-wrap;overflow-wrap:anywhere}
+.qtxt.wrap .code>div::before{content:counter(ln);position:absolute;left:8px;width:var(--gw);text-align:right;color:rgba(231,232,234,.3);user-select:none}
 .qtxt pre{margin:0;font:inherit;white-space:pre}.qtxt .gut{flex:none;color:rgba(231,232,234,.3);text-align:right;padding:0 14px 0 8px;user-select:none;position:sticky;left:0;background:inherit}.qtxt .code{flex:1;min-width:max-content;color:var(--text)}
 /* the audio player */
 .qa{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;--accent:var(--blue);--p:0%}
@@ -521,6 +538,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
       <div class="arow"><label>Play a small sound when the search window opens</label><div class="sw2" id="swSound"></div></div>
       <div class="arow"><label>Sound volume</label><input type="range" id="soundVol" min="0" max="100" step="5" style="width:150px;accent-color:var(--blue)"></div>
+      <div class="arow"><label>Terminal in the search window<small id="termNote" style="display:block;color:var(--muted);font-size:12px;margin-top:2px"></small></label><select class="text" id="termSel" style="width:170px"><option value="auto">Automatic</option><option value="wt">Windows Terminal</option><option value="powershell">PowerShell</option><option value="cmd">Command Prompt</option></select></div>
     </section>
     <section data-p="cloud">
       <div id="clBody"></div>
@@ -566,7 +584,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <div class="tip" id="tip"></div><div class="ctx" id="ctx"></div><div class="toast" id="toast"></div><div id="qlook"></div>
 
 
-<div class="overlay" id="ovCopyTo"><div class="dlg"><h3>Copy <span id="ctCount"></span> to…</h3><div class="dbody">
+<div class="overlay" id="ovCopyTo"><div class="dlg"><h3><span id="ctVerb">Copy</span> <span id="ctCount"></span> to…</h3><div class="dbody">
   <select id="ctDisk" class="text"></select><div class="picker" id="ctTree"></div>
   <div class="note ok" id="ctNote"></div><div class="note warn" id="ctWarn" style="display:none"></div></div>
   <div class="foot"><button class="btn" id="ctCancel">Cancel</button><button class="btn primary" id="ctOk">Copy here</button></div></div></div>
@@ -649,6 +667,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="foot"><button class="btn" id="mountClose">Close</button><button class="btn primary" id="mountGo">Install WinFsp…</button></div></div></div>
 
 <script src="app.js"></script>
+<script src="quickactions.js"></script>
 <script src="appshell.js"></script>
 <script src="cloud.js"></script>
 <script src="preview.js"></script>

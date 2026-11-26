@@ -14,6 +14,8 @@ pub mod locks;
 pub mod ntfs;
 pub mod pipe;
 pub mod places;
+pub mod actions;
+pub mod settings_index;
 pub mod shell;
 pub mod userchoice;
 pub mod walk;

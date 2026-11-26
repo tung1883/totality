@@ -304,7 +304,7 @@ async function runSearch() {
     S.err = r.error || null;
     if (r.content_job) { S.contentJob = r.content_job; S.contentProg = { scanned: 0, total: r.total, matches: 0, done: false }; S.results = []; S.total = 0; S.rs = new Set(); }
     else {
-      const asRows = list => list.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
+      const asRows = list => list.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, has_file: !!h.has_file, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
       const apps = asRows(lh);
       S.results = apps.concat(r.hits); S.total = r.total + apps.length; S.rs = new Set(S.results.length ? [0] : []);
       if (!lhDone) appsP.then(v => { // the apps arrived after the files: add them above the files, if this is still the search on screen
@@ -423,6 +423,8 @@ function loadLaunchIcons() {
   });
 }
 function renderResults(reset) {
+  // the quick window's action list is open over the results: they are drawn again when it closes
+  if (QUICK && typeof quickPanelOpen === 'function' && quickPanelOpen()) return;
   const hs = S.results, all = multiScope(), L = $('#list'), prev = reset ? 0 : L.scrollTop;
   const st = S.idx.get(S.view.loc);
   let empty = '';
@@ -523,7 +525,7 @@ function renderTree() {
   const bin = S.recycleBin ? { recycleBin: true, full: S.recycleBin.count > 0, count: S.recycleBin.count } : null;
   /* Explorer's top group: cloud folders (MEGA, OneDrive...) first, then Desktop, Downloads... */
   const qo = quickOpts();
-  const quick = !qo.on ? [] : (S.quick || []).filter(q => S.locs.some(l => l.id === q.location) && (q.kind === 'cloud' ? qo.cloud : qo.folders));
+  const quick = !qo.on ? [] : (S.quick || []).filter(q => S.locs.some(l => l.id === q.location) && (q.kind === 'pin' || (q.kind === 'cloud' ? qo.cloud : qo.folders))); // pins: always, they were asked for
   if (!quick.length && bin) rows.push(bin);
   if (quick.length) {
     rows.push({ h: 'Quick access' });
@@ -532,14 +534,14 @@ function renderTree() {
       const key = 'qa:' + [q.location, ...q.path].join('/'), open = S.expanded.has(key);
       const qk = 's:' + kidKey(q.location, q.path), qv = fullVal.get(qk);
       if (qv === undefined) dirFull(qk, q.location, pstr(q.path)).then(v => { if (v) scheduleTree(); });
-      rows.push({ id: q.location, path: q.path, depth: 0, label: q.label, key, open, hasKids: true, icon: q.kind !== 'cloud' && qv ? folderFullIc() : q.icon ? shellIcon(q.icon).replace('class="ico"', 'class="ico sm"') || folderIc() : folderIc() });
+      rows.push({ id: q.location, path: q.path, depth: 0, label: q.label, key, open, hasKids: true, pin: q.kind === 'pin', icon: q.kind !== 'cloud' && qv ? folderFullIc() : q.icon ? shellIcon(q.icon).replace('class="ico"', 'class="ico sm"') || folderIc() : folderIc() });
       if (open) { loadKids(q.location, q.path); treeRows(q.location, q.path, 1, rows); }
     });
   }
   section('Disks', ['pc', 'apfs']); section('Cloud', ['cloud', 'pngstore', 'swarm']); section('Vaults', 'vera');
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.newVera ? `<div class="addrow" id="newVera" title="Make a new encrypted volume, or a hidden one"><span>＋</span>Create vault…</div>` : r.addVera ? `<div class="addrow" id="addVera" title="Open a vault file with its password"><span>＋</span>Open vault…</div>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     r.recycleBin ? `<div class="tn" id="sideRecycle"><span class="car"></span>${recycleBinIc(r.full)}<span class="lbl">Recycle bin</span>${r.full ? `<span class="free">${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'}</span>` : ''}</div>` :
-    `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
+    `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}"${r.pin ? ' data-pin="1"' : ''}>
      <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.dot || ''}${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
   const sr = $('#sideRecycle'); if (sr) { sr.classList.toggle('cur', !!S.recycleView); sr.onclick = openRecycleBin; sr.oncontextmenu = e => sideMenu(e, sr, null, []); }
   const ai = $('#addImg'); if (ai) ai.onclick = addImage;
@@ -1043,6 +1045,8 @@ function sideMenu(e, el, id, path) {
   if (id) rows.push(['copypath', 'Copy path']);
   if (id && isPc(id) && !path.length) rows.push(['rescan', 'Rescan this drive']);
   if (el.querySelector('.rm')) rows.push(['remove', 'Remove from the list']);
+  if (el.dataset.pin) rows.push(['unpin', 'Remove from sidebar']);
+  else if (id && path.length) rows.push(['pin', 'Add to sidebar']); // a folder of a disk: pin it to Quick access
   m.innerHTML = rows.map(([a, l]) => `<div data-a="${a}"><span>${l}</span></div>`).join('');
   m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(e.clientY, innerHeight - m.offsetHeight - 6)) + 'px'; m.scrollTop = 0;
   m.onclick = async ev => {
@@ -1054,6 +1058,12 @@ function sideMenu(e, el, id, path) {
     }
     else if (a === 'rescan') call('rebuild_index', { location: id }).then(() => toast('Rescanning ' + id.slice(3))).catch(fail);
     else if (a === 'remove') el.querySelector('.rm').click();
+    else if (a === 'pin' || a === 'unpin') { // the sidebar redraws itself when the service says the pins changed
+      try {
+        if (a === 'unpin') await call('remove_pin', { location: id, path: pstr(path) });
+        else if (!(await call('add_pin', { location: id, path: pstr(path) }))) toast('It is in the sidebar already');
+      } catch (err) { fail(err); }
+    }
   };
 }
 
@@ -1687,10 +1697,12 @@ async function refreshAll() {
 
 /* ---------- dialogs ---------- */
 let ct = null;
-async function openCopyTo() {
+/* "Copy to…" (or, with `cut`, "Move to…": the quick window's Move to lands here) */
+async function openCopyTo(cut = false) {
   if (!S.sel.size) { toast('Select something first'); return; }
-  const first = S.locs.find(l => l.id !== S.view.loc && (l.kind === 'pc' || l.connected)) || loc(S.view.loc);
-  ct = { loc: first.id, path: [], dirs: [] };
+  const first = cut ? loc(S.view.loc) : S.locs.find(l => l.id !== S.view.loc && (l.kind === 'pc' || l.connected)) || loc(S.view.loc); // a move most often stays on the drive
+  ct = { loc: first.id, path: cut ? [...S.view.path] : [], dirs: [], cut };
+  $('#ctVerb').textContent = cut ? 'Move' : 'Copy'; $('#ctOk').textContent = cut ? 'Move here' : 'Copy here';
   $('#ctCount').textContent = S.sel.size === 1 ? '“' + [...S.sel][0] + '”' : S.sel.size + ' items';
   $('#ctDisk').innerHTML = S.locs.map(l => `<option value="${esc(l.id)}" ${l.id === ct.loc ? 'selected' : ''}>${esc(l.label)}${l.kind === 'apfs' && !l.connected ? ' (not opened)' : ''}</option>`).join('');
   await drawCt(); $('#ovCopyTo').classList.add('show');
@@ -1707,8 +1719,11 @@ async function drawCt() {
 }
 $('#ctDisk').onchange = e => { ct.loc = e.target.value; ct.path = []; drawCt(); };
 $('#ctCancel').onclick = () => $('#ovCopyTo').classList.remove('show');
-$('#ctOk').onclick = () => { $('#ovCopyTo').classList.remove('show'); startTransfer(S.view.loc, S.view.path, [...S.sel], ct.loc, [...ct.path]); };
-$('#btnCopyTo').onclick = openCopyTo;
+$('#ctOk').onclick = () => {
+  if (ct.cut && ct.loc === S.view.loc && pstr(ct.path) === pstr(S.view.path)) { toast('It is already here: pick another folder'); return; }
+  $('#ovCopyTo').classList.remove('show'); startTransfer(S.view.loc, S.view.path, [...S.sel], ct.loc, [...ct.path], !!ct.cut);
+};
+$('#btnCopyTo').onclick = () => openCopyTo();
 
 function openNew() {
   $('#newWhere').textContent = 'In: ' + locLabel(S.view.loc, S.view.path); $('#newName').value = ''; $('#ovNew').classList.add('show'); setTimeout(() => $('#newName').focus(), 30);

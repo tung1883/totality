@@ -280,6 +280,12 @@ enum Loc {
     Swarm,
 }
 
+/// The name of the top folder of a location's index, as a search may name it: `D:` for `pc:D:` (so `manhwa d:` finds
+/// the folder manhwa on D:, and `d:\work\x` is a path from the drive). Other locations have none yet.
+pub(crate) fn index_root(location: &str) -> &str {
+    location.strip_prefix("pc:").unwrap_or("")
+}
+
 fn parse_loc(id: &str) -> SResult<Loc> {
     if let Some(l) = id.strip_prefix("pc:") {
         return Ok(Loc::Pc(l.to_string()));
@@ -1208,8 +1214,92 @@ impl Service {
         Ok(v)
     }
 
-    /// Standard user folders and cloud sync folders (MEGA, OneDrive...), as a drive location plus folder path.
+    /// Folders pinned to Block's sidebar (`sidebar.pins` in settings.json): `{location, path: [..], label, kind: "pin"}`,
+    /// in the order they were added.
+    pub fn pins(&self) -> Vec<Value> {
+        let st = self.get_settings();
+        let list = st.pointer("/sidebar/pins").and_then(Value::as_array).cloned().unwrap_or_default();
+        list.iter()
+            .filter_map(|p| {
+                let location = p.get("location")?.as_str()?;
+                let path = p.get("path")?.as_str().unwrap_or("");
+                let parts: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+                let label = parts.last().map(|s| s.to_string()).unwrap_or_else(|| index_root(location).to_string());
+                Some(json!({"label": label, "location": location, "path": parts, "kind": "pin", "icon": null}))
+            })
+            .collect()
+    }
+
+    /// Pin a folder to the sidebar. False when it is pinned already. A folder on this PC must exist.
+    pub fn add_pin(&self, location: &str, path: &str) -> SResult<bool> {
+        let rel = clean_rel(path)?;
+        if let Loc::Pc(d) = parse_loc(location)? {
+            if !Self::pc_path(&d, &rel)?.is_dir() {
+                return Err(ServiceError::new("NotFound", "that folder is no longer there"));
+            }
+        }
+        let mut st = self.get_settings();
+        if !st.is_object() {
+            st = json!({});
+        }
+        if !st["sidebar"].is_object() {
+            st["sidebar"] = json!({});
+        }
+        if !st["sidebar"]["pins"].is_array() {
+            st["sidebar"]["pins"] = json!([]);
+        }
+        let same = |p: &Value| p["location"].as_str() == Some(location) && p["path"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&rel));
+        let pins = st["sidebar"]["pins"].as_array_mut().unwrap();
+        if pins.iter().any(same) {
+            return Ok(false);
+        }
+        pins.push(json!({"location": location, "path": rel}));
+        self.write_settings(&st)?;
+        self.emit("sidebar:changed", json!({}));
+        Ok(true)
+    }
+
+    /// Take a folder off the sidebar (nothing happens to the folder itself).
+    pub fn remove_pin(&self, location: &str, path: &str) -> SResult<()> {
+        let rel = clean_rel(path)?;
+        let mut st = self.get_settings();
+        if let Some(pins) = st.pointer_mut("/sidebar/pins").and_then(Value::as_array_mut) {
+            pins.retain(|p| !(p["location"].as_str() == Some(location) && p["path"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&rel))));
+            self.write_settings(&st)?;
+            self.emit("sidebar:changed", json!({}));
+        }
+        Ok(())
+    }
+
+    /// Show what a shortcut on this PC points to, in Explorer with it selected (Explorer's "Open file location").
+    pub fn show_shortcut_target(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        if !name.to_ascii_lowercase().ends_with(".lnk") {
+            return Err(ServiceError::new("Unsupported", "only shortcuts (.lnk) have a target"));
+        }
+        let lnk = Self::pc_item(location, path, name)?;
+        let target = block_win::actions::shortcut_target(&lnk).ok_or_else(|| ServiceError::new("NotFound", "this shortcut does not point to a file"))?;
+        if !target.exists() {
+            return Err(ServiceError::new("NotFound", format!("its target is no longer there: {}", target.display())));
+        }
+        #[cfg(windows)]
+        {
+            block_win::actions::show_in_explorer(&target, true).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Standard user folders and cloud sync folders (MEGA, OneDrive...), as a drive location plus folder path, then
+    /// the folders pinned in Block.
     pub fn quick_access(&self) -> Vec<Value> {
+        let mut out = self.quick_access_windows();
+        out.extend(self.pins());
+        out
+    }
+
+    fn quick_access_windows(&self) -> Vec<Value> {
         #[cfg(windows)]
         {
             block_win::places::quick_access()
@@ -1594,6 +1684,140 @@ impl Service {
         {
             let _ = (location, path, name, with);
             Err(ServiceError::new("Unsupported", "opening files is Windows-only"))
+        }
+    }
+
+    /// The real path of an item on a PC drive, which must exist: the quick window's actions (run as administrator,
+    /// Explorer, terminal, clipboard) only make sense for files Windows itself can reach.
+    fn pc_item(location: &str, path: &str, name: &str) -> SResult<PathBuf> {
+        let Loc::Pc(d) = parse_loc(location)? else {
+            return Err(ServiceError::new("Unsupported", "only for files on this PC"));
+        };
+        let p = Self::pc_path(&d, &join(&clean_rel(path)?, name))?;
+        if !p.exists() {
+            return Err(ServiceError::new("NotFound", "it is no longer there"));
+        }
+        Ok(p)
+    }
+
+    /// Start a program, script or shortcut on this PC as administrator (Windows asks first).
+    pub fn run_item_as_admin(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            use block_win::actions;
+            if !actions::admin_eligible(name) {
+                return Err(ServiceError::new("Unsupported", "this kind of file cannot be run as administrator"));
+            }
+            let (file, params) = actions::admin_command(&Self::pc_item(location, path, name)?);
+            block_win::shell::execute("runas", &file, (!params.is_empty()).then_some(params.as_str())).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Open a file for editing: its type's "edit" action, else Notepad.
+    pub fn edit_item(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            let p = Self::pc_item(location, path, name)?.to_string_lossy().into_owned();
+            block_win::shell::execute("edit", &p, None).or_else(|_| block_win::shell::execute("", "notepad.exe", Some(&format!("\"{p}\"")))).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Show an item in Explorer: with `name`, its folder opens with it selected; without, the folder `path` opens.
+    pub fn show_in_explorer(&self, location: &str, path: &str, name: Option<&str>) -> SResult<()> {
+        let p = match name {
+            Some(n) => Self::pc_item(location, path, n)?,
+            None => {
+                let (dir, last) = path.rsplit_once('/').unwrap_or(("", path));
+                if last.is_empty() {
+                    match parse_loc(location)? {
+                        Loc::Pc(d) => Self::pc_path(&d, "")?,
+                        _ => return Err(ServiceError::new("Unsupported", "only for folders on this PC")),
+                    }
+                } else {
+                    Self::pc_item(location, dir, last)?
+                }
+            }
+        };
+        #[cfg(windows)]
+        {
+            block_win::actions::show_in_explorer(&p, name.is_some()).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = p;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Open a terminal in the folder `path`, as administrator if asked: the one the `app.terminal` setting names
+    /// (`auto`: Windows Terminal when installed, else PowerShell).
+    pub fn open_terminal(&self, location: &str, path: &str, admin: bool) -> SResult<()> {
+        let Loc::Pc(d) = parse_loc(location)? else {
+            return Err(ServiceError::new("Unsupported", "only for folders on this PC"));
+        };
+        let dir = Self::pc_path(&d, &clean_rel(path)?)?;
+        if !dir.is_dir() {
+            return Err(ServiceError::new("NotFound", "that folder is no longer there"));
+        }
+        #[cfg(windows)]
+        {
+            use block_win::actions;
+            let choice = self.get_settings().pointer("/app/terminal").and_then(Value::as_str).map_or(actions::Terminal::Auto, actions::Terminal::parse);
+            let (file, params) = actions::terminal_command(&dir.to_string_lossy(), choice, actions::has_windows_terminal());
+            block_win::shell::execute(if admin { "runas" } else { "" }, &file, Some(&params)).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = admin;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Put files of one folder on the Windows clipboard, so Explorer's Paste (or a mail, a chat) copies them.
+    pub fn copy_files_to_clipboard(&self, location: &str, path: &str, names: &[String]) -> SResult<()> {
+        if names.is_empty() {
+            return Err(ServiceError::new("Unsupported", "nothing to copy"));
+        }
+        let paths = names.iter().map(|n| Self::pc_item(location, path, n)).collect::<SResult<Vec<_>>>()?;
+        #[cfg(windows)]
+        {
+            block_win::actions::set_clipboard_files(&paths).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = paths;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// What a launcher entry opens (`ms-settings:network-proxy`, `ncpa.cpl`, with its arguments), for "Copy link".
+    pub fn launcher_target(&self, id: &str) -> SResult<String> {
+        let (t, p) = launcher::resolve(id).ok_or_else(|| ServiceError::new("NotFound", "that item is no longer in the list"))?;
+        Ok(if p.is_empty() { t } else { format!("{t} {p}") })
+    }
+
+    /// Show the file of a Start menu app in Explorer ("Open file location").
+    pub fn launcher_show_location(&self, id: &str) -> SResult<()> {
+        let (target, _) = launcher::resolve(id).ok_or_else(|| ServiceError::new("NotFound", "that item is no longer in the list"))?;
+        #[cfg(windows)]
+        {
+            let file = block_win::actions::app_file(&target).ok_or_else(|| ServiceError::new("NotFound", "this app has no file to show (a Store app)"))?;
+            block_win::actions::show_in_explorer(&file, true).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = target;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
         }
     }
 
@@ -3534,7 +3758,7 @@ impl Service {
         let mut all: Vec<(block_index::Hit, String)> = Vec::new();
         for (loc, slot) in slots {
             if let Some(idx) = slot.idx.read().unwrap().as_ref() {
-                let r = idx.search_sorted(&q, spec, limit);
+                let r = idx.search_sorted_in(&q, spec, limit, index_root(&loc));
                 total += r.total;
                 all.extend(r.hits.into_iter().map(|h| (h, loc.clone())));
             }
@@ -3577,6 +3801,21 @@ impl Service {
                 }
             }
         }
+        // the sidebar's pins are changed only through add_pin / remove_pin: a page's copy of them may be older (the
+        // quick window pinned something since), so the one on disk always wins
+        if v.is_object() {
+            match old.get("sidebar") {
+                Some(s) => v["sidebar"] = s.clone(),
+                None => {
+                    v.as_object_mut().unwrap().remove("sidebar");
+                }
+            }
+        }
+        self.write_settings(&v)
+    }
+
+    /// Save the settings as they are (the service's own changes, which need no protecting from older copies).
+    fn write_settings(&self, v: &Value) -> SResult<()> {
         let tmp = self.inner.dir.join("settings.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| ServiceError::new("Apfs", e.to_string()))?)?;
         std::fs::rename(tmp, self.inner.dir.join("settings.json"))?;

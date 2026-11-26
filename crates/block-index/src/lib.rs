@@ -44,7 +44,7 @@ pub struct Hit {
     pub is_dir: bool,
     pub size: u64,
     pub mtime: i64,
-    /// lower is better: (match quality, folders after files, shorter names first)
+    /// lower is better: the relevance score (how the words match the name, then recency, depth, length), see `query.rs`
     pub rank: u64,
 }
 
@@ -713,13 +713,19 @@ impl Index {
 
     /// All matches counted, the first `limit` of them in `sort` order.
     pub fn search_sorted(&self, q: &Query, sort: SortSpec, limit: usize) -> SearchResult {
+        self.search_sorted_in(q, sort, limit, "")
+    }
+
+    /// [`search_sorted`](Self::search_sorted) for an index whose top folder has a name of its own: `D:` for a PC drive.
+    /// Words of the query can match it like any folder above an item (`manhwa d:`), and path terms start with it.
+    pub fn search_sorted_in(&self, q: &Query, sort: SortSpec, limit: usize, root: &str) -> SearchResult {
         if let Some(e) = q.error() {
             return SearchResult { error: Some(e.to_string()), ..Default::default() };
         }
         if q.is_empty() {
             return SearchResult::default();
         }
-        let mut found = self.collect(q, true);
+        let mut found = self.collect(q, true, root);
         let total = found.len();
         let keep = limit.min(total);
         if keep == 0 {
@@ -1065,13 +1071,15 @@ mod tests {
             i.add(if k % 3 == 0 { d } else { ROOT }, &name, k % 11 == 0, k as u64, 0);
         }
         i.remove(d);
-        for q in ["ab", "abab", "ba", "ab ba", "a b", "zü", "0ab", "x1", "ba.txt", "ABAB", "b", "ab* ", "ab ext:txt", "zz"] {
+        for q in ["ab", "abab", "ba", "ab ba", "a b", "zü", "0ab", "x1", "ba.txt", "ABAB", "b", "ab* ", "ab ext:txt", "zz", "ab d:", "d: zü", "x1 ab* ", "d:\\ ba"] {
             let query = Query::parse(q);
-            let mut fast = i.collect(&query, true);
-            let mut slow = i.collect(&query, false);
-            fast.sort();
-            slow.sort();
-            assert_eq!(fast, slow, "query {q:?}");
+            for root in ["", "D:"] {
+                let mut fast = i.collect(&query, true, root);
+                let mut slow = i.collect(&query, false, root);
+                fast.sort();
+                slow.sort();
+                assert_eq!(fast, slow, "query {q:?} root {root:?}");
+            }
         }
         // a query word spanning the end of one name and the start of the next must not match
         let mut j = Index::new("u", 1);

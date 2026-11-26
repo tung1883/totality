@@ -132,13 +132,14 @@ const CATALOG: &[Row] = &[
     (T, "Calculator", "calc", "calc.exe", ""),
     (T, "Paint", "mspaint draw image editor", "mspaint.exe", ""),
     // Folders
-    (F, "This PC", "computer drives my computer", "shell:MyComputerFolder", ""),
-    (F, "Recycle Bin", "trash deleted files", "shell:RecycleBinFolder", ""),
-    (F, "Startup folder", "autostart shell:startup run at login", "shell:startup", ""),
-    (F, "AppData folder", "roaming appdata application data", "shell:appdata", ""),
-    (F, "Downloads folder", "downloads", "shell:Downloads", ""),
-    (F, "Documents folder", "documents my documents", "shell:Personal", ""),
-    (F, "Desktop folder", "desktop", "shell:Desktop", ""),
+    // shown with their plain names (the row already says "Folder"); "… folder" still finds them
+    (F, "This PC", "computer drives my computer folder", "shell:MyComputerFolder", ""),
+    (F, "Recycle Bin", "trash deleted files folder", "shell:RecycleBinFolder", ""),
+    (F, "Startup", "startup folder autostart shell:startup run at login", "shell:startup", ""),
+    (F, "AppData", "appdata folder roaming application data", "shell:appdata", ""),
+    (F, "Downloads", "downloads folder", "shell:Downloads", ""),
+    (F, "Documents", "documents folder my documents", "shell:Personal", ""),
+    (F, "Desktop", "desktop folder", "shell:Desktop", ""),
     // Block itself (handled by the app window, not launched through the shell)
     (B, "Open Block", "block file manager main window", "open", ""),
     (B, "Block settings", "block preferences hotkey index", "settings", ""),
@@ -155,6 +156,17 @@ pub struct Hit {
     /// the short type label shown in the list
     pub label: String,
     pub score: i64,
+    /// an app with a file on disk (so "Open file location" can show it; Store apps have none)
+    pub has_file: bool,
+}
+
+#[cfg(windows)]
+fn has_file(e: &Entry) -> bool {
+    e.kind == "app" && block_win::actions::app_file(&e.target).is_some()
+}
+#[cfg(not(windows))]
+fn has_file(_e: &Entry) -> bool {
+    false
 }
 
 #[derive(Clone)]
@@ -238,10 +250,67 @@ fn apps() -> Vec<Entry> {
     APPS.lock().unwrap().as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
 }
 
+/// The settings Windows Search knows (see `block_win::settings_index`): read once in the background, then again only
+/// when the file has changed (checked at most every ten minutes; it changes with some Windows updates).
+static WIN_SETTINGS: Mutex<Option<(Instant, Option<std::time::SystemTime>, Vec<Entry>)>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn read_win_settings() -> (Option<std::time::SystemTime>, Vec<Entry>) {
+    let Some(path) = block_win::settings_index::index_file() else { return (None, Vec::new()) };
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let v = block_win::settings_index::read(&path)
+        .into_iter()
+        .map(|s| Entry { id: format!("win:{}", s.key), name: s.name, kind: if s.classic { C } else { S }, words: s.keywords, target: s.target, params: s.params })
+        .collect();
+    (mtime, v)
+}
+#[cfg(not(windows))]
+fn read_win_settings() -> (Option<std::time::SystemTime>, Vec<Entry>) {
+    (None, Vec::new())
+}
+
+fn win_settings() -> Vec<Entry> {
+    static LOADING: AtomicBool = AtomicBool::new(false);
+    let (first, check) = match &*WIN_SETTINGS.lock().unwrap() {
+        Some((t, _, _)) => (false, t.elapsed() > APPS_FRESH),
+        None => (true, false),
+    };
+    if (first || check) && !LOADING.swap(true, Ordering::SeqCst) {
+        if let Some((t, _, _)) = WIN_SETTINGS.lock().unwrap().as_mut() {
+            *t = Instant::now(); // checked now: the next look is in ten minutes
+        }
+        std::thread::spawn(move || {
+            #[cfg(windows)]
+            let changed = {
+                let now = block_win::settings_index::index_file().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+                WIN_SETTINGS.lock().unwrap().as_ref().map_or(true, |(_, m, _)| *m != now)
+            };
+            #[cfg(not(windows))]
+            let changed = true;
+            if changed {
+                let (mtime, v) = read_win_settings();
+                *WIN_SETTINGS.lock().unwrap() = Some((Instant::now(), mtime, v));
+            }
+            LOADING.store(false, Ordering::SeqCst);
+        });
+    }
+    if first {
+        // like the apps: the first search waits a little for the list, then goes on without it
+        for _ in 0..40 {
+            if WIN_SETTINGS.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    WIN_SETTINGS.lock().unwrap().as_ref().map(|(_, _, v)| v.clone()).unwrap_or_default()
+}
+
 /// Everything that can be launched (used to look an id up).
 fn all_entries() -> Vec<Entry> {
     let mut v = apps();
     v.extend(static_entries());
+    v.extend(win_settings());
     v
 }
 
@@ -257,6 +326,9 @@ fn shown_entries() -> Vec<Entry> {
             _ => extra.push(e),
         }
     }
+    // Windows' own settings, except where a built-in entry already has that name (it has the better aliases)
+    let taken: std::collections::HashSet<String> = extra.iter().chain(v.iter()).map(|e| e.name.to_lowercase()).collect();
+    extra.extend(win_settings().into_iter().filter(|w| !taken.contains(&w.name.to_lowercase())));
     v.extend(extra);
     v
 }
@@ -309,17 +381,18 @@ pub fn search(query: &str, settings: &Value, limit: usize) -> Vec<Hit> {
         return Vec::new();
     }
     let words: Vec<&str> = q.split_whitespace().collect();
-    let mut hits: Vec<Hit> = shown_entries()
+    let mut hits: Vec<(Hit, Entry)> = shown_entries()
         .into_iter()
         .filter_map(|e| {
             let s = score(&e, &q, &words)?;
             let used = usage_of(settings, &e.id).min(25);
-            Some(Hit { score: s + used * 3, label: label(e.kind).into(), kind: e.kind.into(), name: e.name, id: e.id })
+            Some((Hit { score: s + used * 3, label: label(e.kind).into(), kind: e.kind.into(), name: e.name.clone(), id: e.id.clone(), has_file: false }, e))
         })
         .collect();
-    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.len().cmp(&b.name.len())).then_with(|| a.name.cmp(&b.name)));
+    hits.sort_by(|(a, _), (b, _)| b.score.cmp(&a.score).then_with(|| a.name.len().cmp(&b.name.len())).then_with(|| a.name.cmp(&b.name)));
     hits.truncate(limit);
-    hits
+    // only for the few shown: it looks at the disk
+    hits.into_iter().map(|(h, e)| Hit { has_file: has_file(&e), ..h }).collect()
 }
 
 /// The address and arguments behind a hit id, or `None` when it is not in the catalog.
@@ -387,16 +460,45 @@ mod tests {
     }
 
     #[test]
+    fn folders_have_plain_names_and_are_still_found_as_folders() {
+        assert!(CATALOG.iter().filter(|r| r.0 == F).all(|r| !r.1.ends_with(" folder")), "a folder name still ends in \" folder\"");
+        assert_eq!(names("downloads")[0], "Downloads");
+        assert!(names("downloads folder").contains(&"Downloads".to_string()));
+        assert!(names("startup folder").contains(&"Startup".to_string()));
+        // the ids come from the target, so counts of earlier use still apply
+        assert!(resolve("folder:shell:Downloads").is_some());
+    }
+
+    #[test]
+    fn only_apps_say_they_have_a_file() {
+        for q in ["settings", "network", "downloads", "task manager"] {
+            for h in search(q, &json!({}), 8) {
+                assert!(h.kind == "app" || !h.has_file, "{} ({}) says it has a file", h.name, h.kind);
+            }
+        }
+    }
+
+    /// What the quick window lists for a few searches on this PC: `cargo test -p block-service -- --ignored launcher_sample --nocapture`
+    #[test]
+    #[ignore]
+    fn launcher_sample() {
+        for q in ["louder", "network connections", "proxy", "mouse pointer", "mic", "uninstall", "night light", "default apps", "environment"] {
+            let hits = search(q, &json!({}), 5);
+            println!("{q:20} -> {}", hits.iter().map(|h| format!("{} [{}] ({})", h.name, h.label, resolve(&h.id).map(|(t, p)| format!("{t} {p}")).unwrap_or_default().trim())).collect::<Vec<_>>().join(" | "));
+        }
+    }
+
+    #[test]
     fn launched_things_rise() {
         let mut st = json!({});
-        let before = names("cal")[0].clone();
+        // the id the list really shows for Notepad (the Start menu app takes over the built-in entry where there is one)
+        let id = search("notepad", &st, 8).into_iter().find(|h| h.name == "Notepad").expect("Notepad is listed").id;
         for _ in 0..5 {
-            note_use(&mut st, "tool:notepad.exe");
+            note_use(&mut st, &id);
         }
         let hits = search("pad", &st, 8);
-        assert_eq!(hits[0].name, "Notepad");
-        assert_eq!(usage_of(&st, "tool:notepad.exe"), 5);
-        let _ = before;
+        assert_eq!(hits[0].name, "Notepad", "{hits:?}");
+        assert_eq!(usage_of(&st, &id), 5);
     }
 
     #[test]

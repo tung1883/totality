@@ -441,6 +441,15 @@ pub fn reveal_in_main(app: &AppHandle, hit: Value) {
     let _ = app.emit_to("main", "main:reveal", hit);
 }
 
+/// Carry on in the main window with a search hit: show it there, then run `action` on it (`copyto`, `moveto`: the
+/// main window's destination picker, which a quick window that hides when it loses focus cannot host).
+#[tauri::command]
+pub fn act_in_main(app: AppHandle, hit: Value, action: String) {
+    hide_quick(&app);
+    show_main(&app);
+    let _ = app.emit_to("main", "main:act", json!({ "hit": hit, "action": action }));
+}
+
 /// Start the query endpoint (named pipe) for other programs: see `block-service/src/api.rs`.
 #[cfg(windows)]
 pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<block_win::pipe::PipeServer> {
