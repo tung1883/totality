@@ -311,7 +311,7 @@ impl Rclone {
         let Some(d) = &self.daemon else { return Ok(None) };
         cancel.check()?;
         static N: AtomicU64 = AtomicU64::new(0);
-        let group = format!("block-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+        let group = format!("totality-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
         params["_async"] = Value::Bool(true);
         params["_group"] = Value::String(group.clone());
         params["_config"] = serde_json::json!({"IgnoreTimes": true});

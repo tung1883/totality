@@ -321,7 +321,7 @@ mod tests {
     use std::process::Command;
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("block-walk-{tag}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("totality-walk-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p

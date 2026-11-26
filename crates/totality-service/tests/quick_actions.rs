@@ -18,7 +18,7 @@ impl Drop for Env {
 }
 
 fn setup(tag: &str) -> Env {
-    let dir = std::env::temp_dir().join(format!("block-qa-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("totality-qa-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("files")).unwrap();
     std::fs::write(dir.join("files").join("notes.txt"), b"x").unwrap();
     let events: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();

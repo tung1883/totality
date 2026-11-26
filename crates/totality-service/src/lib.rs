@@ -4112,7 +4112,7 @@ mod copy_into_itself_tests {
 
     #[test]
     fn moving_inside_a_drive_is_a_rename() {
-        let tmp = std::env::temp_dir().join(format!("block-move-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("totality-move-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("a/dir")).unwrap();
         std::fs::create_dir_all(tmp.join("b")).unwrap();

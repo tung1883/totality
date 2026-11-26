@@ -214,7 +214,7 @@ mod tests {
     /// the pending read must survive that thread (it used to be aborted, which looked like "events lost").
     #[test]
     fn watch_started_on_a_short_lived_thread_keeps_working() {
-        let root = std::env::temp_dir().join(format!("block-watch-thread-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("totality-watch-thread-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let (tx, rx) = mpsc::channel();
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn reports_create_modify_rename_remove_and_nested_paths() {
-        let root = std::env::temp_dir().join(format!("block-watch-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("totality-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let (tx, rx) = mpsc::channel();

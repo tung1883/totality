@@ -1317,7 +1317,7 @@ mod tests {
         i.set_meta(a, u32::MAX as u64, 1);
         assert_eq!(i.meta(a).0, u32::MAX as u64);
         // save / load keeps them
-        let f = std::env::temp_dir().join(format!("block-big-{}.bin", std::process::id()));
+        let f = std::env::temp_dir().join(format!("totality-big-{}.bin", std::process::id()));
         i.save(&f).unwrap();
         let j = Index::load(&f).unwrap();
         let _ = std::fs::remove_file(&f);
