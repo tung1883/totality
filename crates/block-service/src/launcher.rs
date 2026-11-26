@@ -155,6 +155,17 @@ pub struct Hit {
     /// the short type label shown in the list
     pub label: String,
     pub score: i64,
+    /// an app with a file on disk (so "Open file location" can show it; Store apps have none)
+    pub has_file: bool,
+}
+
+#[cfg(windows)]
+fn has_file(e: &Entry) -> bool {
+    e.kind == "app" && block_win::actions::app_file(&e.target).is_some()
+}
+#[cfg(not(windows))]
+fn has_file(_e: &Entry) -> bool {
+    false
 }
 
 #[derive(Clone)]
@@ -369,17 +380,18 @@ pub fn search(query: &str, settings: &Value, limit: usize) -> Vec<Hit> {
         return Vec::new();
     }
     let words: Vec<&str> = q.split_whitespace().collect();
-    let mut hits: Vec<Hit> = shown_entries()
+    let mut hits: Vec<(Hit, Entry)> = shown_entries()
         .into_iter()
         .filter_map(|e| {
             let s = score(&e, &q, &words)?;
             let used = usage_of(settings, &e.id).min(25);
-            Some(Hit { score: s + used * 3, label: label(e.kind).into(), kind: e.kind.into(), name: e.name, id: e.id })
+            Some((Hit { score: s + used * 3, label: label(e.kind).into(), kind: e.kind.into(), name: e.name.clone(), id: e.id.clone(), has_file: false }, e))
         })
         .collect();
-    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.len().cmp(&b.name.len())).then_with(|| a.name.cmp(&b.name)));
+    hits.sort_by(|(a, _), (b, _)| b.score.cmp(&a.score).then_with(|| a.name.len().cmp(&b.name.len())).then_with(|| a.name.cmp(&b.name)));
     hits.truncate(limit);
-    hits
+    // only for the few shown: it looks at the disk
+    hits.into_iter().map(|(h, e)| Hit { has_file: has_file(&e), ..h }).collect()
 }
 
 /// The address and arguments behind a hit id, or `None` when it is not in the catalog.
@@ -444,6 +456,15 @@ mod tests {
     fn a_prefix_of_the_name_beats_a_word_in_the_aliases() {
         let n = names("power");
         assert!(n[0].starts_with("Power"), "{n:?}");
+    }
+
+    #[test]
+    fn only_apps_say_they_have_a_file() {
+        for q in ["settings", "network", "downloads", "task manager"] {
+            for h in search(q, &json!({}), 8) {
+                assert!(h.kind == "app" || !h.has_file, "{} ({}) says it has a file", h.name, h.kind);
+            }
+        }
     }
 
     /// What the quick window lists for a few searches on this PC: `cargo test -p block-service -- --ignored launcher_sample --nocapture`

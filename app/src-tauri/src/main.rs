@@ -276,6 +276,43 @@ fn open_item(s: St, location: String, path: String, name: String, with: bool) ->
     s.svc.open_item(&location, &path, &name, with)
 }
 
+// -- the quick window's action list ------------------------------------------------------------------------
+#[tauri::command(async)]
+fn run_item_as_admin(s: St, location: String, path: String, name: String) -> SResult<()> {
+    s.svc.run_item_as_admin(&location, &path, &name)
+}
+
+#[tauri::command(async)]
+fn edit_item(s: St, location: String, path: String, name: String) -> SResult<()> {
+    s.svc.edit_item(&location, &path, &name)
+}
+
+/// With `name`, its folder opens with it selected; without, the folder `path` itself opens.
+#[tauri::command(async)]
+fn show_in_explorer(s: St, location: String, path: String, name: Option<String>) -> SResult<()> {
+    s.svc.show_in_explorer(&location, &path, name.as_deref())
+}
+
+#[tauri::command(async)]
+fn open_terminal(s: St, location: String, path: String, admin: bool) -> SResult<()> {
+    s.svc.open_terminal(&location, &path, admin)
+}
+
+#[tauri::command(async)]
+fn copy_files_to_clipboard(s: St, location: String, path: String, names: Vec<String>) -> SResult<()> {
+    s.svc.copy_files_to_clipboard(&location, &path, &names)
+}
+
+#[tauri::command(async)]
+fn launcher_target(s: St, id: String) -> SResult<String> {
+    s.svc.launcher_target(&id)
+}
+
+#[tauri::command(async)]
+fn launcher_show_location(s: St, id: String) -> SResult<()> {
+    s.svc.launcher_show_location(&id)
+}
+
 #[tauri::command(async)]
 fn open_with_apps(s: St, name: String, all: Option<bool>) -> SResult<Value> {
     s.svc.open_with_apps(&name, all.unwrap_or(false))
@@ -595,6 +632,13 @@ fn main() {
             search_page,
             read_bytes,
             open_item,
+            run_item_as_admin,
+            edit_item,
+            show_in_explorer,
+            open_terminal,
+            copy_files_to_clipboard,
+            launcher_target,
+            launcher_show_location,
             recycle_bin_status,
             list_recycle_bin,
             recycle_bin_restore,

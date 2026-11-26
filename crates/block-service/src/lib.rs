@@ -1603,6 +1603,138 @@ impl Service {
         }
     }
 
+    /// The real path of an item on a PC drive, which must exist: the quick window's actions (run as administrator,
+    /// Explorer, terminal, clipboard) only make sense for files Windows itself can reach.
+    fn pc_item(location: &str, path: &str, name: &str) -> SResult<PathBuf> {
+        let Loc::Pc(d) = parse_loc(location)? else {
+            return Err(ServiceError::new("Unsupported", "only for files on this PC"));
+        };
+        let p = Self::pc_path(&d, &join(&clean_rel(path)?, name))?;
+        if !p.exists() {
+            return Err(ServiceError::new("NotFound", "it is no longer there"));
+        }
+        Ok(p)
+    }
+
+    /// Start a program, script or shortcut on this PC as administrator (Windows asks first).
+    pub fn run_item_as_admin(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            use block_win::actions;
+            if !actions::admin_eligible(name) {
+                return Err(ServiceError::new("Unsupported", "this kind of file cannot be run as administrator"));
+            }
+            let (file, params) = actions::admin_command(&Self::pc_item(location, path, name)?);
+            block_win::shell::execute("runas", &file, (!params.is_empty()).then_some(params.as_str())).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Open a file for editing: its type's "edit" action, else Notepad.
+    pub fn edit_item(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        #[cfg(windows)]
+        {
+            let p = Self::pc_item(location, path, name)?.to_string_lossy().into_owned();
+            block_win::shell::execute("edit", &p, None).or_else(|_| block_win::shell::execute("", "notepad.exe", Some(&format!("\"{p}\"")))).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (location, path, name);
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Show an item in Explorer: with `name`, its folder opens with it selected; without, the folder `path` opens.
+    pub fn show_in_explorer(&self, location: &str, path: &str, name: Option<&str>) -> SResult<()> {
+        let p = match name {
+            Some(n) => Self::pc_item(location, path, n)?,
+            None => {
+                let (dir, last) = path.rsplit_once('/').unwrap_or(("", path));
+                if last.is_empty() {
+                    match parse_loc(location)? {
+                        Loc::Pc(d) => Self::pc_path(&d, "")?,
+                        _ => return Err(ServiceError::new("Unsupported", "only for folders on this PC")),
+                    }
+                } else {
+                    Self::pc_item(location, dir, last)?
+                }
+            }
+        };
+        #[cfg(windows)]
+        {
+            block_win::actions::show_in_explorer(&p, name.is_some()).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = p;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Open a terminal in the folder `path` (Windows Terminal when installed, else PowerShell), as administrator if asked.
+    pub fn open_terminal(&self, location: &str, path: &str, admin: bool) -> SResult<()> {
+        let Loc::Pc(d) = parse_loc(location)? else {
+            return Err(ServiceError::new("Unsupported", "only for folders on this PC"));
+        };
+        let dir = Self::pc_path(&d, &clean_rel(path)?)?;
+        if !dir.is_dir() {
+            return Err(ServiceError::new("NotFound", "that folder is no longer there"));
+        }
+        #[cfg(windows)]
+        {
+            use block_win::actions;
+            let (file, params) = actions::terminal_command(&dir.to_string_lossy(), actions::has_windows_terminal());
+            block_win::shell::execute(if admin { "runas" } else { "" }, &file, Some(&params)).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = admin;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Put files of one folder on the Windows clipboard, so Explorer's Paste (or a mail, a chat) copies them.
+    pub fn copy_files_to_clipboard(&self, location: &str, path: &str, names: &[String]) -> SResult<()> {
+        if names.is_empty() {
+            return Err(ServiceError::new("Unsupported", "nothing to copy"));
+        }
+        let paths = names.iter().map(|n| Self::pc_item(location, path, n)).collect::<SResult<Vec<_>>>()?;
+        #[cfg(windows)]
+        {
+            block_win::actions::set_clipboard_files(&paths).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = paths;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// What a launcher entry opens (`ms-settings:network-proxy`, `ncpa.cpl`, with its arguments), for "Copy link".
+    pub fn launcher_target(&self, id: &str) -> SResult<String> {
+        let (t, p) = launcher::resolve(id).ok_or_else(|| ServiceError::new("NotFound", "that item is no longer in the list"))?;
+        Ok(if p.is_empty() { t } else { format!("{t} {p}") })
+    }
+
+    /// Show the file of a Start menu app in Explorer ("Open file location").
+    pub fn launcher_show_location(&self, id: &str) -> SResult<()> {
+        let (target, _) = launcher::resolve(id).ok_or_else(|| ServiceError::new("NotFound", "that item is no longer in the list"))?;
+        #[cfg(windows)]
+        {
+            let file = block_win::actions::app_file(&target).ok_or_else(|| ServiceError::new("NotFound", "this app has no file to show (a Store app)"))?;
+            block_win::actions::show_in_explorer(&file, true).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = target;
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
     /// A path on this PC for the item: the file itself on a PC drive, else a fresh read-only copy in the temp folder.
     #[cfg(windows)]
     fn local_file(&self, location: &str, path: &str, name: &str) -> SResult<(PathBuf, bool)> {
