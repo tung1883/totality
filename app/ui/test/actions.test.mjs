@@ -35,9 +35,9 @@ test('a file that is not on this PC has no Windows-only actions', () => {
 
 test('a folder', () => {
   const h = { location: 'pc:D:', path: 'manhwa', name: 'manhwa', is_dir: true };
-  assert.deepEqual(ids(h, PC), ['block', 'explorer', 'terminal', 'terminaladmin', 'search', 'copypath', 'copyname', 'rename', 'moveto', 'copyto', 'delete', 'winmenu', 'props']);
+  assert.deepEqual(ids(h, PC), ['block', 'explorer', 'terminal', 'terminaladmin', 'search', 'copypath', 'copyname', 'rename', 'moveto', 'copyto', 'delete', 'pin', 'winmenu', 'props']);
   assert.equal(QA.actionsFor(h, PC)[0].kb, 'Enter'); // a folder's Enter opens it in Block
-  assert.deepEqual(ids({ ...h, location: 'disk:1:2' }, { pc: false }), ['block', 'search', 'copypath', 'copyname', 'props']);
+  assert.deepEqual(ids({ ...h, location: 'disk:1:2' }, { pc: false }), ['block', 'search', 'copypath', 'copyname', 'pin', 'props']); // pins work on any disk
 });
 
 test('apps, tools, Control Panel items, settings, folders, Block and the run row', () => {
@@ -107,4 +107,34 @@ test('the Windows menu as actions', () => {
   ]);
   assert.deepEqual(acts[1].sub, [{ id: 3, label: 'Specific people…' }]);
   assert.deepEqual(QA.shellActions(null), []);
+});
+
+test('a folder in the sidebar can be taken off it, one that is not can be added', () => {
+  const h = { location: 'pc:D:', path: 'manhwa', name: 'manhwa', is_dir: true };
+  assert.ok(ids(h, PC).includes('pin') && !ids(h, PC).includes('unpin'));
+  assert.ok(ids(h, { ...PC, pinned: true }).includes('unpin') && !ids(h, { ...PC, pinned: true }).includes('pin'));
+  assert.ok(!ids(file('notes.txt'), PC).includes('pin')); // files are not pinned
+});
+
+test("a shortcut's target folder, for shortcuts on this PC only", () => {
+  assert.ok(ids(file('App.LNK'), PC).includes('target'));
+  assert.ok(!ids(file('notes.txt'), PC).includes('target'));
+  assert.ok(!ids(file('App.lnk', { location: 'cloud:1' }), { pc: false }).includes('target'));
+});
+
+test('habits are remembered per kind of item', () => {
+  assert.equal(QA.usageKey(file('Setup.EXE')), 'file:exe');
+  assert.equal(QA.usageKey(file('noext')), 'file:-');
+  assert.equal(QA.usageKey({ location: 'pc:D:', path: 'x', name: 'x.y', is_dir: true }), 'folder');
+  assert.equal(QA.usageKey({ launch: true, kind: 'app' }), 'app');
+});
+
+test('the list starts on the action used most for this kind of item, from the second use on', () => {
+  const list = QA.actionsFor(file('setup.exe'), PC), at = id => list.findIndex(x => x.id === id);
+  assert.equal(QA.preferredIndex(list, undefined), 0);
+  assert.equal(QA.preferredIndex(list, { admin: 1 }), 0); // once is not a habit
+  assert.equal(QA.preferredIndex(list, { admin: 2 }), at('admin'));
+  assert.equal(QA.preferredIndex(list, { admin: 3, explorer: 5 }), at('explorer'));
+  assert.equal(QA.preferredIndex(list, { admin: 4, explorer: 4 }), at('admin')); // a tie: the earlier one
+  assert.equal(QA.preferredIndex(list, { gone: 9 }), 0); // an action this item does not have
 });

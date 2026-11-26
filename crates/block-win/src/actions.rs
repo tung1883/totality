@@ -135,6 +135,63 @@ fn known_folder(_guid: &str) -> Option<PathBuf> {
     None
 }
 
+/// What a shortcut (`.lnk`) points to, through Windows' own shortcut reader (`IShellLinkW`), so environment variables
+/// and moved targets resolve as in Explorer. `None` when it points to no file (a URL, a Control Panel item...).
+#[cfg(windows)]
+pub fn shortcut_target(lnk: &Path) -> Option<PathBuf> {
+    use std::ffi::c_void;
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx};
+    const CLSID_SHELL_LINK: GUID = GUID { data1: 0x00021401, data2: 0, data3: 0, data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+    const IID_SHELL_LINK_W: GUID = GUID { data1: 0x000214F9, data2: 0, data3: 0, data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+    const IID_PERSIST_FILE: GUID = GUID { data1: 0x0000010B, data2: 0, data3: 0, data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+    #[repr(C)]
+    struct LinkVtbl {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        add_ref: usize,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_path: unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
+    }
+    #[repr(C)]
+    struct PersistVtbl {
+        query_interface: usize,
+        add_ref: usize,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_class_id: usize,
+        is_dirty: usize,
+        load: unsafe extern "system" fn(*mut c_void, *const u16, u32) -> i32,
+    }
+    unsafe {
+        CoInitializeEx(std::ptr::null(), 0x2);
+        let mut link: *mut c_void = std::ptr::null_mut();
+        if CoCreateInstance(&CLSID_SHELL_LINK, std::ptr::null_mut(), 1 /* CLSCTX_INPROC_SERVER */, &IID_SHELL_LINK_W, &mut link) < 0 || link.is_null() {
+            return None;
+        }
+        let lv = *(link as *const *const LinkVtbl);
+        let mut pf: *mut c_void = std::ptr::null_mut();
+        let mut out = None;
+        if ((*lv).query_interface)(link, &IID_PERSIST_FILE, &mut pf) >= 0 && !pf.is_null() {
+            let pv = *(pf as *const *const PersistVtbl);
+            let w: Vec<u16> = lnk.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+            if ((*pv).load)(pf, w.as_ptr(), 0 /* STGM_READ */) >= 0 {
+                let mut buf = vec![0u16; 1024];
+                // SLGP_UNCPRIORITY (2): a network target as \\server\share rather than a mapped letter
+                if ((*lv).get_path)(link, buf.as_mut_ptr(), buf.len() as i32, std::ptr::null_mut(), 2) == 0 {
+                    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    out = (n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n])));
+                }
+            }
+            ((*pv).release)(pf);
+        }
+        ((*lv).release)(link);
+        out
+    }
+}
+#[cfg(not(windows))]
+pub fn shortcut_target(_lnk: &Path) -> Option<PathBuf> {
+    None
+}
+
 /// Open the folder holding `path` in Explorer with it selected; a folder itself is simply opened.
 #[cfg(windows)]
 pub fn show_in_explorer(path: &Path, select: bool) -> Result<(), String> {
@@ -309,6 +366,32 @@ mod tests {
             assert_eq!(got, files);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Start menu's own shortcuts: most point to a file that exists (some, to programs since removed, do not).
+    #[cfg(windows)]
+    #[test]
+    fn shortcuts_of_the_start_menu_resolve() {
+        let Some(root) = std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")) else { return };
+        let mut stack = vec![root];
+        let (mut lnks, mut ok) = (0, 0);
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                    lnks += 1;
+                    if shortcut_target(&p).is_some_and(|t| t.exists()) {
+                        ok += 1;
+                    }
+                }
+            }
+        }
+        if lnks > 0 {
+            assert!(ok * 2 >= lnks, "only {ok} of {lnks} Start menu shortcuts resolved to an existing file");
+        }
+        assert!(shortcut_target(Path::new(r"C:\no\such\file.lnk")).is_none());
     }
 
     #[cfg(windows)]

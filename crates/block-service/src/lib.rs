@@ -1214,8 +1214,92 @@ impl Service {
         Ok(v)
     }
 
-    /// Standard user folders and cloud sync folders (MEGA, OneDrive...), as a drive location plus folder path.
+    /// Folders pinned to Block's sidebar (`sidebar.pins` in settings.json): `{location, path: [..], label, kind: "pin"}`,
+    /// in the order they were added.
+    pub fn pins(&self) -> Vec<Value> {
+        let st = self.get_settings();
+        let list = st.pointer("/sidebar/pins").and_then(Value::as_array).cloned().unwrap_or_default();
+        list.iter()
+            .filter_map(|p| {
+                let location = p.get("location")?.as_str()?;
+                let path = p.get("path")?.as_str().unwrap_or("");
+                let parts: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+                let label = parts.last().map(|s| s.to_string()).unwrap_or_else(|| index_root(location).to_string());
+                Some(json!({"label": label, "location": location, "path": parts, "kind": "pin", "icon": null}))
+            })
+            .collect()
+    }
+
+    /// Pin a folder to the sidebar. False when it is pinned already. A folder on this PC must exist.
+    pub fn add_pin(&self, location: &str, path: &str) -> SResult<bool> {
+        let rel = clean_rel(path)?;
+        if let Loc::Pc(d) = parse_loc(location)? {
+            if !Self::pc_path(&d, &rel)?.is_dir() {
+                return Err(ServiceError::new("NotFound", "that folder is no longer there"));
+            }
+        }
+        let mut st = self.get_settings();
+        if !st.is_object() {
+            st = json!({});
+        }
+        if !st["sidebar"].is_object() {
+            st["sidebar"] = json!({});
+        }
+        if !st["sidebar"]["pins"].is_array() {
+            st["sidebar"]["pins"] = json!([]);
+        }
+        let same = |p: &Value| p["location"].as_str() == Some(location) && p["path"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&rel));
+        let pins = st["sidebar"]["pins"].as_array_mut().unwrap();
+        if pins.iter().any(same) {
+            return Ok(false);
+        }
+        pins.push(json!({"location": location, "path": rel}));
+        self.write_settings(&st)?;
+        self.emit("sidebar:changed", json!({}));
+        Ok(true)
+    }
+
+    /// Take a folder off the sidebar (nothing happens to the folder itself).
+    pub fn remove_pin(&self, location: &str, path: &str) -> SResult<()> {
+        let rel = clean_rel(path)?;
+        let mut st = self.get_settings();
+        if let Some(pins) = st.pointer_mut("/sidebar/pins").and_then(Value::as_array_mut) {
+            pins.retain(|p| !(p["location"].as_str() == Some(location) && p["path"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&rel))));
+            self.write_settings(&st)?;
+            self.emit("sidebar:changed", json!({}));
+        }
+        Ok(())
+    }
+
+    /// Show what a shortcut on this PC points to, in Explorer with it selected (Explorer's "Open file location").
+    pub fn show_shortcut_target(&self, location: &str, path: &str, name: &str) -> SResult<()> {
+        if !name.to_ascii_lowercase().ends_with(".lnk") {
+            return Err(ServiceError::new("Unsupported", "only shortcuts (.lnk) have a target"));
+        }
+        let lnk = Self::pc_item(location, path, name)?;
+        let target = block_win::actions::shortcut_target(&lnk).ok_or_else(|| ServiceError::new("NotFound", "this shortcut does not point to a file"))?;
+        if !target.exists() {
+            return Err(ServiceError::new("NotFound", format!("its target is no longer there: {}", target.display())));
+        }
+        #[cfg(windows)]
+        {
+            block_win::actions::show_in_explorer(&target, true).map_err(|m| ServiceError::new("Io", m))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(ServiceError::new("Unsupported", "Windows-only"))
+        }
+    }
+
+    /// Standard user folders and cloud sync folders (MEGA, OneDrive...), as a drive location plus folder path, then
+    /// the folders pinned in Block.
     pub fn quick_access(&self) -> Vec<Value> {
+        let mut out = self.quick_access_windows();
+        out.extend(self.pins());
+        out
+    }
+
+    fn quick_access_windows(&self) -> Vec<Value> {
         #[cfg(windows)]
         {
             block_win::places::quick_access()
@@ -3717,6 +3801,21 @@ impl Service {
                 }
             }
         }
+        // the sidebar's pins are changed only through add_pin / remove_pin: a page's copy of them may be older (the
+        // quick window pinned something since), so the one on disk always wins
+        if v.is_object() {
+            match old.get("sidebar") {
+                Some(s) => v["sidebar"] = s.clone(),
+                None => {
+                    v.as_object_mut().unwrap().remove("sidebar");
+                }
+            }
+        }
+        self.write_settings(&v)
+    }
+
+    /// Save the settings as they are (the service's own changes, which need no protecting from older copies).
+    fn write_settings(&self, v: &Value) -> SResult<()> {
         let tmp = self.inner.dir.join("settings.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| ServiceError::new("Apfs", e.to_string()))?)?;
         std::fs::rename(tmp, self.inner.dir.join("settings.json"))?;

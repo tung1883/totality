@@ -303,6 +303,22 @@ fn copy_files_to_clipboard(s: St, location: String, path: String, names: Vec<Str
     s.svc.copy_files_to_clipboard(&location, &path, &names)
 }
 
+/// Pin a folder to Block's sidebar (false: it was pinned already).
+#[tauri::command(async)]
+fn add_pin(s: St, location: String, path: String) -> SResult<bool> {
+    s.svc.add_pin(&location, &path)
+}
+
+#[tauri::command(async)]
+fn remove_pin(s: St, location: String, path: String) -> SResult<()> {
+    s.svc.remove_pin(&location, &path)
+}
+
+#[tauri::command(async)]
+fn show_shortcut_target(s: St, location: String, path: String, name: String) -> SResult<()> {
+    s.svc.show_shortcut_target(&location, &path, &name)
+}
+
 #[tauri::command(async)]
 fn launcher_target(s: St, id: String) -> SResult<String> {
     s.svc.launcher_target(&id)
@@ -639,6 +655,9 @@ fn main() {
             copy_files_to_clipboard,
             launcher_target,
             launcher_show_location,
+            add_pin,
+            remove_pin,
+            show_shortcut_target,
             recycle_bin_status,
             list_recycle_bin,
             recycle_bin_restore,

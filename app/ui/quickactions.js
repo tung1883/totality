@@ -16,8 +16,8 @@
   const changeActions = () => [a('rename', 'Rename', 'change'), a('moveto', 'Move to…', 'change'), a('copyto', 'Copy to…', 'change'), a('delete', 'Delete', 'change', true)];
 
   /* The actions of result `h`, in order. `env`: { pc (the item is on this PC), canPreview (the file viewer shows it),
-     folderPath (a launcher folder's real path, '' for This PC and the Recycle Bin) }. Actions that cannot apply are
-     left out rather than shown greyed. */
+     folderPath (a launcher folder's real path, '' for This PC and the Recycle Bin), pinned (the folder is in Block's
+     sidebar) }. Actions that cannot apply are left out rather than shown greyed. */
   function actionsFor(h, env = {}) {
     if (!h) return [];
     if (h.launch) return launchActions(h, env);
@@ -27,7 +27,9 @@
       if (pc) out.push(a('explorer', 'Open in Explorer', 'open'), a('terminal', 'Open terminal here', 'open'), a('terminaladmin', 'Open terminal here as administrator', 'open'));
       out.push(a('search', 'Search in this folder', 'look'));
       out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'));
-      if (pc) out.push(...changeActions(), a('winmenu', 'Windows menu…', 'more'));
+      if (pc) out.push(...changeActions());
+      out.push(env.pinned ? a('unpin', "Remove from Block's sidebar", 'more') : a('pin', "Add to Block's sidebar", 'more'));
+      if (pc) out.push(a('winmenu', 'Windows menu…', 'more'));
       out.push(a('props', 'Properties', 'more'));
       out[0].kb = 'Enter'; // a folder's Enter opens it in Block
       return out;
@@ -39,6 +41,7 @@
     if (env.canPreview) out.push(a('preview', 'Preview', 'look'));
     out.push(a('block', 'Show in Block', 'look'));
     if (pc) out.push(a('explorer', 'Show in Explorer', 'look'));
+    if (pc && ext === 'lnk') out.push(a('target', "Open target's folder", 'look'));
     out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'), a('copydir', 'Copy folder path', 'copy'));
     if (pc) out.push(a('copyfile', 'Copy file', 'copy'), ...changeActions(), a('winmenu', 'Windows menu…', 'more'));
     out.push(a('props', 'Properties', 'more'));
@@ -173,7 +176,19 @@
     return out;
   }
 
-  const api = { actionsFor, filterActions, resolveShortcut, shortcutOf, keyEffect, moveIndex, folderQuery, renameSelection, shellActions, KB, ADMIN_EXT, TEXT_EXT };
+  /* Which kind of item an action was used on, for remembering habits: a file by its type (.exe and .txt are used
+     differently), a folder, or a launcher entry by its kind (app, setting...) */
+  const usageKey = h => (h.launch ? h.kind : h.is_dir ? 'folder' : 'file:' + (extOf(h.name) || '-'));
+
+  /* The action the list starts on: the one used most on this kind of item (`counts`: id -> times), once it has been
+     used at least twice; else the first. The order of the list never changes, only where the highlight starts. */
+  function preferredIndex(list, counts) {
+    let best = 0, top = 1;
+    (list || []).forEach((x, i) => { const n = (counts && counts[x.id]) || 0; if (n > top) { top = n; best = i; } });
+    return best;
+  }
+
+  const api = { usageKey, preferredIndex, actionsFor, filterActions, resolveShortcut, shortcutOf, keyEffect, moveIndex, folderQuery, renameSelection, shellActions, KB, ADMIN_EXT, TEXT_EXT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.QA = api;
 })(typeof window !== 'undefined' ? window : globalThis);

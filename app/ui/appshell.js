@@ -79,13 +79,25 @@ function qaEnv(h) {
     pc: !h.launch && isPc(h.location),
     canPreview: !h.launch && !h.is_dir && !!(window.quickLookCan && window.quickLookCan(h.name)),
     folderPath: fh && !fh.special ? hitFull(fh) : '',
+    pinned: !h.launch && h.is_dir && (S.quick || []).some(q => q.kind === 'pin' && q.location === h.location && pstr(q.path).toLowerCase() === String(h.path).toLowerCase()),
   };
+}
+/* how often each action was used on each kind of item (this PC only: kept in the page's storage, shared by both windows) */
+const USE_KEY = 'block.qa.use';
+function actionUse() { try { return JSON.parse(localStorage.getItem(USE_KEY) || '{}') || {}; } catch (e) { return {}; } }
+function noteActionUse(h, id) {
+  if (id.startsWith('sh')) return; // the Windows menu's own entries change from item to item
+  try {
+    const all = actionUse(), k = QA.usageKey(h), m = all[k] || (all[k] = {});
+    m[id] = (m[id] || 0) + 1;
+    localStorage.setItem(USE_KEY, JSON.stringify(all));
+  } catch (e) { /* storage unavailable: no habits remembered */ }
 }
 function openPanel(h) {
   if (!h) return;
   const all = QA.actionsFor(h, qaEnv(h)), input = $('#search');
   if (!all.length) return;
-  QP = { hit: h, all, shown: all, idx: 0, filter: '', query: input.value, placeholder: input.placeholder, scroll: $('#list').scrollTop, mode: 'list', levels: [], title: '', session: null };
+  QP = { hit: h, all, shown: all, idx: QA.preferredIndex(all, actionUse()[QA.usageKey(h)]), filter: '', query: input.value, placeholder: input.placeholder, scroll: $('#list').scrollTop, mode: 'list', levels: [], title: '', session: null };
   input.value = ''; input.placeholder = `Actions for ${h.name}`;
   drawPanel(); input.focus();
 }
@@ -167,6 +179,7 @@ async function runAction(id, h) {
   const dir = h.launch ? '' : pstr(hitDir(h)), hide = () => call('hide_quick_window').catch(() => { });
   // these happen inside the list (F2 from the results opens it first)
   if (['rename', 'delete', 'winmenu'].includes(id) && (!QP || QP.hit !== h)) openPanel(h);
+  noteActionUse(h, id);
   try {
     if (id.startsWith('sh:')) { // an entry of the Windows menu: Windows runs it (it may open its own window)
       await call('shell_menu_invoke', { session: QP.session, id: +id.slice(3) }); return hide();
@@ -184,6 +197,13 @@ async function runAction(id, h) {
         return;
       }
       case 'delete': QP.mode = 'confirm'; $('#search').readOnly = true; return drawPanel();
+      case 'pin': case 'unpin': {
+        const added = id === 'pin' ? await call('add_pin', { location: h.location, path: h.path }) : (await call('remove_pin', { location: h.location, path: h.path }), false);
+        S.quick = await call('quick_access').catch(() => S.quick);
+        if (QP) { QP.all = QP.shown = QA.actionsFor(h, qaEnv(h)); QP.filter = ''; QP.idx = 0; $('#search').value = ''; drawPanel(); }
+        return toast(id === 'unpin' ? `“${h.name}” is off Block's sidebar` : added ? `“${h.name}” is in Block's sidebar` : `“${h.name}” was already in Block's sidebar`);
+      }
+      case 'target': await call('show_shortcut_target', { location: h.location, path: dir, name: h.name }); return hide();
       case 'moveto': case 'copyto': // the main window's destination picker (this window hides when it loses focus)
         return call('act_in_main', { hit: h, action: id });
       case 'winmenu': {
@@ -238,6 +258,7 @@ if (QUICK) {
   const focusSearch = q => { const s = $('#search'); if (q) { s.value = q; onSearchInput(); } s.focus(); s.select(); };
   // shown again: start from the results, not from an action list left open last time
   T.event.listen('quick:shown', e => { if (QP) closePanel(); focusSearch(e.payload && e.payload.query); });
+  T.event.listen('sidebar:changed', async () => { S.quick = await call('quick_access').catch(() => S.quick); }); // for "Add to / Remove from Block's sidebar"
   const current = () => S.results && S.results[S.rs.size ? Math.min(...S.rs) : 0];
   /* capture phase: these keys belong to the quick window, not to the page's own handlers. What each one does is decided
      by quickactions.js (keyEffect); this only carries it out. */
@@ -299,6 +320,8 @@ if (QUICK) {
 } else {
   /* the quick window asked for an item to be opened in this window */
   T.event.listen('main:reveal', e => { if (e.payload) reveal(e.payload); });
+  /* a folder was pinned or unpinned (here or in the search window): the sidebar shows it */
+  T.event.listen('sidebar:changed', async () => { S.quick = await call('quick_access').catch(() => S.quick); renderTree(); });
   /* the quick window handed over an action that needs this window: Move to / Copy to pick their destination here */
   T.event.listen('main:act', async e => {
     const p = e.payload || {}; if (!p.hit) return;

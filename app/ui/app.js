@@ -525,7 +525,7 @@ function renderTree() {
   const bin = S.recycleBin ? { recycleBin: true, full: S.recycleBin.count > 0, count: S.recycleBin.count } : null;
   /* Explorer's top group: cloud folders (MEGA, OneDrive...) first, then Desktop, Downloads... */
   const qo = quickOpts();
-  const quick = !qo.on ? [] : (S.quick || []).filter(q => S.locs.some(l => l.id === q.location) && (q.kind === 'cloud' ? qo.cloud : qo.folders));
+  const quick = !qo.on ? [] : (S.quick || []).filter(q => S.locs.some(l => l.id === q.location) && (q.kind === 'pin' || (q.kind === 'cloud' ? qo.cloud : qo.folders))); // pins: always, they were asked for
   if (!quick.length && bin) rows.push(bin);
   if (quick.length) {
     rows.push({ h: 'Quick access' });
@@ -534,14 +534,14 @@ function renderTree() {
       const key = 'qa:' + [q.location, ...q.path].join('/'), open = S.expanded.has(key);
       const qk = 's:' + kidKey(q.location, q.path), qv = fullVal.get(qk);
       if (qv === undefined) dirFull(qk, q.location, pstr(q.path)).then(v => { if (v) scheduleTree(); });
-      rows.push({ id: q.location, path: q.path, depth: 0, label: q.label, key, open, hasKids: true, icon: q.kind !== 'cloud' && qv ? folderFullIc() : q.icon ? shellIcon(q.icon).replace('class="ico"', 'class="ico sm"') || folderIc() : folderIc() });
+      rows.push({ id: q.location, path: q.path, depth: 0, label: q.label, key, open, hasKids: true, pin: q.kind === 'pin', icon: q.kind !== 'cloud' && qv ? folderFullIc() : q.icon ? shellIcon(q.icon).replace('class="ico"', 'class="ico sm"') || folderIc() : folderIc() });
       if (open) { loadKids(q.location, q.path); treeRows(q.location, q.path, 1, rows); }
     });
   }
   section('Disks', ['pc', 'apfs']); section('Cloud', ['cloud', 'pngstore', 'swarm']); section('Vaults', 'vera');
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.newVera ? `<div class="addrow" id="newVera" title="Make a new encrypted volume, or a hidden one"><span>＋</span>Create vault…</div>` : r.addVera ? `<div class="addrow" id="addVera" title="Open a vault file with its password"><span>＋</span>Open vault…</div>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     r.recycleBin ? `<div class="tn" id="sideRecycle"><span class="car"></span>${recycleBinIc(r.full)}<span class="lbl">Recycle bin</span>${r.full ? `<span class="free">${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'}</span>` : ''}</div>` :
-    `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}">
+    `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}"${r.pin ? ' data-pin="1"' : ''}>
      <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.dot || ''}${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
   const sr = $('#sideRecycle'); if (sr) { sr.classList.toggle('cur', !!S.recycleView); sr.onclick = openRecycleBin; sr.oncontextmenu = e => sideMenu(e, sr, null, []); }
   const ai = $('#addImg'); if (ai) ai.onclick = addImage;
@@ -1045,6 +1045,8 @@ function sideMenu(e, el, id, path) {
   if (id) rows.push(['copypath', 'Copy path']);
   if (id && isPc(id) && !path.length) rows.push(['rescan', 'Rescan this drive']);
   if (el.querySelector('.rm')) rows.push(['remove', 'Remove from the list']);
+  if (el.dataset.pin) rows.push(['unpin', 'Remove from sidebar']);
+  else if (id && path.length) rows.push(['pin', 'Add to sidebar']); // a folder of a disk: pin it to Quick access
   m.innerHTML = rows.map(([a, l]) => `<div data-a="${a}"><span>${l}</span></div>`).join('');
   m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(e.clientY, innerHeight - m.offsetHeight - 6)) + 'px'; m.scrollTop = 0;
   m.onclick = async ev => {
@@ -1056,6 +1058,12 @@ function sideMenu(e, el, id, path) {
     }
     else if (a === 'rescan') call('rebuild_index', { location: id }).then(() => toast('Rescanning ' + id.slice(3))).catch(fail);
     else if (a === 'remove') el.querySelector('.rm').click();
+    else if (a === 'pin' || a === 'unpin') { // the sidebar redraws itself when the service says the pins changed
+      try {
+        if (a === 'unpin') await call('remove_pin', { location: id, path: pstr(path) });
+        else if (!(await call('add_pin', { location: id, path: pstr(path) }))) toast('It is in the sidebar already');
+      } catch (err) { fail(err); }
+    }
   };
 }
 
