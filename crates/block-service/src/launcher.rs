@@ -141,10 +141,10 @@ const CATALOG: &[Row] = &[
     (F, "Documents", "documents folder my documents", "shell:Personal", ""),
     (F, "Desktop", "desktop folder", "shell:Desktop", ""),
     // Block itself (handled by the app window, not launched through the shell)
-    (B, "Open Block", "block file manager main window", "open", ""),
-    (B, "Block settings", "block preferences hotkey index", "settings", ""),
-    (B, "Rescan Block indexes", "rebuild search index refresh files", "rescan", ""),
-    (B, "Quit Block", "exit close block", "quit", ""),
+    (B, "Open Totality", "totality block file manager main window", "open", ""),
+    (B, "Totality settings", "totality block settings preferences hotkey index", "settings", ""),
+    (B, "Rescan Totality indexes", "rebuild search index refresh files", "rescan", ""),
+    (B, "Quit Totality", "exit close totality block", "quit", ""),
 ];
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -443,7 +443,7 @@ mod tests {
         assert!(names("wifi").contains(&"Wi-Fi settings".to_string()));
         assert!(names("device man").contains(&"Device Manager".to_string()));
         assert!(names("disk part").contains(&"Disk Management".to_string()));
-        assert_eq!(names("quit block")[0], "Quit Block");
+        assert_eq!(names("quit block")[0], "Quit Totality");
     }
 
     #[test]

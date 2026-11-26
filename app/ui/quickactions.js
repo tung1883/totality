@@ -23,12 +23,12 @@
     if (h.launch) return launchActions(h, env);
     const pc = !!env.pc, ext = extOf(h.name), out = [];
     if (h.is_dir) {
-      out.push(a('block', 'Open in Block', 'open'));
+      out.push(a('block', 'Open in Totality', 'open'));
       if (pc) out.push(a('explorer', 'Open in Explorer', 'open'), a('terminal', 'Open terminal here', 'open'), a('terminaladmin', 'Open terminal here as administrator', 'open'));
       out.push(a('search', 'Search in this folder', 'look'));
       out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'));
       if (pc) out.push(...changeActions());
-      out.push(env.pinned ? a('unpin', "Remove from Block's sidebar", 'more') : a('pin', "Add to Block's sidebar", 'more'));
+      out.push(env.pinned ? a('unpin', "Remove from Totality's sidebar", 'more') : a('pin', "Add to Totality's sidebar", 'more'));
       if (pc) out.push(a('winmenu', 'Windows menu…', 'more'));
       out.push(a('props', 'Properties', 'more'));
       out[0].kb = 'Enter'; // a folder's Enter opens it in Block
@@ -39,7 +39,7 @@
     if (pc) out.push(a('openwith', 'Open with…', 'open'));
     if (pc && TEXT_EXT.includes(ext)) out.push(a('edit', 'Edit', 'open'));
     if (env.canPreview) out.push(a('preview', 'Preview', 'look'));
-    out.push(a('block', 'Show in Block', 'look'));
+    out.push(a('block', 'Show in Totality', 'look'));
     if (pc) out.push(a('explorer', 'Show in Explorer', 'look'));
     if (pc && ext === 'lnk') out.push(a('target', "Open target's folder", 'look'));
     out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'), a('copydir', 'Copy folder path', 'copy'));
@@ -66,7 +66,7 @@
         out.push(a('open', 'Open', 'open'), a('copylink', 'Copy link', 'copy'));
         break;
       case 'folder':
-        out.push(a('open', 'Open in Block', 'open'), a('explorer', 'Open in Explorer', 'open'));
+        out.push(a('open', 'Open in Totality', 'open'), a('explorer', 'Open in Explorer', 'open'));
         if (env.folderPath) out.push(a('copypath', 'Copy path', 'copy'));
         break;
       case 'run':

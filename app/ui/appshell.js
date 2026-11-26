@@ -201,7 +201,7 @@ async function runAction(id, h) {
         const added = id === 'pin' ? await call('add_pin', { location: h.location, path: h.path }) : (await call('remove_pin', { location: h.location, path: h.path }), false);
         S.quick = await call('quick_access').catch(() => S.quick);
         if (QP) { QP.all = QP.shown = QA.actionsFor(h, qaEnv(h)); QP.filter = ''; QP.idx = 0; $('#search').value = ''; drawPanel(); }
-        return toast(id === 'unpin' ? `“${h.name}” is off Block's sidebar` : added ? `“${h.name}” is in Block's sidebar` : `“${h.name}” was already in Block's sidebar`);
+        return toast(id === 'unpin' ? `“${h.name}” is off Totality's sidebar` : added ? `“${h.name}” is in Totality's sidebar` : `“${h.name}” was already in Totality's sidebar`);
       }
       case 'target': await call('show_shortcut_target', { location: h.location, path: dir, name: h.name }); return hide();
       case 'moveto': case 'copyto': // the main window's destination picker (this window hides when it loses focus)
@@ -446,10 +446,10 @@ function idxTile(i) {
 async function loadAbout() {
   let d;
   try { d = S.diag = await call('diagnostics'); } catch (e) { return; }
-  $('#abVersion').textContent = `Block ${d.version}` + (d.admin ? ' · running as Administrator' : '');
+  $('#abVersion').textContent = `Totality ${d.version}` + (d.admin ? ' · running as Administrator' : '');
   $('#abAdmin').style.display = d.admin ? 'none' : '';
   $('#abDir').textContent = d.data_dir;
-  $('#abMem').textContent = `Block is using ${fmtMB(d.working_set_bytes)} of memory`;
+  $('#abMem').textContent = `Totality is using ${fmtMB(d.working_set_bytes)} of memory`;
   $('#abIdx').innerHTML = d.indexes.length ? `<div class="itiles">${d.indexes.map(idxTile).join('')}</div>` : '<div style="color:var(--muted)">No search index is running.</div>';
   $$('#abIdx [data-live]').forEach(el => {
     const toggle = async () => { try { await call('set_index_live', { location: el.dataset.live, on: el.dataset.on !== '1' }); setTimeout(loadAbout, 400); } catch (e) { fail(e); } };
@@ -464,7 +464,7 @@ $('#abCopy').onclick = async () => {
   await loadAbout();
   const d = S.diag; if (!d) return;
   const lines = [
-    `Block ${d.version}, administrator: ${d.admin ? 'yes' : 'no'}, memory ${fmtMB(d.working_set_bytes)}`,
+    `Totality ${d.version}, administrator: ${d.admin ? 'yes' : 'no'}, memory ${fmtMB(d.working_set_bytes)}`,
     `data folder: ${d.data_dir}`,
     `indexing enabled: ${d.index_enabled}`,
     ...d.indexes.map(i => `index ${i.label} [${i.location}]: ${i.state}, ${i.items} items, ${fmtMB(i.memory_bytes)} in memory, file ${fmtMB(i.file_bytes)}, last scan ${fmtSecs(i.scan_ms)} (${i.scan_method || 'none yet'}) at ${fmtWhen(i.scanned_at)}, live updates ${i.live_updates ? 'on' : 'off'}, ${i.dead_items} dead` + (i.scan_note ? `, NOTE: ${i.scan_note}` : '') + (i.last_error ? `, ERROR: ${i.last_error}` : '')),

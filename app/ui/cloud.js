@@ -84,7 +84,7 @@ async function loadCloud(force) {
   const body = $('#clBody');
   if (!CL.info || force) { try { CL.info = await call('cloud_info'); } catch (e) { CL.info = { found: false }; } }
   if (!CL.info.found) {
-    body.innerHTML = `<div class="cl-empty"><b>Cloud storage needs rclone</b><p>Block uses rclone to talk to MEGA, Google Drive, Dropbox and about 70 other services. It is a free download from rclone.org, kept in the Block data folder.</p><button class="btn primary" id="clInstall">Download rclone (about 20 MB)</button></div>`;
+    body.innerHTML = `<div class="cl-empty"><b>Cloud storage needs rclone</b><p>Totality uses rclone to talk to MEGA, Google Drive, Dropbox and about 70 other services. It is a free download from rclone.org, kept in the Totality data folder.</p><button class="btn primary" id="clInstall">Download rclone (about 20 MB)</button></div>`;
     $('#clInstall').onclick = async e => {
       const b = e.currentTarget; b.disabled = true; b.textContent = 'Downloading…';
       try { await call('cloud_install'); toast('rclone installed'); loadCloud(true); } catch (er) { b.disabled = false; b.textContent = 'Download rclone (about 20 MB)'; fail(er); }
@@ -176,7 +176,7 @@ function clEncBlock() {
     <label>Encryption password</label><div class="pw"><input class="text" data-e="pw" type="password" value="${esc(CL.ev.pw || '')}" autocomplete="off"><button class="btn flat" type="button" data-eye>${ic('eye')}</button></div>
     <label>Confirm password</label><div class="pw"><input class="text" data-e="pw2" type="password" value="${esc(CL.ev.pw2 || '')}" autocomplete="off"><button class="btn flat" type="button" data-eye>${ic('eye')}</button></div>
     <label>Salt password <i>(optional)</i></label><div class="pw"><input class="text" data-e="salt" type="password" value="${esc(CL.ev.salt || '')}" autocomplete="off"><button class="btn flat" type="button" data-eye>${ic('eye')}</button></div>
-    <div class="note warn">Store this password somewhere safe. Block cannot recover it.</div></div>`;
+    <div class="note warn">Store this password somewhere safe. Totality cannot recover it.</div></div>`;
 }
 
 function clForm(sh) {
@@ -186,7 +186,7 @@ function clForm(sh) {
   const again = !!s.replace;
   sh.innerHTML = `<div class="cl-head"><b>${again ? 'Sign in again' : 'Add account'}</b><button class="btn flat icon" id="clX" title="Close" ${CL.busy ? 'disabled' : ''}>${ic('x')}</button></div>
     <div class="cl-who">${clLogo(p.Name)}<div><b>${esc(p.Description)}</b>${again ? '' : `<div><a class="cl-back" id="clBack">${ic('left', 'xs')} Change provider</a></div>`}</div></div>
-    <div class="cl-body">${oauth ? `<div class="note">A browser window opens so you can sign in to ${esc(p.Description)} and allow Block. Block never sees your password.</div>` : ''}
+    <div class="cl-body">${oauth ? `<div class="note">A browser window opens so you can sign in to ${esc(p.Description)} and allow Totality. Totality never sees your password.</div>` : ''}
       ${fields.map(clField).join('')}
       ${hasAdv ? `<a class="cl-adv" id="clAdv">${CL.adv ? 'Hide' : 'Show'} advanced options</a>` : ''}
       ${s.replace ? '' : clEncBlock()}
@@ -238,7 +238,7 @@ function clAcct(sh) {
       <label>Encryption password</label><div class="pw"><input class="text" data-e="pw" type="password" value="${esc(CL.ev.pw || '')}" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>
       <label>Confirm password</label><div class="pw"><input class="text" data-e="pw2" type="password" value="${esc(CL.ev.pw2 || '')}" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>
       <label>Salt password <i>(optional)</i></label><div class="pw"><input class="text" data-e="salt" type="password" value="${esc(CL.ev.salt || '')}" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>
-      <div class="note warn">Names and contents are encrypted. Lose the password, lose the files: Block cannot recover it.</div>
+      <div class="note warn">Names and contents are encrypted. Lose the password, lose the files: Totality cannot recover it.</div>
       <div class="cl-row"><button class="btn" id="clEncCancel" ${CL.busy ? 'disabled' : ''}>Cancel</button><button class="btn primary" id="clEncGo" ${CL.busy ? 'disabled' : ''}>${CL.busy ? '<span class="spin"></span>Creating…' : 'Create encrypted folder'}</button></div></div>`;
   sh.innerHTML = `<div class="cl-head"><a class="cl-back" id="clX">${ic('left', 'xs')} Cloud accounts</a></div>
     <div class="cl-who">${clLogo(kind)}<div style="flex:1;min-width:0"><b>${esc(a.label)}</b><div class="cl-sub">${crypt ? `Encrypted folder · ${esc(a.parent)}/${esc(a.folder)}` : esc(clTitle(a.type))}</div></div><span class="ipill ${pill[0]}">${pill[1]}</span></div>
@@ -247,7 +247,7 @@ function clAcct(sh) {
       ${st && !st.ok && !st.busy ? `<div class="note warn">${esc((st.error || '').replace(/^rclone [\w ]+ failed: /, ''))}</div>` : ''}
       ${CL.err ? `<div class="note warn">${esc(CL.err)}</div>` : ''}${CL.ok ? `<div class="note ok">${esc(CL.ok)}</div>` : ''}
       ${encSection}
-      <h5>Remove</h5><button class="btn danger" id="clRm">Remove account</button><div class="cl-hint">Only removes it from Block${child ? ' together with its encrypted folder' : ''}. Files in the cloud stay untouched.</div></div>
+      <h5>Remove</h5><button class="btn danger" id="clRm">Remove account</button><div class="cl-hint">Only removes it from Totality${child ? ' together with its encrypted folder' : ''}. Files in the cloud stay untouched.</div></div>
     <div class="cl-foot2"><button class="btn" id="clClose2">Close</button>${!crypt && st && !st.ok && !st.busy ? '<button class="btn" id="clRe">Sign in again</button>' : ''}<button class="btn" id="clTest" ${st?.busy ? 'disabled' : ''}>Test connection</button><button class="btn primary" id="clSave">Save</button></div>`;
   clEye(sh);
   $('#clX').onclick = $('#clClose2').onclick = clClose;
@@ -342,7 +342,7 @@ function pngFormAcct(sh) {
       <label>Label</label><input class="text" id="pngLabel" value="${esc(a.label)}">
       ${PNG.err ? `<div class="note warn">${esc(PNG.err)}</div>` : ''}${PNG.ok ? `<div class="note ok">${esc(PNG.ok)}</div>` : ''}
       <h5>Remove</h5><button class="btn danger" id="pngRm">Remove account</button>
-      <div class="cl-hint">Only removes from Block. Files in the folder stay untouched.</div>
+      <div class="cl-hint">Only removes from Totality. Files in the folder stay untouched.</div>
     </div>
     <div class="cl-foot2"><button class="btn" id="pngClose2">Close</button><button class="btn primary" id="pngSave">Save</button></div>`;
   $('#pngX').onclick = $('#pngClose2').onclick = pngClose;
@@ -427,7 +427,7 @@ function swFormAcct(sh) {
       <label>Label</label><input class="text" id="swLabel" value="${esc(a.label)}">
       ${SW.err ? `<div class="note warn">${esc(SW.err)}</div>` : ''}${SW.ok ? `<div class="note ok">${esc(SW.ok)}</div>` : ''}
       <h5>Remove</h5><button class="btn danger" id="swRm">Remove account</button>
-      <div class="cl-hint">Only removes from Block. Files on Archive.org stay untouched.</div>
+      <div class="cl-hint">Only removes from Totality. Files on Archive.org stay untouched.</div>
     </div>
     <div class="cl-foot2"><button class="btn" id="swClose2">Close</button><button class="btn primary" id="swSave">Save</button></div>`;
   $('#swX').onclick = $('#swClose2').onclick = swClose;
