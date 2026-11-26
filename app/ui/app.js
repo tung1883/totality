@@ -1689,10 +1689,12 @@ async function refreshAll() {
 
 /* ---------- dialogs ---------- */
 let ct = null;
-async function openCopyTo() {
+/* "Copy to…" (or, with `cut`, "Move to…": the quick window's Move to lands here) */
+async function openCopyTo(cut = false) {
   if (!S.sel.size) { toast('Select something first'); return; }
-  const first = S.locs.find(l => l.id !== S.view.loc && (l.kind === 'pc' || l.connected)) || loc(S.view.loc);
-  ct = { loc: first.id, path: [], dirs: [] };
+  const first = cut ? loc(S.view.loc) : S.locs.find(l => l.id !== S.view.loc && (l.kind === 'pc' || l.connected)) || loc(S.view.loc); // a move most often stays on the drive
+  ct = { loc: first.id, path: cut ? [...S.view.path] : [], dirs: [], cut };
+  $('#ctVerb').textContent = cut ? 'Move' : 'Copy'; $('#ctOk').textContent = cut ? 'Move here' : 'Copy here';
   $('#ctCount').textContent = S.sel.size === 1 ? '“' + [...S.sel][0] + '”' : S.sel.size + ' items';
   $('#ctDisk').innerHTML = S.locs.map(l => `<option value="${esc(l.id)}" ${l.id === ct.loc ? 'selected' : ''}>${esc(l.label)}${l.kind === 'apfs' && !l.connected ? ' (not opened)' : ''}</option>`).join('');
   await drawCt(); $('#ovCopyTo').classList.add('show');
@@ -1709,8 +1711,11 @@ async function drawCt() {
 }
 $('#ctDisk').onchange = e => { ct.loc = e.target.value; ct.path = []; drawCt(); };
 $('#ctCancel').onclick = () => $('#ovCopyTo').classList.remove('show');
-$('#ctOk').onclick = () => { $('#ovCopyTo').classList.remove('show'); startTransfer(S.view.loc, S.view.path, [...S.sel], ct.loc, [...ct.path]); };
-$('#btnCopyTo').onclick = openCopyTo;
+$('#ctOk').onclick = () => {
+  if (ct.cut && ct.loc === S.view.loc && pstr(ct.path) === pstr(S.view.path)) { toast('It is already here: pick another folder'); return; }
+  $('#ovCopyTo').classList.remove('show'); startTransfer(S.view.loc, S.view.path, [...S.sel], ct.loc, [...ct.path], !!ct.cut);
+};
+$('#btnCopyTo').onclick = () => openCopyTo();
 
 function openNew() {
   $('#newWhere').textContent = 'In: ' + locLabel(S.view.loc, S.view.path); $('#newName').value = ''; $('#ovNew').classList.add('show'); setTimeout(() => $('#newName').focus(), 30);

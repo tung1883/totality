@@ -71,3 +71,26 @@ test('search in this folder', () => {
   assert.equal(QA.folderQuery('D:\\a b\\c'), 'infolder:"D:\\a b\\c" ');
   assert.equal(QA.folderQuery('D:\\'), 'infolder:"D:\\" ');
 });
+
+test('F2 renames, from the results or the list', () => {
+  assert.deepEqual(fx('F2', '', results()), { type: 'shortcut', id: 'rename' });
+  assert.deepEqual(fx('F2', '', panel()), { type: 'shortcut', id: 'rename' });
+  assert.equal(fx('F2', 's', results()), null);
+});
+
+test('while renaming, the box is the name: Enter renames, Esc cancels, everything else edits it', () => {
+  const s = panel({ mode: 'rename', caretAtStart: false });
+  assert.deepEqual(fx('Enter', '', s), { type: 'commit' });
+  assert.deepEqual(fx('Escape', '', s), { type: 'cancel' });
+  for (const [key, mods] of [['ArrowLeft', ''], ['ArrowRight', ''], ['ArrowUp', ''], ['a', ''], ['c', 'c'], ['F2', ''], ['Enter', 's']]) {
+    assert.equal(fx(key, mods, s), null, `${mods}${key}`);
+  }
+});
+
+test('a Delete waits for a yes: Enter deletes, Esc or left cancels, other keys do nothing', () => {
+  const s = panel({ mode: 'confirm' });
+  assert.deepEqual(fx('Enter', '', s), { type: 'confirm' });
+  assert.deepEqual(fx('Escape', '', s), { type: 'cancel' });
+  assert.deepEqual(fx('ArrowLeft', '', s), { type: 'cancel' });
+  for (const [key, mods] of [['ArrowDown', ''], ['x', ''], ['Enter', 'c'], ['c', 'c']]) assert.deepEqual(fx(key, mods, s), { type: 'ignore' }, `${mods}${key}`);
+});

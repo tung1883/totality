@@ -490,11 +490,11 @@ fn set_settings(s: St, settings: Value) -> SResult<()> {
 #[tauri::command]
 fn app_info(s: St) -> Value {
     #[cfg(windows)]
-    let admin = block_win::is_admin();
+    let (admin, wt) = (block_win::is_admin(), block_win::actions::has_windows_terminal());
     #[cfg(not(windows))]
-    let admin = false;
+    let (admin, wt) = (false, false);
     json!({"admin": admin, "winfsp": s.svc.winfsp_installed(), "mount_supported": false, "version": env!("CARGO_PKG_VERSION"),
-        "home": std::env::var("USERPROFILE").unwrap_or_default()})
+        "home": std::env::var("USERPROFILE").unwrap_or_default(), "windows_terminal": wt})
 }
 
 /// Restart elevated (UAC prompt), then quit this instance.
@@ -668,6 +668,7 @@ fn main() {
             appshell::hide_quick_window,
             appshell::toggle_fill,
             appshell::show_in_main,
+            appshell::act_in_main,
             appshell::set_hotkey,
             appshell::capture_hotkey,
             appshell::app_prefs,

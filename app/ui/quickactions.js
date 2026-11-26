@@ -8,10 +8,12 @@
   const TEXT_EXT = 'txt md log json csv tsv xml yml yaml toml ini cfg conf rs js mjs ts tsx jsx py c h cpp hpp cs java go rb php sh bat cmd ps1 html htm css scss sql lua kt swift gitignore env reg'.split(' ');
 
   /* one key per action, the same everywhere: in the results, in the list, and shown beside the action */
-  const KB = { open: 'Enter', block: 'Ctrl+Enter', props: 'Alt+Enter', admin: 'Ctrl+Shift+Enter', copypath: 'Ctrl+C', copyfile: 'Ctrl+Shift+C' };
+  const KB = { open: 'Enter', block: 'Ctrl+Enter', props: 'Alt+Enter', admin: 'Ctrl+Shift+Enter', copypath: 'Ctrl+C', copyfile: 'Ctrl+Shift+C', rename: 'F2' };
 
   const extOf = name => { const i = String(name).lastIndexOf('.'); return i > 0 ? name.slice(i + 1).toLowerCase() : ''; };
-  const a = (id, label, group) => ({ id, label, group, kb: KB[id] || '' });
+  const a = (id, label, group, danger) => ({ id, label, group, kb: KB[id] || '', ...(danger ? { danger: true } : {}) });
+  /* what changes an item on this PC; Delete last, and it asks first */
+  const changeActions = () => [a('rename', 'Rename', 'change'), a('moveto', 'Move to…', 'change'), a('copyto', 'Copy to…', 'change'), a('delete', 'Delete', 'change', true)];
 
   /* The actions of result `h`, in order. `env`: { pc (the item is on this PC), canPreview (the file viewer shows it),
      folderPath (a launcher folder's real path, '' for This PC and the Recycle Bin) }. Actions that cannot apply are
@@ -25,6 +27,7 @@
       if (pc) out.push(a('explorer', 'Open in Explorer', 'open'), a('terminal', 'Open terminal here', 'open'), a('terminaladmin', 'Open terminal here as administrator', 'open'));
       out.push(a('search', 'Search in this folder', 'look'));
       out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'));
+      if (pc) out.push(...changeActions(), a('winmenu', 'Windows menu…', 'more'));
       out.push(a('props', 'Properties', 'more'));
       out[0].kb = 'Enter'; // a folder's Enter opens it in Block
       return out;
@@ -37,7 +40,7 @@
     out.push(a('block', 'Show in Block', 'look'));
     if (pc) out.push(a('explorer', 'Show in Explorer', 'look'));
     out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'), a('copydir', 'Copy folder path', 'copy'));
-    if (pc) out.push(a('copyfile', 'Copy file', 'copy'));
+    if (pc) out.push(a('copyfile', 'Copy file', 'copy'), ...changeActions(), a('winmenu', 'Windows menu…', 'more'));
     out.push(a('props', 'Properties', 'more'));
     return out;
   }
@@ -99,17 +102,30 @@
   /* Which shortcut a key press is, if any. */
   function shortcutOf(k) {
     const key = String(k.key || '');
+    if (key === 'F2' && !k.ctrl && !k.alt && !k.shift) return 'rename';
     if (key === 'Enter' && !k.alt) return k.ctrl && k.shift ? 'admin' : k.ctrl ? 'block' : k.shift ? null : 'open';
     if (key === 'Enter' && k.alt && !k.ctrl && !k.shift) return 'props';
     if (key.toLowerCase() === 'c' && k.ctrl && !k.alt) return k.shift ? 'copyfile' : 'copypath';
     return null;
   }
 
-  /* What a key does. `s`: { panel (the list is open), caretAtEnd / caretAtStart (in the search box), filter (the text
-     typed in the list), hasHit (a result is selected), hasSelection (text is selected in the box) }. Returns
-     { type: 'open' | 'back' | 'hide' | 'up' | 'down' | 'run' | 'shortcut', id? }, or null: leave the key alone. */
+  /* What a key does. `s`: { panel (the list is open), mode (with the list open: 'list', 'rename' while the box holds the
+     new name, 'confirm' while a Delete waits for a yes), caretAtEnd / caretAtStart (in the search box), filter (the
+     text typed in the list), hasHit (a result is selected), hasSelection (text is selected in the box) }. Returns
+     { type: 'open' | 'back' | 'hide' | 'up' | 'down' | 'run' | 'shortcut' | 'commit' | 'confirm' | 'cancel' | 'ignore',
+     id? } ('ignore': swallow the key), or null: leave the key alone. */
   function keyEffect(k, s) {
     const key = k.key, plain = !k.ctrl && !k.alt && !k.shift;
+    if (s.panel && s.mode === 'rename') { // the box is the name being edited: every other key edits it
+      if (key === 'Enter' && plain) return { type: 'commit' };
+      if (key === 'Escape') return { type: 'cancel' };
+      return null;
+    }
+    if (s.panel && s.mode === 'confirm') { // only yes or no
+      if (key === 'Enter' && plain) return { type: 'confirm' };
+      if (key === 'Escape' || (key === 'ArrowLeft' && plain)) return { type: 'cancel' };
+      return { type: 'ignore' };
+    }
     if (!s.panel) {
       if (key === 'Escape') return { type: 'hide' };
       if (!s.hasHit) return null;
@@ -135,7 +151,29 @@
   /* "Search in this folder": the query that searches below `full` (a Windows path), ready for more words */
   const folderQuery = full => `infolder:"${String(full).replace(/"/g, '')}" `;
 
-  const api = { actionsFor, filterActions, resolveShortcut, shortcutOf, keyEffect, moveIndex, folderQuery, KB, ADMIN_EXT, TEXT_EXT };
+  /* Rename selects the name without its extension, as Explorer does (all of a folder's name, or of `.gitignore`) */
+  function renameSelection(name, isDir) {
+    const dot = String(name).lastIndexOf('.');
+    return [0, !isDir && dot > 0 ? dot : String(name).length];
+  }
+
+  /* The entries of an item's Windows menu (shell_menu_items / shell_menu_expand) as actions: `sh:<id>` runs one, a
+     submenu opens with `shsub:<n>` (its entries listed) or `shx:<idx>` (read from Windows when opened). Greyed-out
+     entries are left out; Windows' separators become the gaps between groups. */
+  function shellActions(items) {
+    const out = []; let g = 0;
+    for (const [n, i] of (items || []).entries()) {
+      if (i.sep) { g++; continue; }
+      if (i.disabled || !i.label) continue;
+      const group = 'shell' + g;
+      if (i.sub && i.sub.length) out.push({ id: `shsub:${n}`, label: i.label + ' ›', group, kb: '', sub: i.sub });
+      else if (i.expand) out.push({ id: `shx:${i.expand}`, label: i.label + ' ›', group, kb: '' });
+      else out.push({ id: `sh:${i.id}`, label: i.label, group, kb: '' });
+    }
+    return out;
+  }
+
+  const api = { actionsFor, filterActions, resolveShortcut, shortcutOf, keyEffect, moveIndex, folderQuery, renameSelection, shellActions, KB, ADMIN_EXT, TEXT_EXT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.QA = api;
 })(typeof window !== 'undefined' ? window : globalThis);

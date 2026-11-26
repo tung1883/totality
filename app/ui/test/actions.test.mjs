@@ -9,7 +9,7 @@ const ids = (h, env) => QA.actionsFor(h, env).map(a => a.id);
 const PC = { pc: true, canPreview: true };
 
 test('a text file on this PC', () => {
-  assert.deepEqual(ids(file('notes.txt'), PC), ['open', 'openwith', 'edit', 'preview', 'block', 'explorer', 'copypath', 'copyname', 'copydir', 'copyfile', 'props']);
+  assert.deepEqual(ids(file('notes.txt'), PC), ['open', 'openwith', 'edit', 'preview', 'block', 'explorer', 'copypath', 'copyname', 'copydir', 'copyfile', 'rename', 'moveto', 'copyto', 'delete', 'winmenu', 'props']);
 });
 
 test('run as administrator only for what can run elevated', () => {
@@ -35,7 +35,7 @@ test('a file that is not on this PC has no Windows-only actions', () => {
 
 test('a folder', () => {
   const h = { location: 'pc:D:', path: 'manhwa', name: 'manhwa', is_dir: true };
-  assert.deepEqual(ids(h, PC), ['block', 'explorer', 'terminal', 'terminaladmin', 'search', 'copypath', 'copyname', 'props']);
+  assert.deepEqual(ids(h, PC), ['block', 'explorer', 'terminal', 'terminaladmin', 'search', 'copypath', 'copyname', 'rename', 'moveto', 'copyto', 'delete', 'winmenu', 'props']);
   assert.equal(QA.actionsFor(h, PC)[0].kb, 'Enter'); // a folder's Enter opens it in Block
   assert.deepEqual(ids({ ...h, location: 'disk:1:2' }, { pc: false }), ['block', 'search', 'copypath', 'copyname', 'props']);
 });
@@ -55,7 +55,7 @@ test('apps, tools, Control Panel items, settings, folders, Block and the run row
 });
 
 test('shortcuts are the existing ones and never repeat within a list', () => {
-  assert.deepEqual(QA.KB, { open: 'Enter', block: 'Ctrl+Enter', props: 'Alt+Enter', admin: 'Ctrl+Shift+Enter', copypath: 'Ctrl+C', copyfile: 'Ctrl+Shift+C' });
+  assert.deepEqual(QA.KB, { open: 'Enter', block: 'Ctrl+Enter', props: 'Alt+Enter', admin: 'Ctrl+Shift+Enter', copypath: 'Ctrl+C', copyfile: 'Ctrl+Shift+C', rename: 'F2' });
   const lists = [QA.actionsFor(file('setup.exe'), PC), QA.actionsFor({ location: 'pc:D:', path: 'x', name: 'x', is_dir: true }, PC), QA.actionsFor({ launch: true, kind: 'app', has_file: true })];
   for (const list of lists) {
     const kbs = list.map(x => x.kb).filter(Boolean);
@@ -68,4 +68,43 @@ test('actions of one group stay together', () => {
     const groups = list.map(x => x.group).filter((g, i, all) => i === 0 || all[i - 1] !== g);
     assert.equal(new Set(groups).size, groups.length, groups.join(','));
   }
+});
+
+test('changing an item: only on this PC, Delete last in its group and marked dangerous', () => {
+  for (const h of [file('notes.txt'), { location: 'pc:D:', path: 'x', name: 'x', is_dir: true }]) {
+    const list = QA.actionsFor(h, PC), change = list.filter(x => x.group === 'change');
+    assert.deepEqual(change.map(x => x.id), ['rename', 'moveto', 'copyto', 'delete']);
+    assert.equal(change.at(-1).danger, true);
+    assert.equal(list.filter(x => x.danger).length, 1); // nothing else is
+    assert.equal(list.find(x => x.id === 'rename').kb, 'F2');
+  }
+  const cloud = ids(file('a.txt', { location: 'cloud:1' }), { pc: false });
+  for (const id of ['rename', 'moveto', 'copyto', 'delete', 'winmenu']) assert.ok(!cloud.includes(id), id);
+  assert.ok(!ids({ launch: true, kind: 'app', has_file: true }).includes('delete'));
+});
+
+test('rename selects the name without its extension', () => {
+  assert.deepEqual(QA.renameSelection('report 2026.final.pdf', false), [0, 17]);
+  assert.deepEqual(QA.renameSelection('notes', false), [0, 5]);
+  assert.deepEqual(QA.renameSelection('.gitignore', false), [0, 10]);
+  assert.deepEqual(QA.renameSelection('photos.2026', true), [0, 11]); // a folder: all of it
+});
+
+test('the Windows menu as actions', () => {
+  const items = [
+    { id: 1, label: 'Scan with Microsoft Defender' }, { sep: true },
+    { id: 2, label: 'Give access to', sub: [{ id: 3, label: 'Specific people…' }] },
+    { id: 0, label: 'Send to', expand: 7 },
+    { id: 4, label: 'Greyed out', disabled: true },
+    { sep: true }, { id: 5, label: 'Create shortcut' },
+  ];
+  const acts = QA.shellActions(items);
+  assert.deepEqual(acts.map(a => [a.id, a.label, a.group]), [
+    ['sh:1', 'Scan with Microsoft Defender', 'shell0'],
+    ['shsub:2', 'Give access to ›', 'shell1'],
+    ['shx:7', 'Send to ›', 'shell1'],
+    ['sh:5', 'Create shortcut', 'shell2'],
+  ]);
+  assert.deepEqual(acts[1].sub, [{ id: 3, label: 'Specific people…' }]);
+  assert.deepEqual(QA.shellActions(null), []);
 });

@@ -31,14 +31,38 @@ fn quote_arg(s: &str) -> String {
     format!("\"{}{}\"", s, "\\".repeat(trailing))
 }
 
-/// How to open a terminal in `dir`: Windows Terminal when it is installed, else PowerShell. An elevated process does not
-/// keep the starting folder it is given, so the folder is always passed as an argument.
-pub fn terminal_command(dir: &str, has_wt: bool) -> (String, String) {
-    if has_wt {
-        // `;` separates commands for wt: escape it in a folder name
-        ("wt.exe".into(), format!("-d {}", quote_arg(&dir.replace(';', "\\;"))))
-    } else {
-        ("powershell.exe".into(), format!("-NoExit -Command \"Set-Location -LiteralPath '{}'\"", dir.replace('\'', "''")))
+/// Which terminal "Open terminal here" starts (the `app.terminal` setting).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Terminal {
+    /// Windows Terminal when it is installed, else PowerShell
+    Auto,
+    WindowsTerminal,
+    PowerShell,
+    Cmd,
+}
+
+impl Terminal {
+    /// `auto` (or anything unknown), `wt`, `powershell`, `cmd`.
+    pub fn parse(s: &str) -> Terminal {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "wt" => Terminal::WindowsTerminal,
+            "powershell" => Terminal::PowerShell,
+            "cmd" => Terminal::Cmd,
+            _ => Terminal::Auto,
+        }
+    }
+}
+
+/// How to open terminal `t` in `dir` (Windows Terminal only when it is installed: else PowerShell). An elevated process
+/// does not keep the starting folder it is given, so the folder is always passed as an argument.
+pub fn terminal_command(dir: &str, t: Terminal, has_wt: bool) -> (String, String) {
+    match t {
+        Terminal::Cmd => ("cmd.exe".into(), format!("/k cd /d \"{dir}\"")),
+        Terminal::Auto | Terminal::WindowsTerminal if has_wt => {
+            // `;` separates commands for wt: escape it in a folder name
+            ("wt.exe".into(), format!("-d {}", quote_arg(&dir.replace(';', "\\;"))))
+        }
+        _ => ("powershell.exe".into(), format!("-NoExit -Command \"Set-Location -LiteralPath '{}'\"", dir.replace('\'', "''"))),
     }
 }
 
@@ -213,13 +237,28 @@ mod tests {
 
     #[test]
     fn terminal_commands_keep_the_folder_exactly() {
-        assert_eq!(terminal_command(r"D:\a b", true), ("wt.exe".into(), r#"-d "D:\a b""#.into()));
+        use Terminal::*;
+        assert_eq!(terminal_command(r"D:\a b", Auto, true), ("wt.exe".into(), r#"-d "D:\a b""#.into()));
         // a drive root: the backslash before the quote is doubled so it does not escape it
-        assert_eq!(terminal_command(r"D:\", true).1, r#"-d "D:\\""#);
-        assert_eq!(terminal_command(r"D:\x;y", true).1, r#"-d "D:\x\;y""#);
-        assert_eq!(terminal_command(r"D:\Tài liệu", true).1, r#"-d "D:\Tài liệu""#);
-        assert_eq!(terminal_command(r"D:\Bob's files", false), ("powershell.exe".into(), r#"-NoExit -Command "Set-Location -LiteralPath 'D:\Bob''s files'""#.into()));
-        assert_eq!(terminal_command(r"D:\", false).1, r#"-NoExit -Command "Set-Location -LiteralPath 'D:\'""#);
+        assert_eq!(terminal_command(r"D:\", Auto, true).1, r#"-d "D:\\""#);
+        assert_eq!(terminal_command(r"D:\x;y", Auto, true).1, r#"-d "D:\x\;y""#);
+        assert_eq!(terminal_command(r"D:\Tài liệu", Auto, true).1, r#"-d "D:\Tài liệu""#);
+        assert_eq!(terminal_command(r"D:\Bob's files", Auto, false), ("powershell.exe".into(), r#"-NoExit -Command "Set-Location -LiteralPath 'D:\Bob''s files'""#.into()));
+        assert_eq!(terminal_command(r"D:\", Auto, false).1, r#"-NoExit -Command "Set-Location -LiteralPath 'D:\'""#);
+        assert_eq!(terminal_command(r"D:\a b", Cmd, true), ("cmd.exe".into(), r#"/k cd /d "D:\a b""#.into()));
+        assert_eq!(terminal_command(r"D:\", Cmd, false).1, r#"/k cd /d "D:\""#); // cmd reads it as typed: no doubling
+    }
+
+    #[test]
+    fn the_terminal_setting_is_followed_where_it_can_be() {
+        use Terminal::*;
+        assert_eq!(terminal_command(r"D:\x", PowerShell, true).0, "powershell.exe"); // chosen over an installed Windows Terminal
+        assert_eq!(terminal_command(r"D:\x", WindowsTerminal, true).0, "wt.exe");
+        assert_eq!(terminal_command(r"D:\x", WindowsTerminal, false).0, "powershell.exe"); // not installed (any more)
+        assert_eq!(terminal_command(r"D:\x", Cmd, false).0, "cmd.exe");
+        for (s, t) in [("auto", Auto), ("", Auto), ("nonsense", Auto), ("wt", WindowsTerminal), ("PowerShell", PowerShell), ("cmd", Cmd)] {
+            assert_eq!(Terminal::parse(s), t, "{s:?}");
+        }
     }
 
     #[test]

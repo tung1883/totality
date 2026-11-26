@@ -1675,7 +1675,8 @@ impl Service {
         }
     }
 
-    /// Open a terminal in the folder `path` (Windows Terminal when installed, else PowerShell), as administrator if asked.
+    /// Open a terminal in the folder `path`, as administrator if asked: the one the `app.terminal` setting names
+    /// (`auto`: Windows Terminal when installed, else PowerShell).
     pub fn open_terminal(&self, location: &str, path: &str, admin: bool) -> SResult<()> {
         let Loc::Pc(d) = parse_loc(location)? else {
             return Err(ServiceError::new("Unsupported", "only for folders on this PC"));
@@ -1687,7 +1688,8 @@ impl Service {
         #[cfg(windows)]
         {
             use block_win::actions;
-            let (file, params) = actions::terminal_command(&dir.to_string_lossy(), actions::has_windows_terminal());
+            let choice = self.get_settings().pointer("/app/terminal").and_then(Value::as_str).map_or(actions::Terminal::Auto, actions::Terminal::parse);
+            let (file, params) = actions::terminal_command(&dir.to_string_lossy(), choice, actions::has_windows_terminal());
             block_win::shell::execute(if admin { "runas" } else { "" }, &file, Some(&params)).map_err(|m| ServiceError::new("Io", m))
         }
         #[cfg(not(windows))]

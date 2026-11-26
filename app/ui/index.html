@@ -166,6 +166,7 @@ html[data-mode=quick],html[data-mode=quick] body{background:transparent!importan
 .qact .qai:hover{background:var(--glass3)}
 .qact .qai.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--stroke2)}
 .qact .qai .kb{color:var(--muted);font-size:12px}
+.qact .qai.danger{color:var(--bad,#e66)}
 .qact hr{border:0;border-top:1px solid var(--stroke);margin:5px 8px}
 .qact .none{padding:14px 12px;color:var(--muted)}
 [data-mode=quick] #qlook{border-radius:16px;overflow:hidden}
@@ -537,6 +538,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
       <div class="arow"><label>Play a small sound when the search window opens</label><div class="sw2" id="swSound"></div></div>
       <div class="arow"><label>Sound volume</label><input type="range" id="soundVol" min="0" max="100" step="5" style="width:150px;accent-color:var(--blue)"></div>
+      <div class="arow"><label>Terminal in the search window<small id="termNote" style="display:block;color:var(--muted);font-size:12px;margin-top:2px"></small></label><select class="text" id="termSel" style="width:170px"><option value="auto">Automatic</option><option value="wt">Windows Terminal</option><option value="powershell">PowerShell</option><option value="cmd">Command Prompt</option></select></div>
     </section>
     <section data-p="cloud">
       <div id="clBody"></div>
@@ -582,7 +584,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <div class="tip" id="tip"></div><div class="ctx" id="ctx"></div><div class="toast" id="toast"></div><div id="qlook"></div>
 
 
-<div class="overlay" id="ovCopyTo"><div class="dlg"><h3>Copy <span id="ctCount"></span> to…</h3><div class="dbody">
+<div class="overlay" id="ovCopyTo"><div class="dlg"><h3><span id="ctVerb">Copy</span> <span id="ctCount"></span> to…</h3><div class="dbody">
   <select id="ctDisk" class="text"></select><div class="picker" id="ctTree"></div>
   <div class="note ok" id="ctNote"></div><div class="note warn" id="ctWarn" style="display:none"></div></div>
   <div class="foot"><button class="btn" id="ctCancel">Cancel</button><button class="btn primary" id="ctOk">Copy here</button></div></div></div>

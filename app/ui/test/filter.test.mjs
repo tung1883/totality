@@ -8,7 +8,7 @@ const list = QA.actionsFor({ location: 'pc:D:', path: 'w/setup.exe', name: 'setu
 const labels = t => QA.filterActions(list, t).map(a => a.label);
 
 test('the start of the label first, then the start of a word, then anywhere', () => {
-  assert.deepEqual(labels('cop'), ['Copy path', 'Copy name', 'Copy folder path', 'Copy file']);
+  assert.deepEqual(labels('cop'), ['Copy path', 'Copy name', 'Copy folder path', 'Copy file', 'Copy to…']);
   assert.deepEqual(labels('pa'), ['Copy path', 'Copy folder path']); // "path" is a word start in both
   assert.deepEqual(labels('admin').slice(0, 1), ['Run as administrator']);
   assert.deepEqual(labels('ope'), ['Open', 'Open with…', 'Properties']); // "Properties" contains "ope"
