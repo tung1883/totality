@@ -627,7 +627,9 @@ const THUMB_PX = 192, THUMB_MAX = 32 * MB, SHELL_MAX = 96 * MB;
 const extOf = n => { const i = n.lastIndexOf('.'); return i > 0 ? n.slice(i + 1).toLowerCase() : ''; };
 const canThumb = e => !e.is_dir && e.size > 0 && e.size <= THUMB_MAX && IMG_EXT.has(extOf(e.name));
 /* 'img' = decode in the webview, 'shell' = ask Windows, 'icon' = file-type icon only, null = folder / no extension */
-const thumbKind = e => e.is_dir || !extOf(e.name) ? null : canThumb(e) ? 'img' : (SHELL_EXT.has(extOf(e.name)) && e.size > 0 && e.size <= SHELL_MAX) ? 'shell' : 'icon';
+/* SHELL_MAX only where the whole file is copied to a temp file first (Mac disks, cloud...). On a PC drive Windows reads
+   the file in place (often just its header, or its own cached thumbnail), so a 4 GB video gets its picture like in Explorer. */
+const thumbKind = (e, l) => e.is_dir || !extOf(e.name) ? null : canThumb(e) ? 'img' : (SHELL_EXT.has(extOf(e.name)) && e.size > 0 && (isPc(l) || e.size <= SHELL_MAX)) ? 'shell' : 'icon';
 const thumbUrl = new Map(), thumbBad = new Set(), iconUrl = new Map(), iconWait = new Map();
 /* the picture of every thumbnail ever shown used to stay in memory: now the most recent ones do (they are also saved in the
    browser database, so an older one comes back from there when its folder is shown again) */
@@ -824,7 +826,7 @@ function thumbSpan(cls, e, l, dir) {
     if (folderPrevHtml.has(k)) { const h = folderPrevHtml.get(k); return `<span class="${cls}">${h || folderIc()}</span>`; }
     return `<span class="${cls} fp" data-fk="${esc(k)}" data-fl="${esc(l)}" data-fp="${esc(pstr([...dir, e.name]))}">${folderIc()}</span>`;
   }
-  const x = extOf(e.name), kind = thumbKind(e), iu = x ? iconUrl.get(x) : null;
+  const x = extOf(e.name), kind = thumbKind(e, l), iu = x ? iconUrl.get(x) : null;
   const inner = iu ? icoImg(iu) : fileIc(), ie = x && iu === undefined ? ` data-ie="${esc(x)}"` : '';
   if (!kind) return `<span class="${cls}">${inner}</span>`;
   if (kind === 'icon' || !S.previews) return `<span class="${cls}"${ie}>${inner}</span>`;
