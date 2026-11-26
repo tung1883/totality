@@ -244,7 +244,7 @@ impl<D: BlockDevice> Fs<D> {
         let mut runs: Vec<(u64, u64)> = Vec::new();
         let mut left = nblocks;
         while left > 0 {
-            let (start, cnt) = self.space.alloc_run(&mut self.tx, left)?;
+            let (start, cnt) = self.space.alloc_data_run(&mut self.tx, left)?;
             match runs.last_mut() {
                 Some(last) if last.0 + last.1 == start => last.1 += cnt,
                 _ => runs.push((start, cnt)),
@@ -371,7 +371,9 @@ impl<D: BlockDevice> Fs<D> {
         self.space.flush(&mut self.tx)?;
         self.cont.flush(&mut self.tx)?;
         self.tx.dev.flush()?;
-        self.tx.commit()
+        self.tx.commit()?;
+        self.space.held.clear();
+        Ok(())
     }
 }
 

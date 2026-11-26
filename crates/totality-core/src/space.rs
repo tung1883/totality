@@ -37,6 +37,8 @@ pub struct Space {
     pub chunks: Vec<(usize, usize)>,
     pub bitmaps: HashMap<u64, Vec<u8>>,
     pub dirty_cibs: HashSet<usize>,
+    /// (start, count) of runs freed since the last commit: the volume on the disk still uses them
+    pub held: Vec<(u64, u64)>,
     pub hint: usize,
     /// container xid stamped into touched chunk-info entries
     pub xid: u64,
@@ -90,6 +92,7 @@ impl Space {
             chunks,
             bitmaps: HashMap::new(),
             dirty_cibs: HashSet::new(),
+            held: Vec::new(),
             hint: 0,
             xid: cont.xid,
         })
@@ -159,8 +162,19 @@ impl Space {
         Err(Error::apfs("internal pool is full"))
     }
 
-    /// Allocate up to `want` contiguous blocks; returns (start, count).
+    /// Allocate up to `want` contiguous blocks; returns (start, count). For metadata, which is buffered until the
+    /// commit; file data goes to [`alloc_data_run`](Self::alloc_data_run).
     pub fn alloc_run<D: BlockDevice>(&mut self, tx: &mut Tx<D>, want: u64) -> Result<(u64, u64)> {
+        self.alloc_where(tx, want, false)
+    }
+
+    /// Like [`alloc_run`](Self::alloc_run), for blocks that are written straight to the device: never one freed in
+    /// this transaction, whose old content must survive a cancel and stays readable until the commit.
+    pub fn alloc_data_run<D: BlockDevice>(&mut self, tx: &mut Tx<D>, want: u64) -> Result<(u64, u64)> {
+        self.alloc_where(tx, want, true)
+    }
+
+    fn alloc_where<D: BlockDevice>(&mut self, tx: &mut Tx<D>, want: u64, data: bool) -> Result<(u64, u64)> {
         let per = self.bs as u64 * 8;
         for chunk in self.hint..self.chunks.len() {
             let c = self.chunk(chunk)?;
@@ -174,10 +188,22 @@ impl Space {
                 self.bitmaps.insert(bmap, vec![0u8; self.bs]);
                 self.set_ci(chunk, None, Some(bmap));
             }
+            let held: Vec<(u64, u64)> = if data { self.held.clone() } else { Vec::new() };
             let bm = self.bitmap(tx, bmap)?;
             let valid = (c.count as u64).min(per);
-            let Some(pos) = first_clear(bm, 0, valid) else { continue };
-            let run = clear_run(bm, pos, per).min(c.count as u64 - pos).min(want);
+            let mut from = 0;
+            let found = loop {
+                let Some(pos) = first_clear(bm, from, valid) else { break None };
+                let at = c.addr + pos;
+                match held.iter().find(|(s, n)| (*s..*s + *n).contains(&at)) {
+                    Some((s, n)) => from = s + n - c.addr,
+                    None => break Some(pos),
+                }
+            };
+            let Some(pos) = found else { continue };
+            // the run ends where the next held one begins
+            let next_held = held.iter().map(|h| h.0).filter(|&s| s > c.addr + pos).min().map_or(u64::MAX, |s| s - c.addr - pos);
+            let run = clear_run(bm, pos, per).min(c.count as u64 - pos).min(want).min(next_held);
             set_bits(bm, pos, run);
             self.set_ci(chunk, Some(c.free - run as u32), None);
             self.free_count -= run;
@@ -192,6 +218,7 @@ impl Space {
 
     pub fn free_run<D: BlockDevice>(&mut self, tx: &mut Tx<D>, mut start: u64, mut count: u64) -> Result<()> {
         let bpc = self.blocks_per_chunk as u64;
+        self.held.push((start, count));
         while count > 0 {
             let chunk = (start / bpc) as usize;
             let c = self.chunk(chunk)?;
