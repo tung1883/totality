@@ -655,6 +655,8 @@ struct Inner {
     cloud_providers: Mutex<Option<Value>>,
     /// accounts shown as disks: (remote name, label, provider type); cleared whenever accounts change
     cloud_disks: Mutex<Option<Vec<(String, String, String)>>>,
+    /// a background `rclone config dump` is running to refresh `cloud_disks`
+    cloud_loading: std::sync::atomic::AtomicBool,
     /// background `rclone rcd` that keeps cloud logins open between folder views
     cloud_daemon: Mutex<Option<Arc<block_cloud::Daemon>>>,
     cloud_daemon_failed: std::sync::atomic::AtomicBool,
@@ -699,6 +701,7 @@ impl Service {
                 cloud_auth: Mutex::new(None),
                 cloud_providers: Mutex::new(None),
                 cloud_disks: Mutex::new(None),
+                cloud_loading: std::sync::atomic::AtomicBool::new(false),
                 cloud_daemon: Mutex::new(None),
                 cloud_daemon_failed: std::sync::atomic::AtomicBool::new(false),
                 cloud_warmed: std::sync::atomic::AtomicBool::new(false),
@@ -804,13 +807,62 @@ impl Service {
         out
     }
 
-    /// Cloud accounts as disks. Read from rclone once, then served from memory until an account changes.
+    /// Cloud accounts as disks, served from memory. Asking rclone (`rclone config dump`) takes 0.3-0.6 s, and the
+    /// sidebar waits for this list, so it never runs here: the last known accounts (saved in `cloud/accounts.json`)
+    /// are returned at once and rclone is asked in the background; when its answer differs, `locations:changed`
+    /// makes the window list again.
     fn cloud_disks(&self) -> Vec<(String, String, String)> {
         if let Some(v) = self.inner.cloud_disks.lock().unwrap().clone() {
             return v;
         }
-        let Ok(rc) = self.rclone() else { return Vec::new() };
-        let Ok(dump) = rc.config_dump() else { return Vec::new() };
+        let saved = self.cloud_disks_saved();
+        *self.inner.cloud_disks.lock().unwrap() = Some(saved.clone());
+        if !self.inner.cloud_loading.swap(true, Ordering::SeqCst) {
+            let svc = self.clone();
+            let shown = saved.clone();
+            std::thread::spawn(move || {
+                let fresh = svc.cloud_disks_read();
+                svc.inner.cloud_loading.store(false, Ordering::SeqCst);
+                let Some(v) = fresh else { return };
+                // an account change while rclone was being asked cleared the cache: that newer read wins
+                let mut cur = svc.inner.cloud_disks.lock().unwrap();
+                if cur.as_ref().is_some_and(|c| *c != shown) {
+                    return;
+                }
+                *cur = Some(v.clone());
+                drop(cur);
+                svc.cloud_disks_save(&v);
+                svc.cloud_warm(&v);
+                if v != shown {
+                    svc.emit("locations:changed", json!({"reason": "cloud"}));
+                }
+            });
+        }
+        saved
+    }
+
+    fn cloud_disks_file(&self) -> PathBuf {
+        self.inner.dir.join("cloud").join("accounts.json")
+    }
+
+    fn cloud_disks_saved(&self) -> Vec<(String, String, String)> {
+        std::fs::read(self.cloud_disks_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn cloud_disks_save(&self, v: &[(String, String, String)]) {
+        let f = self.cloud_disks_file();
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Ok(b) = serde_json::to_vec(v) {
+            let _ = std::fs::write(f, b);
+        }
+    }
+
+    /// The accounts as rclone knows them right now (slow: starts rclone). None when rclone is missing or fails.
+    fn cloud_disks_read(&self) -> Option<Vec<(String, String, String)>> {
+        let Ok(rc) = self.rclone() else { return Some(Vec::new()) };
+        let Ok(dump) = rc.config_dump() else { return None };
         let cfg = self.get_settings();
         let mut v: Vec<(String, String, String)> = dump
             .iter()
@@ -831,9 +883,7 @@ impl Service {
             }
         }
         v.sort_by_key(|(n, ..)| n.to_lowercase());
-        *self.inner.cloud_disks.lock().unwrap() = Some(v.clone());
-        self.cloud_warm(&v);
-        v
+        Some(v)
     }
 
     /// Logs in to every account once in the background (one after the other, MEGA rate-limits logins), so the first
@@ -864,11 +914,19 @@ impl Service {
     /// Accounts were added, removed or re-signed: forget what was cached and restart the background rclone
     /// (it reads its configuration once).
     fn cloud_changed(&self) {
-        *self.inner.cloud_disks.lock().unwrap() = None;
+        // the person just changed an account and expects to see it: ask rclone now (not the saved list)
+        let fresh = self.cloud_disks_read();
+        if let Some(v) = &fresh {
+            self.cloud_disks_save(v);
+        }
+        *self.inner.cloud_disks.lock().unwrap() = fresh.clone();
         *self.inner.cloud_daemon.lock().unwrap() = None;
         self.inner.cloud_daemon_failed.store(false, Ordering::SeqCst);
         self.inner.cloud_warmed.store(false, Ordering::SeqCst);
         self.inner.cloud_ls.lock().unwrap().clear();
+        if let Some(v) = &fresh {
+            self.cloud_warm(v);
+        }
         self.emit("locations:changed", json!({"reason": "cloud"}));
     }
 
