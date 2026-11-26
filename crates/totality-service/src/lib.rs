@@ -670,6 +670,9 @@ struct Inner {
     cloud_ls: Mutex<HashMap<String, (Instant, Vec<ListedEntry>)>>,
     /// listing keys being re-read in the background right now
     cloud_ls_busy: Mutex<HashSet<String>>,
+    /// watch of the PC folder on screen, with the number of the request that set it (see `watch_dir`)
+    #[cfg(windows)]
+    view_watch: Mutex<(u64, Option<totality_win::watch::Watcher>)>,
     /// pngstore accounts from settings: (name, label, store_path); cleared on change
     pngstore_accounts: Mutex<Option<Vec<(String, String, String)>>>,
     /// recent folder listings of pngstore accounts, keyed `location \0 path`
@@ -711,6 +714,8 @@ impl Service {
                 cloud_warmed: std::sync::atomic::AtomicBool::new(false),
                 cloud_ls: Mutex::new(HashMap::new()),
                 cloud_ls_busy: Mutex::new(HashSet::new()),
+                #[cfg(windows)]
+                view_watch: Mutex::new((0, None)),
                 pngstore_accounts: Mutex::new(None),
                 pngstore_ls: Mutex::new(HashMap::new()),
                 swarm_accounts: Mutex::new(None),
@@ -1587,6 +1592,48 @@ impl Service {
         };
         out.sort_by_key(|e| (!e.is_dir, e.name.to_lowercase()));
         Ok(out)
+    }
+
+    /// Follow the folder on screen: `dir:changed` is emitted (at most about once a second) while its items change.
+    /// Replaces the previous watch. `seq` grows with every request, so one that arrives late is ignored. Only PC
+    /// folders can be watched; for anything else the previous watch just ends.
+    pub fn watch_dir(&self, location: &str, path: &str, seq: u64) {
+        #[cfg(windows)]
+        {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let watcher = match parse_loc(location) {
+                Ok(Loc::Pc(drive)) => Self::pc_path(&drive, path).ok().and_then(|dir| {
+                    let tx = Mutex::new(tx);
+                    totality_win::watch::watch_flat(&dir, Box::new(move |_| {
+                        let _ = tx.lock().unwrap().send(());
+                    }))
+                    .ok()
+                }),
+                _ => None,
+            };
+            let old = {
+                let mut cur = self.inner.view_watch.lock().unwrap();
+                if seq <= cur.0 {
+                    return;
+                }
+                if watcher.is_some() {
+                    let (svc, ev) = (self.clone(), json!({"location": location, "path": path}));
+                    // ends when the watcher (the only sender) is dropped
+                    std::thread::spawn(move || {
+                        while rx.recv().is_ok() {
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            while rx.try_recv().is_ok() {}
+                            svc.emit("dir:changed", ev.clone());
+                            std::thread::sleep(std::time::Duration::from_millis(700));
+                        }
+                    });
+                }
+                std::mem::replace(&mut *cur, (seq, watcher))
+            };
+            drop(old); // joins its thread: outside the lock
+        }
+        #[cfg(not(windows))]
+        let _ = (location, path, seq);
     }
 
     /// A whole file for thumbnails / previews; refuses files larger than `max` bytes.

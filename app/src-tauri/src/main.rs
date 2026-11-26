@@ -110,6 +110,11 @@ fn list_dir(s: St, location: String, path: String) -> SResult<Vec<ListedEntry>> 
 }
 
 #[tauri::command(async)]
+fn watch_dir(s: St, location: String, path: String, seq: u64) {
+    s.svc.watch_dir(&location, &path, seq)
+}
+
+#[tauri::command(async)]
 fn new_folder(s: St, location: String, path: String, name: String) -> SResult<()> {
     s.svc.new_folder(&location, &path, &name)
 }
@@ -633,6 +638,7 @@ fn main() {
             vera_forget,
             vera_add,
             list_dir,
+            watch_dir,
             new_folder,
             delete,
             check_conflicts,

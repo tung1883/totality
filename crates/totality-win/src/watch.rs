@@ -56,6 +56,15 @@ const FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
 
 /// Start watching `root` and everything below it; `sink` runs on the watcher thread, so keep it quick.
 pub fn watch(root: &Path, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watcher> {
+    start(root, true, sink)
+}
+
+/// Like [`watch`], for the items directly in `dir` only (what a folder view shows).
+pub fn watch_flat(dir: &Path, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watcher> {
+    start(dir, false, sink)
+}
+
+fn start(root: &Path, subtree: bool, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watcher> {
     let wide: Vec<u16> = root.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let dir = unsafe {
         CreateFileW(wide.as_ptr(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, std::ptr::null_mut())
@@ -72,7 +81,7 @@ pub fn watch(root: &Path, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watche
     // right after `watch` returns must not be lost (Windows keeps changes only once a read is pending on the handle),
     // and a read issued from the caller's thread would be cancelled (ERROR_OPERATION_ABORTED) as soon as that thread
     // exits, which on a quiet drive happens before the first event ever arrives.
-    let st = Box::new(ReadState { buf: vec![0u32; 16 * 1024], ov: unsafe { std::mem::zeroed() } });
+    let st = Box::new(ReadState { buf: vec![0u32; 16 * 1024], ov: unsafe { std::mem::zeroed() }, subtree });
     let (dir, stop_t, done) = (Raw(dir), Raw(stop), Raw(done));
     let (tx, rx) = std::sync::mpsc::channel::<u32>();
     let thread = std::thread::spawn(move || {
@@ -103,6 +112,7 @@ pub fn watch(root: &Path, sink: Box<dyn Fn(Change) + Send>) -> io::Result<Watche
 struct ReadState {
     buf: Vec<u32>,
     ov: OVERLAPPED,
+    subtree: bool,
 }
 
 // SAFETY: the record holds an event handle and a buffer that only the watcher thread touches after the hand-over.
@@ -113,7 +123,7 @@ fn issue(dir: HANDLE, done: HANDLE, st: &mut ReadState) -> bool {
     unsafe { ResetEvent(done) };
     st.ov = unsafe { std::mem::zeroed() };
     st.ov.hEvent = done;
-    unsafe { ReadDirectoryChangesW(dir, st.buf.as_mut_ptr() as *mut c_void, (st.buf.len() * 4) as u32, 1, FILTER, std::ptr::null_mut(), &mut st.ov, None) != 0 }
+    unsafe { ReadDirectoryChangesW(dir, st.buf.as_mut_ptr() as *mut c_void, (st.buf.len() * 4) as u32, st.subtree.into(), FILTER, std::ptr::null_mut(), &mut st.ov, None) != 0 }
 }
 
 fn run(dir: HANDLE, stop: HANDLE, done: HANDLE, sink: &(dyn Fn(Change) + Send), mut st: Box<ReadState>) {

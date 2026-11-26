@@ -170,11 +170,45 @@ async function ensureConnected(id) {
 }
 
 /* ---------- navigation ---------- */
-async function loadDir() {
-  S.loadErr = null;
-  if (!S.view.loc) { S.entries = []; return; } // the quick window has no folder open
-  try { S.entries = await call('list_dir', { location: S.view.loc, path: pstr(S.view.path) }); }
-  catch (e) { S.entries = []; S.loadErr = e; if (e.kind !== 'NotConnected') toast(errText(e)); }
+/* every load gets a number; an answer that arrives after a newer load started (a slow disk, the user already
+   elsewhere) is dropped */
+let dirSeq = Date.now(), dirLoad = null;
+function loadDir() {
+  const seq = ++dirSeq;
+  S.loadErr = null; S.loading = false;
+  if (!S.view.loc) { S.entries = []; return Promise.resolve(); } // the quick window has no folder open
+  const at = { location: S.view.loc, path: pstr(S.view.path) };
+  return dirLoad = (async () => {
+    // watched before it is listed, so nothing that changes in between is missed
+    await call('watch_dir', { ...at, seq }).catch(() => { });
+    try { const es = await call('list_dir', at); if (seq === dirSeq) S.entries = es; }
+    catch (e) { if (seq === dirSeq) { S.entries = []; S.loadErr = e; if (e.kind !== 'NotConnected') toast(errText(e)); } }
+    if (seq === dirSeq) S.loading = false;
+  })();
+}
+/* the folder on screen changed: read it again and redraw only if it differs, keeping selection and scroll */
+let reloading = false, reloadAgain = false;
+async function reloadDir() {
+  if (!S.view.loc || S.recycleView) return;
+  if (reloading) { reloadAgain = true; return; }
+  reloading = true;
+  try {
+    await dirLoad;
+    const seq = dirSeq, id = S.view.loc, path = [...S.view.path];
+    let es = [], err = null;
+    try { es = await call('list_dir', { location: id, path: pstr(path) }); } catch (e) { err = e; }
+    while (S.drag) await new Promise(r => setTimeout(r, 300)); // redrawing would pull the dragged row away
+    if (seq !== dirSeq || (JSON.stringify(es) === JSON.stringify(S.entries) && !err === !S.loadErr)) return;
+    S.entries = es; S.loadErr = err;
+    const names = new Set(es.map(e => e.name));
+    S.sel = new Set([...S.sel].filter(n => names.has(n)));
+    const k = kidKey(id, path);
+    if (S.kids.has(k)) { S.kids.set(k, es.filter(e => e.is_dir).map(e => e.name)); renderTree(); }
+    if (!S.results && !S.recycleView) { const top = $('#list').scrollTop; renderList(); $('#list').scrollTop = top; }
+  } finally {
+    reloading = false;
+    if (reloadAgain) { reloadAgain = false; reloadDir(); }
+  }
 }
 
 async function go(id, path, push = true) {
@@ -183,7 +217,10 @@ async function go(id, path, push = true) {
   S.view = { loc: id, path: [...path] }; S.sel.clear(); S.last = null; S.filter = ''; S.q = ''; S.results = null; S.rs.clear(); $('#search').value = '';
   kbCursor = kbAnchor = null; // a new folder's rows have nothing to do with wherever the arrow keys were
   if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
-  await loadDir(); renderAll();
+  const load = loadDir();
+  // a folder that takes a while (a busy disk) is entered at once and says it is loading
+  const slow = setTimeout(() => { S.entries = []; S.loading = true; renderAll(); }, 150);
+  await load; clearTimeout(slow); renderAll();
 }
 /* ---------- Recycle Bin: Totality's own list, no hand-off to Explorer ---------- */
 async function openRecycleBin() {
@@ -971,6 +1008,7 @@ function renderList() {
   let empty = '';
   if (S.loadErr && S.loadErr.kind === 'NotConnected') empty = `<div class="msg">This disk is not opened yet.<br><button class="btn primary" id="btnConnectHere">Open it</button></div>`;
   else if (S.loadErr) empty = `<div class="msg">${esc(errText(S.loadErr))}</div>`;
+  else if (S.loading) empty = '<div class="empty">Loading…</div>';
   else if (!names.length) empty = `<div class="empty">${S.filter ? 'No matches.' : 'This folder is empty. Drag files here, or press Paste.'}</div>`;
   $('#list').innerHTML = (S.grid ? `<div class="grid">${tiles}</div>` : `<table><thead><tr><th>Name</th><th>Date modified</th><th>Type</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>`) + empty;
   splitHead(S.grid ? null : [0, 150, 130, 100]); markCut();
@@ -1975,8 +2013,14 @@ async function autoOpenDisks(show) {
     const d = e.payload || {};
     if (S.view.loc === d.location && pstr(S.view.path) === (d.path || '')) loadDir().then(renderAll);
   });
+  await T.event.listen('dir:changed', e => {
+    const d = e.payload || {};
+    if (S.view.loc === d.location && pstr(S.view.path) === d.path) reloadDir();
+  });
   await T.event.listen('job:update', e => {
     const j = e.payload; drawJob(j);
+    // disks, vaults and accounts have no change watch: read the open folder again when a transfer into or out of it ends
+    if (finishedPhase(j.phase) && (j.to_loc === S.view.loc || j.from_loc === S.view.loc)) reloadDir();
     if (finishedPhase(j.phase)) { if (j.phase === 'done') toast('Done: ' + j.title); else if (j.phase === 'failed') toast(j.message); }
   });
   /* matches of a content: search arrive while the files are being read */
