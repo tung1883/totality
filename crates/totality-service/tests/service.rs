@@ -776,4 +776,5 @@ fn a_mac_disk_is_browsable_during_a_copy() {
         assert_eq!(bytes, b"first");
     }
     assert_eq!(names(&env, &dst), ["big.bin", "first.txt"]);
+    env.svc.disconnect(&id).unwrap(); // the service in the callback keeps itself alive: let go of the image
 }

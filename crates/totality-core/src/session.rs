@@ -133,7 +133,7 @@ impl<D: BlockDevice> Session<D> {
 
     fn commit(&mut self) -> Result<()> {
         let gate = self.gate.clone();
-        let mut count = gate.0.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut count = gate.write();
         *count += 1;
         self.fs().commit()?;
         self.reopen()
@@ -143,7 +143,7 @@ impl<D: BlockDevice> Session<D> {
     fn abort(&mut self) {
         // reopening rolls back a commit that failed half way, which changes the disk like a commit does
         let gate = self.gate.clone();
-        let mut count = gate.0.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut count = gate.write();
         *count += 1;
         if self.reopen().is_err() {
             // the device is unusable; the caller will see the error on the next call

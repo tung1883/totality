@@ -8,11 +8,36 @@ use crate::session::Session;
 use crate::{Error, Result};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Held for writing while the volume's metadata changes on disk; the number counts those changes.
 #[derive(Clone, Default)]
-pub struct CommitGate(pub(crate) Arc<RwLock<u64>>);
+pub struct CommitGate(Arc<Gate>);
+
+#[derive(Default)]
+struct Gate {
+    count: RwLock<u64>,
+    /// writers waiting for the lock: new readers stay out until they have had it
+    writers: AtomicUsize,
+}
+
+impl CommitGate {
+    /// For changing the disk. Goes ahead of readers that have not started yet: an `RwLock` alone can leave the
+    /// writer waiting for a very long time while a busy reader takes the lock again and again.
+    pub(crate) fn write(&self) -> RwLockWriteGuard<'_, u64> {
+        self.0.writers.fetch_add(1, Ordering::SeqCst);
+        let g = self.0.count.write().unwrap_or_else(PoisonError::into_inner);
+        self.0.writers.fetch_sub(1, Ordering::SeqCst);
+        g
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, u64> {
+        while self.0.writers.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.0.count.read().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// One device used by several owners, one operation at a time. Every handle has its own block size.
 pub struct SharedDevice<D> {
@@ -101,7 +126,7 @@ impl<D: BlockDevice> SnapshotView<D> {
     /// Run `f` on the volume as of its last commit. A commit waits until `f` returns, so keep it short.
     pub fn read<R>(&mut self, f: impl FnOnce(&mut Session<SharedDevice<D>>) -> Result<R>) -> Result<R> {
         let gate = self.gate.clone();
-        let now = gate.0.read().unwrap_or_else(PoisonError::into_inner);
+        let now = gate.read();
         if self.open.as_ref().is_none_or(|(at, _)| *at != *now) {
             self.open = None;
             // a read-only session refuses to open over an undo journal (a commit that failed and was not rolled back)
