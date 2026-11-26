@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Block</title>
+<title>Totality</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
 @font-face{font-family:"Inter V";src:url(fonts/inter.woff2) format("woff2");font-weight:100 900;font-display:block}
@@ -473,6 +473,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 .tn.dim{opacity:.6}
 .msg{padding:50px;text-align:center;color:var(--muted)}.msg .btn{margin-top:14px}
 </style>
+<link rel="stylesheet" href="totality.css">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute"><defs>
@@ -480,7 +481,8 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 </defs></svg>
 
 <div class="app">
-  <div class="titlebar"><img class="logo" src="logo.svg" alt=""><b>Block</b>
+  <div class="sky" aria-hidden="true"><i class="flare"></i><i class="corona"></i></div>
+  <div class="titlebar"><img class="logo" src="logo.svg" alt=""><b>Totality</b>
     <span class="pill" id="adminPill" style="display:none"><span class="dot"></span>Admin</span><span class="spacer"></span>
     <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button>
     <span class="wc"><button class="winb" id="wMin" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button><button class="winb" id="wMax" title="Maximize / restore"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx=".5"/></svg></button><button class="winb x" id="wClose" title="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></span></div>
@@ -491,6 +493,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <div class="addr" id="addr"></div>
     <input class="search" id="search" placeholder="Search this disk" title="Ctrl+K"><button class="btn flat" id="scope" title="Where to search: this folder, this disk (instant, from the index), or all Mac disks">This disk</button><button class="btn flat" id="btnContent" title="Look for the words inside the files (not in their names). Add ext:, folder:, parent: ... to say which files">In files</button><button class="btn flat icon" id="btnStar" title="Saved and recent searches">&#9733;</button><button class="btn flat icon" id="btnHelp" title="Search syntax">?</button>
   </div>
+  <div class="ptitle" id="ptitle"></div>
   <div class="cmdbar">
     <button class="btn primary" id="btnNew"><span data-i="plus"></span>New folder</button>
     <button class="btn flat" id="btnCopy" title="Ctrl+C"><span data-i="copy"></span>Copy</button>
@@ -504,8 +507,8 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   </div>
 
   <div class="body">
-    <nav class="side" id="side"></nav>
-    <section class="main" id="main"><div class="lhead" id="lhead" style="display:none"></div><div class="list" id="list"></div></section>
+    <nav class="side" id="side"><div class="skel skel-side" aria-hidden="true"><i class="sk h"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk h"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk h"></i><i class="sk"></i><i class="sk"></i></div></nav>
+    <section class="main" id="main"><div class="lhead" id="lhead" style="display:none"></div><div class="list" id="list"><div class="skel skel-list" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i></div></div></section>
   </div>
   <div class="status"><span id="stItems"></span><span id="stIndex" title="Search index of this disk"></span><span class="spacer"></span><span id="stFree"></span><span id="stNote"></span><div class="toggle sm" id="viewToggle"><button data-v="list">List</button><button data-v="grid">Thumbnails</button></div><button class="btn flat sm" id="btnPrev" title="Show image previews. They are read from the files, so on a slow USB disk they take a moment the first time.">Previews: on</button></div>
 </div>
@@ -534,10 +537,10 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     </section>
     <section data-p="app">
       <h4>Background</h4>
-      <div class="arow"><label>Closing the window keeps Block in the tray</label><div class="sw2" id="swTray"></div></div>
+      <div class="arow"><label>Closing the window keeps Totality in the tray</label><div class="sw2" id="swTray"></div></div>
       <div class="arow"><label>Start with Windows (hidden in the tray)</label><div class="sw2" id="swAuto"></div></div>
       <div class="arow"><label>Play a small sound when the search window opens</label><div class="sw2" id="swSound"></div></div>
-      <div class="arow"><label>Sound volume</label><input type="range" id="soundVol" min="0" max="100" step="5" style="width:150px;accent-color:var(--blue)"></div>
+      <div class="arow"><label>Sound volume</label><input type="range" id="soundVol" min="0" max="100" step="5" style="width:150px"></div>
       <div class="arow"><label>Terminal in the search window<small id="termNote" style="display:block;color:var(--muted);font-size:12px;margin-top:2px"></small></label><select class="text" id="termSel" style="width:170px"><option value="auto">Automatic</option><option value="wt">Windows Terminal</option><option value="powershell">PowerShell</option><option value="cmd">Command Prompt</option></select></div>
     </section>
     <section data-p="cloud">
@@ -550,7 +553,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div id="swBody"></div>
     </section>
     <section data-p="about">
-      <h4>Block</h4>
+      <h4>Totality</h4>
       <div class="arow"><label id="abVersion"></label><button class="btn" id="abAdmin">Restart as Administrator</button></div>
       <div class="arow"><label>Data folder<br><span class="val" id="abDir" style="width:auto;font-size:11.5px;word-break:break-all;text-align:left"></span></label><button class="btn" id="abOpen">Open</button></div>
       <h4>Search indexes</h4>

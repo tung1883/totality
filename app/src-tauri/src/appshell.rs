@@ -25,11 +25,13 @@ pub struct Shell {
     pub quitting: AtomicBool,
     /// bumped whenever a window is hidden or shown, so only the last hide's delayed memory trim runs
     trim_gen: AtomicU64,
+    /// the main window is waiting for its page to draw before it is shown (see `main_ready`)
+    pending_show: AtomicBool,
 }
 
 impl Shell {
     pub fn new(svc: Service) -> Shell {
-        Shell { hotkey: Mutex::new(None), hotkey_error: Mutex::new(String::new()), shown_at: Mutex::new(Instant::now()), svc, quitting: AtomicBool::new(false), trim_gen: AtomicU64::new(0) }
+        Shell { hotkey: Mutex::new(None), hotkey_error: Mutex::new(String::new()), shown_at: Mutex::new(Instant::now()), svc, quitting: AtomicBool::new(false), trim_gen: AtomicU64::new(0), pending_show: AtomicBool::new(false) }
     }
 
     fn wanted_hotkey(&self) -> String {
@@ -110,6 +112,7 @@ fn trim_later(app: &AppHandle) {
 }
 
 pub fn show_main(app: &AppHandle) {
+    shell(app).pending_show.store(false, Ordering::SeqCst);
     shell(app).trim_gen.fetch_add(1, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("main") {
         memory_level(&w, false);
@@ -220,7 +223,7 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
 
     // the quick window exists from the start (hidden), so the hotkey only has to show it
     let quick = WebviewWindowBuilder::new(app, QUICK, WebviewUrl::App("index.html?mode=quick".into()))
-        .title("Block search")
+        .title("Totality search")
         .inner_size(620.0, 480.0)
         .resizable(false)
         .decorations(false)
@@ -280,12 +283,12 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
         app,
         &[
             &MenuItem::with_id(app, "search", "Search", true, None::<&str>)?,
-            &MenuItem::with_id(app, "open", "Open Block", true, None::<&str>)?,
+            &MenuItem::with_id(app, "open", "Open Totality", true, None::<&str>)?,
             &MenuItem::with_id(app, "rescan", "Rescan indexes", true, None::<&str>)?,
             &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
         ],
     )?;
-    let mut tray = TrayIconBuilder::with_id("block").tooltip("Block").menu(&menu).show_menu_on_left_click(false);
+    let mut tray = TrayIconBuilder::with_id("block").tooltip("Totality").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
@@ -327,7 +330,16 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
         if let Some(w) = handle.get_webview_window("main") {
             fill_work_area(&w);
         }
-        show_main(&handle);
+        // shown once the page has drawn its first frame (`main_ready`), so it never appears as an empty black
+        // window; if the page never says so, it is shown anyway after 1.5 s
+        shell(&handle).pending_show.store(true, Ordering::SeqCst);
+        let h = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if shell(&h).pending_show.load(Ordering::SeqCst) {
+                show_main(&h);
+            }
+        });
     } else if let Some(m) = handle.get_webview_window("main") {
         trim_if_still_hidden(&m); // started in the background (e.g. with Windows): the main page is never looked at
     }
@@ -665,4 +677,13 @@ mod folder_tests {
 pub fn quit_app(app: AppHandle) {
     shell(&app).quitting.store(true, Ordering::SeqCst);
     app.exit(0);
+}
+
+/// The main page has drawn its first frame (sidebar in, list or its placeholder): show the window now, if it
+/// is still waiting to be shown at startup.
+#[tauri::command]
+pub fn main_ready(app: AppHandle) {
+    if shell(&app).pending_show.swap(false, Ordering::SeqCst) {
+        show_main(&app);
+    }
 }

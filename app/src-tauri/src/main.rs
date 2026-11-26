@@ -685,6 +685,7 @@ fn main() {
             app_info,
             relaunch_admin,
             appshell::hide_quick_window,
+            appshell::main_ready,
             appshell::toggle_fill,
             appshell::show_in_main,
             appshell::act_in_main,
