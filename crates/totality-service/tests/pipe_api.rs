@@ -46,7 +46,7 @@ fn setup(tag: &str) -> Env {
     let mains: Arc<Mutex<u32>> = Default::default();
     let (q2, i2, m2) = (quick.clone(), items.clone(), mains.clone());
     let api = Arc::new(Api::new(svc, Hooks { show_quick: Box::new(move |q| q2.lock().unwrap().push(q)), show_item: Box::new(move |h| i2.lock().unwrap().push(h)), show_main: Box::new(move || *m2.lock().unwrap() += 1), windows: Box::new(|| json!({"main_visible": true, "quick_visible": false, "quick_focused": false})) }));
-    let name = format!("block-test-{}-{tag}", std::process::id());
+    let name = format!("totality-test-{}-{tag}", std::process::id());
     let a2 = api.clone();
     let server = totality_win::pipe::serve(&name, Arc::new(move |req| a2.handle(req))).expect("pipe server");
     Env { dir, name, api, quick, items, mains, server: Some(server) }

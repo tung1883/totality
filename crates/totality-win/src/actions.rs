@@ -344,7 +344,7 @@ mod tests {
     fn quick_actions_clipboard_round_trip() {
         use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
         use windows_sys::Win32::UI::Shell::DragQueryFileW;
-        let dir = std::env::temp_dir().join("block-clip-test");
+        let dir = std::env::temp_dir().join("totality-clip-test");
         std::fs::create_dir_all(&dir).unwrap();
         let files = [dir.join("one.txt"), dir.join("two words.txt")];
         for f in &files {

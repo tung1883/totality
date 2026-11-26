@@ -975,7 +975,7 @@ mod tests {
         let got = listing(&ix);
         assert_eq!(got, expect_default());
         // save/load proves parent ids < child ids
-        let f = std::env::temp_dir().join(format!("block-ntfs-{}.bin", std::process::id()));
+        let f = std::env::temp_dir().join(format!("totality-ntfs-{}.bin", std::process::id()));
         ix.save(&f).unwrap();
         assert!(Index::load(&f).is_ok());
         let _ = std::fs::remove_file(&f);

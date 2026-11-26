@@ -134,7 +134,7 @@ pub fn shell_icon(ext: &str, px: u32) -> Option<Rgba> {
     if ext.is_empty() {
         return None;
     }
-    let dir: PathBuf = std::env::temp_dir().join("block-icons");
+    let dir: PathBuf = std::env::temp_dir().join("totality-icons");
     std::fs::create_dir_all(&dir).ok()?;
     let p = dir.join(format!("x.{ext}"));
     if !p.exists() {
