@@ -310,7 +310,7 @@ impl<D: BlockDevice> Fs<D> {
                 let real = (got as u64).min(remaining) as usize;
                 hasher.update(&buf[..real]);
                 remaining -= real as u64;
-                self.tx.dev.write(start + pos, &buf)?;
+                self.tx.write_data(start + pos, &buf)?;
                 pos += n;
                 hook(real as u64)?;
             }

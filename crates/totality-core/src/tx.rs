@@ -1,22 +1,29 @@
 //! Transaction: buffers metadata block writes; `commit` journals the old contents first.
 use crate::device::BlockDevice;
+use crate::node::Node;
 use crate::{rd, Error, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const JOURNAL_MAGIC: &[u8; 16] = b"APFSUNDO1\0\0\0\0\0\0\0";
+
+/// How many parsed tree nodes are kept: some tens of MB at the most, enough for the trees behind large folders.
+const NODE_CACHE: usize = 4096;
 
 pub struct Tx<D: BlockDevice> {
     pub dev: D,
     pub journal_path: PathBuf,
     pub dirty: BTreeMap<u64, Vec<u8>>,
+    /// tree nodes already read and parsed, by block; every write to a block drops its entry
+    nodes: HashMap<u64, Arc<Node>>,
 }
 
 impl<D: BlockDevice> Tx<D> {
     pub fn new(dev: D, journal_path: impl Into<PathBuf>) -> Self {
-        Tx { dev, journal_path: journal_path.into(), dirty: BTreeMap::new() }
+        Tx { dev, journal_path: journal_path.into(), dirty: BTreeMap::new(), nodes: HashMap::new() }
     }
 
     pub fn bs(&self) -> usize {
@@ -36,8 +43,29 @@ impl<D: BlockDevice> Tx<D> {
         if data.len() != self.bs() {
             return Err(Error::apfs("Tx::write needs exactly one block"));
         }
+        self.nodes.remove(&bno);
         self.dirty.insert(bno, data.to_vec());
         Ok(())
+    }
+
+    /// Write file data straight to the device, outside the transaction.
+    pub fn write_data(&mut self, bno: u64, data: &[u8]) -> Result<()> {
+        // a block that held a tree node earlier may hold file data now
+        for b in bno..bno + (data.len() / self.bs()) as u64 {
+            self.nodes.remove(&b);
+        }
+        self.dev.write(bno, data)
+    }
+
+    pub(crate) fn cached_node(&self, bno: u64) -> Option<Arc<Node>> {
+        self.nodes.get(&bno).cloned()
+    }
+
+    pub(crate) fn cache_node(&mut self, node: Arc<Node>) {
+        if self.nodes.len() >= NODE_CACHE {
+            self.nodes.clear(); // simple, and what is still in use comes straight back
+        }
+        self.nodes.insert(node.bno, node);
     }
 
     pub fn read_range(&mut self, bno: u64, count: u64) -> Result<Vec<u8>> {

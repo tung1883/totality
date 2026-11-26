@@ -21,7 +21,7 @@ impl BTree {
         let mut bno = self.root;
         let mut path = Vec::new();
         loop {
-            let node = self.load(tx, bno)?;
+            let node = Node::clone(&*self.load(tx, bno)?); // a copy to change
             if node.leaf() {
                 path.push((node, 0));
                 return Ok(path);

@@ -3,6 +3,7 @@ use crate::device::BlockDevice;
 use crate::node::{parse_node, Node, Rec, TreeInfo};
 use crate::tx::Tx;
 use crate::{rd, Error, Result, BTF_KV_NONALIGNED, OBJ_ID_MASK, R_DREC, R_FILE_EXTENT, R_SIBLING, R_XATTR};
+use std::sync::Arc;
 
 /// Sort key: (object id, record type / xid, number, name bytes).
 pub type SKey = (u64, u64, u64, Vec<u8>);
@@ -96,8 +97,14 @@ impl BTree {
         }
     }
 
-    pub fn load<D: BlockDevice>(&self, tx: &mut Tx<D>, bno: u64) -> Result<Node> {
-        parse_node(bno, &tx.read(bno)?, &self.info)
+    /// The node in block `bno`, from memory when it was read before.
+    pub fn load<D: BlockDevice>(&self, tx: &mut Tx<D>, bno: u64) -> Result<Arc<Node>> {
+        if let Some(n) = tx.cached_node(bno) {
+            return Ok(n);
+        }
+        let node = Arc::new(parse_node(bno, &tx.read(bno)?, &self.info)?);
+        tx.cache_node(node.clone());
+        Ok(node)
     }
 
     /// Visit records in order; `lo` inclusive / `hi` exclusive (pruning is best effort).
@@ -162,7 +169,7 @@ impl BTree {
     }
 
     /// The leaf that would hold `skey`.
-    pub fn find_leaf<D: BlockDevice>(&self, tx: &mut Tx<D>, skey: &SKey) -> Result<Node> {
+    pub fn find_leaf<D: BlockDevice>(&self, tx: &mut Tx<D>, skey: &SKey) -> Result<Arc<Node>> {
         let mut bno = self.root;
         loop {
             let node = self.load(tx, bno)?;
@@ -185,9 +192,9 @@ impl BTree {
     pub fn get<D: BlockDevice>(&self, tx: &mut Tx<D>, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let skey = self.keyfn(key)?;
         let leaf = self.find_leaf(tx, &skey)?;
-        for (k, v) in leaf.recs {
-            if self.keyfn(&k)? == skey {
-                return Ok(Some(v));
+        for (k, v) in &leaf.recs {
+            if self.keyfn(k)? == skey {
+                return Ok(Some(v.clone()));
             }
         }
         Ok(None)
@@ -197,13 +204,13 @@ impl BTree {
     pub fn floor<D: BlockDevice>(&self, tx: &mut Tx<D>, skey: &SKey) -> Result<Option<Rec>> {
         let leaf = self.find_leaf(tx, skey)?;
         let mut best = None;
-        for (k, v) in leaf.recs {
-            if self.keyfn(&k)? <= *skey {
+        for (k, v) in &leaf.recs {
+            if self.keyfn(k)? <= *skey {
                 best = Some((k, v));
             } else {
                 break;
             }
         }
-        Ok(best)
+        Ok(best.map(|(k, v)| (k.clone(), v.clone())))
     }
 }
