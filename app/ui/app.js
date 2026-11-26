@@ -76,6 +76,8 @@ const fmt = n => n >= GB ? (n / GB).toFixed(n >= 10 * GB ? 1 : 2) + ' GB' : n >=
 /* "541 GB free of 953 GB", like Windows' This PC */
 const fmtGB = n => n >= 1024 * GB ? `${(n / (1024 * GB)).toFixed(n >= 10 * 1024 * GB ? 1 : 2)} TB` : n >= GB ? `${(n / GB).toFixed(n >= 100 * GB ? 0 : 1)} GB` : fmt(n);
 const fmtFreeOf = (free, total) => `${fmtGB(free)} free of ${fmtGB(total)}`;
+/* "541 / 953 GB free" (one unit when both share it), "120 GB / 1.82 TB free" otherwise: the short form for the sidebar */
+const fmtFreeShort = (free, total) => { const f = fmtGB(free), t = fmtGB(total), u = t.split(' ')[1]; return (f.endsWith(' ' + u) ? f.slice(0, -u.length - 1) : f) + ' / ' + t + ' free'; };
 const fmtDisk = (used, total) => total >= 1024 * GB ? `${(used / (1024 * GB)).toFixed(2)} / ${(total / (1024 * GB)).toFixed(2)} TB` : total >= GB ? `${(used / GB).toFixed(1)} / ${(total / GB).toFixed(1)} GB` : `${fmt(used)} / ${fmt(total)}`;
 const fmtDate = s => s ? new Date(s * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const kindOf = e => e.is_dir ? 'File folder' : (e.name.includes('.') && !e.name.startsWith('.') ? e.name.split('.').pop().toUpperCase() + ' file' : 'File');
@@ -547,7 +549,7 @@ function renderTree() {
       const icon = l.kind === 'cloud' ? cloudIc(l) : diskIc(l.kind);
       const free = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? '' : l.kind === 'vera' && !l.connected ? 'locked' : l.free != null && l.total != null ? fmtDisk(l.total - l.free, l.total) : l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened');
       // a disk whose size is known gets Windows' This PC look: its name, a usage bar, "x GB free of y GB"
-      const meter = l.free != null && l.total ? { pct: Math.min(100, Math.max(0, 100 * (l.total - l.free) / l.total)), text: fmtFreeOf(l.free, l.total) } : null;
+      const meter = l.free != null && l.total ? { pct: Math.min(100, Math.max(0, 100 * (l.total - l.free) / l.total)), text: fmtFreeShort(l.free, l.total), tip: fmtFreeOf(l.free, l.total) } : null;
       rows.push({ meter, rm: l.id.startsWith('img:') || l.id.startsWith('vera:'), id: l.id, path: [], depth: 0, label: locName(l.id), tip: l.kind === 'pc' || l.kind === 'apfs' ? l.label : '', key: l.id, hasKids: live, open, icon, dot, free, kind: l.kind, dim: (l.kind === 'apfs' || l.kind === 'vera') && !l.connected });
       if (open) { loadKids(l.id, []); treeRows(l.id, [], 1, rows); }
     });
@@ -575,7 +577,7 @@ function renderTree() {
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.newVera ? `<div class="addrow" id="newVera" title="Make a new encrypted volume, or a hidden one"><span>＋</span>Create vault…</div>` : r.addVera ? `<div class="addrow" id="addVera" title="Open a vault file with its password"><span>＋</span>Open vault…</div>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     r.recycleBin ? `<div class="tn" id="sideRecycle"><span class="car"></span>${recycleBinIc(r.full)}<span class="lbl">Recycle bin</span>${r.full ? `<span class="free">${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'}</span>` : ''}</div>` :
     `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}"${r.pin ? ' data-pin="1"' : ''}${r.tip ? ` title="${esc(r.tip)}"` : ''}>
-     <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}${r.meter ? `<span class="dk"><span class="lbl">${esc(r.label)}</span><span class="dbar${r.meter.pct >= 90 ? ' full' : ''}"><i style="width:${r.meter.pct.toFixed(1)}%"></i></span><span class="dtx">${esc(r.meter.text)}</span></span>` : `<span class="lbl">${esc(r.label)}</span>`}${r.dot || ''}${r.free && !r.meter ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
+     <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}${r.meter ? `<span class="dk"><span class="dtop"><span class="lbl">${esc(r.label)}</span><span class="dtx" title="${esc(r.meter.tip)}">${esc(r.meter.text)}</span></span><span class="dbar${r.meter.pct >= 90 ? ' full' : ''}"><i style="width:${r.meter.pct.toFixed(1)}%"></i></span></span>` : `<span class="lbl">${esc(r.label)}</span>`}${r.dot || ''}${r.free && !r.meter ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
   const sr = $('#sideRecycle'); if (sr) { sr.classList.toggle('cur', !!S.recycleView); sr.onclick = openRecycleBin; sr.oncontextmenu = e => sideMenu(e, sr, null, []); }
   const ai = $('#addImg'); if (ai) ai.onclick = addImage;
   const av = $('#addVera'); if (av) av.onclick = () => window.addVeraVolume?.();
