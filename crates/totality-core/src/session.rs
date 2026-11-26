@@ -6,6 +6,7 @@
 use crate::common::{self, clean_rel, ignored, join, key, HashSink};
 use crate::device::BlockDevice;
 use crate::fs::Fs;
+use crate::view::CommitGate;
 use crate::{Error, Result};
 use common::Entry;
 use std::collections::BTreeMap;
@@ -85,6 +86,8 @@ pub struct Session<D: BlockDevice> {
     fs: Option<Fs<D>>,
     pub writable: bool,
     pub local_trash: PathBuf,
+    /// shared with read-only views of the same device (see [`crate::view`])
+    pub gate: CommitGate,
 }
 
 impl<D: BlockDevice> Session<D> {
@@ -103,7 +106,7 @@ impl<D: BlockDevice> Session<D> {
             restored = crate::tx::recover(&mut dev, journal)?;
         }
         let fs = Fs::open(dev, journal)?;
-        Ok((Session { fs: Some(fs), writable, local_trash: local_trash.into() }, restored))
+        Ok((Session { fs: Some(fs), writable, local_trash: local_trash.into(), gate: CommitGate::default() }, restored))
     }
 
     pub fn fs(&mut self) -> &mut Fs<D> {
@@ -123,18 +126,25 @@ impl<D: BlockDevice> Session<D> {
     }
 
     fn reopen(&mut self) -> Result<()> {
-        let fs = self.fs.take().expect("session has a volume");
+        let Some(fs) = self.fs.take() else { return Err(Error::apfs("the volume could not be reopened; disconnect it and open it again")) };
         self.fs = Some(fs.reopen()?);
         Ok(())
     }
 
     fn commit(&mut self) -> Result<()> {
+        let gate = self.gate.clone();
+        let mut count = gate.0.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count += 1;
         self.fs().commit()?;
         self.reopen()
     }
 
     /// Drop buffered metadata; data blocks written so far were unreferenced.
     fn abort(&mut self) {
+        // reopening rolls back a commit that failed half way, which changes the disk like a commit does
+        let gate = self.gate.clone();
+        let mut count = gate.0.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count += 1;
         if self.reopen().is_err() {
             // the device is unusable; the caller will see the error on the next call
         }

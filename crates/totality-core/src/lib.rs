@@ -19,6 +19,7 @@ pub mod node;
 pub mod rd;
 pub mod space;
 pub mod tx;
+pub mod view;
 pub mod volume;
 
 pub use error::{Error, Result};

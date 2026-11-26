@@ -7,6 +7,8 @@ pub mod api;
 pub mod cmdline;
 mod content;
 mod fsvol;
+mod vollock;
+use vollock::VolLock;
 pub mod launcher;
 pub mod veraops;
 
@@ -200,6 +202,10 @@ pub trait Vol: Send {
     /// (volume uuid, container xid)
     fn identity(&mut self) -> (String, u64);
     fn read_bytes(&mut self, rel: &str, max: u64) -> totality_core::Result<Vec<u8>>;
+    /// The plain filesystem behind this volume, if it is one: its copies share the volume file by file.
+    fn as_fs(&mut self) -> Option<&mut fsvol::FsVol> {
+        None
+    }
     /// Rename or move inside the volume; `None` when this kind of volume cannot.
     fn rename(&mut self, _from: &str, _to: &str) -> Option<totality_core::Result<()>> {
         None
@@ -268,7 +274,7 @@ impl BlockDevice for VeraDev {
     }
 }
 
-type SharedVol = Arc<Mutex<Box<dyn Vol>>>;
+type SharedVol = Arc<VolLock>;
 
 enum Loc {
     Pc(String),
@@ -1436,25 +1442,23 @@ impl Service {
     pub fn connect(&self, id: &str, writable: bool) -> SResult<String> {
         self.disconnect(id)?;
         let trash = self.trash_dir();
-        let (vol, restored): (Box<dyn Vol>, usize) = match parse_loc(id)? {
+        let (vol, restored): (VolLock, usize) = match parse_loc(id)? {
             Loc::Pc(_) | Loc::Cloud | Loc::PngStore | Loc::Swarm => return Err(ServiceError::new("Apfs", "This location needs no connection")),
             Loc::Vera => return Err(ServiceError::new("NeedsPassword", "This vault needs its password to open.")),
             Loc::Image(p) => {
                 let dev = FileDevice::open(&p, writable)?;
-                let (s, n) = Session::open(dev, format!("{p}.undo"), writable, trash)?;
-                (Box::new(s), n)
+                VolLock::apfs(dev, format!("{p}.undo"), writable, trash)?
             }
             #[cfg(windows)]
             Loc::Disk(d, p) => {
                 let dev = totality_win::RawDevice::open(d, p, writable)?;
                 let _ = std::fs::create_dir_all(totality_win::app_dir());
-                let (s, n) = Session::open(dev, totality_win::disk_journal(d), writable, trash)?;
-                (Box::new(s), n)
+                VolLock::apfs(dev, totality_win::disk_journal(d), writable, trash)?
             }
             #[cfg(not(windows))]
             Loc::Disk(..) => return Err(ServiceError::new("Apfs", "disk access is Windows-only")),
         };
-        self.inner.vols.lock().unwrap().insert(id.to_string(), Arc::new(Mutex::new(vol)));
+        self.inner.vols.lock().unwrap().insert(id.to_string(), Arc::new(vol));
         self.start_index(id, false);
         Ok(if restored > 0 { format!("Rolled back an interrupted write ({restored} blocks restored).") } else { String::new() })
     }
@@ -1518,20 +1522,20 @@ impl Service {
             use sha2::Digest;
             format!("vera-{}", &common::hex(&sha2::Sha256::digest(path.as_bytes()))[..16])
         };
-        let (inner, what): (Box<dyn Vol>, String) = if &first[32..36] == b"NXSB" {
+        let (inner, what): (VolLock, String) = if &first[32..36] == b"NXSB" {
             let dev = VeraDev { vol, bs: 4096 };
             let journal = self.inner.dir.join("vera").join(format!("{ident}.undo"));
             let _ = std::fs::create_dir_all(self.inner.dir.join("vera"));
-            let (s, _) = Session::open(dev, journal, writable, self.trash_dir())?;
-            (Box::new(s), "APFS".into())
+            let (v, _) = VolLock::apfs(dev, journal, writable, self.trash_dir())?;
+            (v, "APFS".into())
         } else {
             let fs = totality_fs::open(Box::new(totality_vera::VolStream::new(vol)), writable).map_err(|e| ServiceError::new("Unsupported", format!("The volume unlocked, but {e}")))?;
             let kind = fs.kind().to_string();
             let writable = writable && fs.writable();
-            (Box::new(fsvol::FsVol::new(fs, writable, self.trash_dir(), ident)), kind)
+            (VolLock::new(Box::new(fsvol::FsVol::new(fs, writable, self.trash_dir(), ident))), kind)
         };
         self.vera_add(path)?;
-        self.inner.vols.lock().unwrap().insert(id.clone(), Arc::new(Mutex::new(inner)));
+        self.inner.vols.lock().unwrap().insert(id.clone(), Arc::new(inner));
         self.start_index(&id, false);
         self.emit("locations:changed", json!({"reason": "vera"}));
         Ok(what)
@@ -1586,8 +1590,7 @@ impl Service {
             Loc::Swarm => self.swarm_list(location, path)?,
             _ => {
                 let vol = self.vol(location)?;
-                let mut vol = vol.lock().unwrap();
-                vol.listdir(path)?.into_iter().map(|e| ListedEntry { is_dir: e.is_dir(), name: e.name, size: e.size, mtime: e.mtime }).collect()
+                vol.peek(|v| v.peek_list(path))?.into_iter().map(|e| ListedEntry { is_dir: e.is_dir(), name: e.name, size: e.size, mtime: e.mtime }).collect()
             }
         };
         out.sort_by_key(|e| (!e.is_dir, e.name.to_lowercase()));
@@ -1636,6 +1639,18 @@ impl Service {
         let _ = (location, path, seq);
     }
 
+    /// [`list_dir`](Self::list_dir) of the volume as it is once running writes are done, for decisions about
+    /// overwriting. (`list_dir` itself answers during a copy, possibly with the state from before it.)
+    fn list_settled(&self, location: &str, path: &str) -> SResult<Vec<ListedEntry>> {
+        if matches!(parse_loc(location)?, Loc::Disk(..) | Loc::Image(_) | Loc::Vera) {
+            let vol = self.vol(location)?;
+            let _reading = vol.read_turn();
+            let entries = vol.lock().unwrap().listdir(path)?;
+            return Ok(entries.into_iter().map(|e| ListedEntry { is_dir: e.is_dir(), name: e.name, size: e.size, mtime: e.mtime }).collect());
+        }
+        self.list_dir(location, path)
+    }
+
     /// A whole file for thumbnails / previews; refuses files larger than `max` bytes.
     pub fn read_bytes(&self, location: &str, path: &str, max: u64) -> SResult<Vec<u8>> {
         match parse_loc(location)? {
@@ -1682,9 +1697,8 @@ impl Service {
                 }
             }
             _ => {
-                let vol = self.vol(location)?;
-                let mut vol = vol.lock().unwrap();
-                Ok(vol.read_bytes(&clean_rel(path)?, max)?)
+                let rel = clean_rel(path)?;
+                Ok(self.vol(location)?.peek(|v| v.peek_read(&rel, max))?)
             }
         }
     }
@@ -2094,7 +2108,8 @@ impl Service {
             _ => {
                 // Mac disks and vaults: one lookup for this item (listing its folder costs one read per item in it)
                 let vol = self.vol(location)?;
-                let (_, e) = vol.lock().unwrap().stat(&join(&clean_rel(path)?, name))?.ok_or_else(|| ServiceError::new("Io", "That item is no longer there."))?;
+                let full = join(&clean_rel(path)?, name);
+                let (_, e) = vol.peek(|v| v.peek_stat(&full))?.ok_or_else(|| ServiceError::new("Io", "That item is no longer there."))?;
                 Ok(json!({"dir": e.is_dir(), "size": e.size, "modified": (e.mtime != 0).then_some(e.mtime), "editable": false, "props": []}))
             }
         }
@@ -2271,6 +2286,7 @@ impl Service {
             _ => {
                 let base = clean_rel(path)?;
                 let vol = self.vol(location)?;
+                let _writing = vol.write_turn();
                 let mut vol = vol.lock().unwrap();
                 if !old.eq_ignore_ascii_case(new) && vol.listdir(&base)?.iter().any(|e| e.name.eq_ignore_ascii_case(new)) {
                     return Err(ServiceError::new("Io", "An item with that name already exists."));
@@ -2367,14 +2383,13 @@ impl Service {
             }
             _ => {
                 let vol = self.vol(location)?;
-                let mut vol = vol.lock().unwrap();
                 let base = clean_rel(path)?;
                 for n in names {
                     // one lookup per item, not a listing of the whole folder (one read per item in it)
-                    let Some((_, e)) = vol.stat(&join(&base, n))? else { continue };
+                    let Some((_, e)) = vol.peek(|v| v.peek_stat(&join(&base, n)))? else { continue };
                     if e.is_dir() {
                         folders += 1;
-                        for s in vol.tree(&join(&base, n))?.values() {
+                        for s in vol.peek(|v| v.peek_tree(&join(&base, n)))?.values() {
                             if s.is_dir() {
                                 folders += 1;
                             } else {
@@ -2506,10 +2521,11 @@ impl Service {
             Loc::PngStore | Loc::Swarm => Ok(()), // virtual dirs — no-op
             _ => {
                 let vol = self.vol(location)?;
-                let mut vol = vol.lock().unwrap();
                 let full = join(&clean_rel(path)?, name);
-                vol.remote().mkdir(&full)?;
-                drop(vol);
+                {
+                    let _writing = vol.write_turn();
+                    vol.lock().unwrap().remote().mkdir(&full)?;
+                }
                 self.index_refresh(location, vec![full]);
                 Ok(())
             }
@@ -2562,6 +2578,7 @@ impl Service {
             }
             _ => {
                 let vol = self.vol(location)?;
+                let writing = vol.write_turn();
                 let mut vol = vol.lock().unwrap();
                 if !vol.writable() {
                     return Err(Error::ReadOnly.into());
@@ -2581,6 +2598,7 @@ impl Service {
                 vol.remote().pull(&keep, &keep_dir, &base, &BTreeMap::new(), &NoProgress, &CancelToken::new())?;
                 vol.remote().delete(names, &base)?;
                 drop(vol);
+                drop(writing);
                 self.index_refresh(location, names.iter().map(|n| join(&base, n)).collect());
                 Ok(())
             }
@@ -2589,7 +2607,7 @@ impl Service {
 
     /// Names in the destination that a transfer of `names` would overwrite.
     pub fn check_conflicts(&self, dst: &PathRef, names: &[String]) -> SResult<Vec<String>> {
-        let existing: HashSet<String> = match self.list_dir(&dst.location, &dst.path) {
+        let existing: HashSet<String> = match self.list_settled(&dst.location, &dst.path) {
             Ok(v) => v.into_iter().map(|e| common::key(&e.name).to_lowercase()).collect(),
             Err(e) if is_apfs(&dst.location) && e.message.starts_with("no such") => HashSet::new(),
             Err(e) if !is_apfs(&dst.location) && !is_cloud(&dst.location) && e.kind == "Io" => HashSet::new(),
@@ -2776,7 +2794,7 @@ impl Service {
         self.cloud_refresh(&req.dst.location);
         self.pngstore_refresh(&req.dst.location);
         self.swarm_refresh(&req.dst.location);
-        let dst_existing: HashSet<String> = match self.list_dir(&req.dst.location, &req.dst.path) {
+        let dst_existing: HashSet<String> = match self.list_settled(&req.dst.location, &req.dst.path) {
             Ok(v) => v.into_iter().map(|e| common::key(&e.name).to_lowercase()).collect(),
             // a destination folder that does not exist yet is created by the transfer
             Err(e) if is_apfs(&req.dst.location) && e.message.starts_with("no such") => HashSet::new(),
@@ -2853,8 +2871,9 @@ impl Service {
             }
             return Ok(self.swarm_remote(dst_loc)?.push(root, &pairs, dst_rel, progress, cancel)?);
         }
-        let vol = self.vol(dst_loc)?;
-        let mut vol = vol.lock().unwrap();
+        let shared = self.vol(dst_loc)?;
+        let writing = shared.write_turn();
+        let mut vol = shared.lock().unwrap();
         if !vol.writable() {
             return Err(Error::ReadOnly.into());
         }
@@ -2866,8 +2885,14 @@ impl Service {
                 pairs.push((local, arc));
             }
         }
-        vol.remote().push(root, &pairs, dst_rel, progress, cancel)?;
-        drop(vol);
+        if vol.as_fs().is_some() {
+            drop(vol);
+            fsvol::Chunked(&shared).push(root, &pairs, dst_rel, progress, cancel)?;
+        } else {
+            vol.remote().push(root, &pairs, dst_rel, progress, cancel)?;
+            drop(vol);
+        }
+        drop(writing);
         self.index_refresh(dst_loc, top.iter().map(|(_, d)| join(dst_rel, d)).collect());
         Ok(())
     }
@@ -2946,8 +2971,9 @@ impl Service {
             }
             return Ok(rc.pull(&names, droot, src_rel, &rename, progress, cancel)?);
         }
-        let vol = self.vol(src_loc)?;
-        let mut vol = vol.lock().unwrap();
+        let shared = self.vol(src_loc)?;
+        let _reading = shared.read_turn();
+        let mut vol = shared.lock().unwrap();
         let mut names = Vec::new();
         let mut rename = BTreeMap::new();
         for (s, d) in top {
@@ -2965,7 +2991,12 @@ impl Service {
             }
         }
         // folders first so parents exist; pull creates directories as it meets them
-        Ok(vol.remote().pull(&names, droot, src_rel, &rename, progress, cancel)?)
+        if vol.as_fs().is_some() {
+            drop(vol);
+            Ok(fsvol::Chunked(&shared).pull(&names, droot, src_rel, &rename, progress, cancel)?)
+        } else {
+            Ok(vol.remote().pull(&names, droot, src_rel, &rename, progress, cancel)?)
+        }
     }
 
     // -- sync ----------------------------------------------------------------------------------------
@@ -3202,6 +3233,7 @@ impl Service {
             totality_sync::plan(&mut remote, &pair, force)?
         } else {
             let vol = self.vol(&p.location)?;
+            let _reading = vol.read_turn();
             let mut vol = vol.lock().unwrap();
             totality_sync::plan(vol.remote(), &pair, force)?
         };
@@ -3260,13 +3292,23 @@ impl Service {
                     totality_sync::run(sw, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
                     return Ok(());
                 }
-                let mut vol = vol.as_ref().unwrap().lock().unwrap();
+                let shared = vol.as_ref().unwrap();
+                let writing = shared.write_turn();
+                let mut vol = shared.lock().unwrap();
                 if !vol.writable() {
                     return Err(Error::ReadOnly.into());
                 }
-                let (plan, l, r) = totality_sync::plan(vol.remote(), &pair, force)?;
-                totality_sync::run(vol.remote(), &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
-                drop(vol);
+                if vol.as_fs().is_some() {
+                    drop(vol);
+                    let mut chunked = fsvol::Chunked(shared);
+                    let (plan, l, r) = totality_sync::plan(&mut chunked, &pair, force)?;
+                    totality_sync::run(&mut chunked, &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
+                } else {
+                    let (plan, l, r) = totality_sync::plan(vol.remote(), &pair, force)?;
+                    totality_sync::run(vol.remote(), &pair, &plan, &l, &r, &mut RunOptions { progress: &sink, cancel: &cancel, log: &mut log })?;
+                    drop(vol);
+                }
+                drop(writing);
                 svc.index_refresh(&p_location, vec![p_remote.clone()]);
                 Ok(())
             })();

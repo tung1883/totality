@@ -730,3 +730,50 @@ fn pc_drive_scan_method() {
     assert!(n.abs_diff(n2) * 100 <= n2.max(1), "item counts differ by more than 1 %: {n} vs {n2}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Folders of a Mac disk open and files preview while a copy is writing to it, and show the state before the copy.
+#[test]
+fn a_mac_disk_is_browsable_during_a_copy() {
+    let Some(mut env) = setup("busy") else { return };
+    write(&env.dir.join("src/first.txt"), b"first");
+    write(&env.dir.join("src/big.bin"), &vec![5u8; 8_000_000]);
+    // the progress events arrive on the copying thread, while it holds the disk: look at the disk from there
+    let svc_slot: Arc<std::sync::OnceLock<Service>> = Default::default();
+    let seen: Arc<Mutex<Vec<(String, Vec<String>, Vec<u8>)>>> = Default::default();
+    let (slot, log, events) = (svc_slot.clone(), seen.clone(), env.events.clone());
+    let id = format!("img:{}", env.img);
+    let at = id.clone();
+    let svc = Service::new(
+        env.dir.join("app2"),
+        Arc::new(move |name: &str, v: Value| {
+            events.lock().unwrap().push((name.to_string(), v.clone()));
+            let phase = v["phase"].as_str().unwrap_or("");
+            if name != "job:update" || v["title"] != "big.bin" || phase != "copying" {
+                return;
+            }
+            let Some(svc) = slot.get().cloned() else { return };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let loc = at.clone();
+            std::thread::spawn(move || {
+                let names: Vec<String> = svc.list_dir(&loc, "in").unwrap().into_iter().map(|e| e.name).collect();
+                let _ = tx.send((names, svc.read_bytes(&loc, "in/first.txt", 100).unwrap()));
+            });
+            let (names, bytes) = rx.recv_timeout(Duration::from_secs(20)).expect("the disk did not answer during the copy");
+            log.lock().unwrap().push((phase.to_string(), names, bytes));
+        }),
+    );
+    let _ = svc_slot.set(svc.clone());
+    svc.open_image(&env.img).unwrap();
+    svc.connect(&id, true).unwrap();
+    env.svc = svc;
+    let dst = PathRef { location: id.clone(), path: "in".into() };
+    assert_eq!(run(&env, req(pc(&env, "src"), &["first.txt"], dst.clone(), None))["phase"], "done");
+    assert_eq!(run(&env, req(pc(&env, "src"), &["big.bin"], dst.clone(), None))["phase"], "done");
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    for (phase, names, bytes) in seen.iter() {
+        assert_eq!(names, &["first.txt"], "during {phase}");
+        assert_eq!(bytes, b"first");
+    }
+    assert_eq!(names(&env, &dst), ["big.bin", "first.txt"]);
+}

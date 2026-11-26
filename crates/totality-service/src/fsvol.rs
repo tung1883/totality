@@ -1,6 +1,6 @@
 //! A plain filesystem (FAT, exFAT, NTFS) inside an opened VeraCrypt volume, as a `Vol` the rest of the service can browse,
 //! copy to and from, sync and index like a Mac disk.
-use crate::Vol;
+use crate::{Vol, VolLock};
 use totality_core::common::{clean_rel, ignored, join, key, Entry};
 use totality_core::session::{CancelToken, Phase, Progress, ProgressInfo};
 use totality_core::{Error, Result};
@@ -92,6 +92,10 @@ impl Vol for FsVol {
 
     fn remote(&mut self) -> &mut dyn Remote {
         self
+    }
+
+    fn as_fs(&mut self) -> Option<&mut FsVol> {
+        Some(self)
     }
 
     fn children(&mut self, ino: u64) -> Result<Vec<(u64, Entry)>> {
@@ -207,105 +211,11 @@ impl Remote for FsVol {
     }
 
     fn push(&mut self, local_root: &Path, names: &[(String, String)], dest: &str, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
-        self.need_write()?;
-        let dest = clean_rel(dest)?;
-        let (mut bytes_total, mut files_total) = (0u64, 0u32);
-        for (local, _) in names {
-            if let Ok(md) = std::fs::metadata(local_root.join(local)) {
-                if md.is_file() {
-                    bytes_total += md.len();
-                    files_total += 1;
-                }
-            }
-        }
-        progress.update(&ProgressInfo { phase: Phase::Preparing, bytes_done: 0, bytes_total, files_done: 0, files_total, current: "" });
-        let (mut base, mut n) = (0u64, 0u32);
-        for (local, remote) in names {
-            cancel.check()?;
-            let src = local_root.join(local);
-            let target = join(&dest, &clean_rel(remote)?);
-            let md = io(std::fs::metadata(&src))?;
-            if md.is_dir() {
-                self.ensure_dirs(&target)?;
-                continue;
-            }
-            self.ensure_dirs(target.rsplit_once('/').map_or("", |x| x.0))?;
-            let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-            let mut r = Counted { inner: io(std::fs::File::open(&src))?, base, done: 0, total: bytes_total, name: remote, files_done: n, files_total, progress, cancel };
-            if let Err(e) = self.fs.write_file(&target, &mut r, mtime) {
-                let _ = self.fs.remove(&target); // no half-written file
-                let _ = self.fs.flush();
-                return Err(cancelled(cancel, e));
-            }
-            base += md.len();
-            n += 1;
-        }
-        progress.update(&ProgressInfo { phase: Phase::Committing, bytes_done: bytes_total, bytes_total, files_done: files_total, files_total, current: "" });
-        io(self.fs.flush())
+        push_files(self, local_root, names, dest, progress, cancel)
     }
 
     fn pull(&mut self, names: &[String], local_root: &Path, src_rel: &str, rename: &BTreeMap<String, String>, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
-        let base = clean_rel(src_rel)?;
-        io(std::fs::create_dir_all(local_root))?;
-        let mut bytes_total = 0u64;
-        for n in names {
-            if let Some(e) = io(self.fs.stat(&join(&base, n)))? {
-                if !e.is_dir {
-                    bytes_total += e.size;
-                }
-            }
-        }
-        let (total, mut bytes_done) = (names.len() as u32, 0u64);
-        for (i, n) in names.iter().enumerate() {
-            cancel.check()?;
-            let src = join(&base, n);
-            let Some(e) = io(self.fs.stat(&src))? else { return Err(Error::apfs(format!("{n} not found"))) };
-            let target = local_root.join(rename.get(n).unwrap_or(n));
-            if e.is_dir {
-                io(std::fs::create_dir_all(&target))?;
-                continue;
-            }
-            if let Some(p) = target.parent() {
-                io(std::fs::create_dir_all(p))?;
-            }
-            let mut tmp_name = target.as_os_str().to_owned();
-            tmp_name.push(".part");
-            let tmp = PathBuf::from(tmp_name);
-            {
-                let mut f = std::io::BufWriter::new(io(std::fs::File::create(&tmp))?);
-                let mut buf = vec![0u8; 512 * 1024];
-                let mut off = 0u64;
-                loop {
-                    if cancel.is_cancelled() {
-                        drop(f);
-                        let _ = std::fs::remove_file(&tmp);
-                        return Err(Error::Cancelled);
-                    }
-                    let k = match self.fs.read(&src, off, &mut buf) {
-                        Ok(k) => k,
-                        Err(e) => {
-                            drop(f);
-                            let _ = std::fs::remove_file(&tmp);
-                            return Err(Error::Io(e));
-                        }
-                    };
-                    if k == 0 {
-                        break;
-                    }
-                    std::io::Write::write_all(&mut f, &buf[..k])?;
-                    off += k as u64;
-                    progress.update(&ProgressInfo { phase: Phase::Copying, bytes_done: bytes_done + off, bytes_total, files_done: i as u32, files_total: total, current: n });
-                }
-                std::io::Write::flush(&mut f)?;
-            }
-            io(std::fs::rename(&tmp, &target))?;
-            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&target) {
-                let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(e.mtime.max(0) as u64));
-            }
-            bytes_done += e.size;
-            progress.update(&ProgressInfo { phase: Phase::Copying, bytes_done, bytes_total, files_done: i as u32 + 1, files_total: total, current: n });
-        }
-        Ok(())
+        pull_files(self, names, local_root, src_rel, rename, progress, cancel)
     }
 
     fn delete(&mut self, names: &[String], base: &str) -> Result<()> {
@@ -338,4 +248,153 @@ impl Remote for FsVol {
         Remote::pull(self, &files, &keep, &base, &BTreeMap::new(), &totality_core::session::NoProgress, &CancelToken::new())?;
         Remote::delete(self, names, &base)
     }
+}
+
+/// Access to the volume for one step of a copy.
+trait Turn {
+    fn turn<R>(&mut self, f: impl FnOnce(&mut FsVol) -> R) -> R;
+}
+
+/// The caller already has the volume to itself.
+impl Turn for FsVol {
+    fn turn<R>(&mut self, f: impl FnOnce(&mut FsVol) -> R) -> R {
+        f(self)
+    }
+}
+
+/// A shared volume, taken for one file written to it or one chunk read from it, so folders can be opened and files
+/// previewed in between. Whoever uses it must hold `VolLock::writes`, so nothing else changes the volume meanwhile.
+pub(crate) struct Chunked<'a>(pub &'a VolLock);
+
+impl Turn for Chunked<'_> {
+    fn turn<R>(&mut self, f: impl FnOnce(&mut FsVol) -> R) -> R {
+        let mut v = self.0.lock_in_turn();
+        f(v.as_fs().expect("only made for a plain filesystem volume"))
+    }
+}
+
+impl Remote for Chunked<'_> {
+    fn tree(&mut self, rel: &str) -> Result<BTreeMap<String, Entry>> {
+        self.turn(|v| Remote::tree(v, rel))
+    }
+    fn mkdir(&mut self, rel: &str) -> Result<()> {
+        self.turn(|v| Remote::mkdir(v, rel))
+    }
+    fn push(&mut self, local_root: &Path, names: &[(String, String)], dest: &str, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        push_files(self, local_root, names, dest, progress, cancel)
+    }
+    fn pull(&mut self, names: &[String], local_root: &Path, src_rel: &str, rename: &BTreeMap<String, String>, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+        pull_files(self, names, local_root, src_rel, rename, progress, cancel)
+    }
+    fn delete(&mut self, names: &[String], base: &str) -> Result<()> {
+        self.turn(|v| Remote::delete(v, names, base))
+    }
+    fn trash(&mut self, names: &[String], base: &str, trash_rel: &str) -> Result<()> {
+        self.turn(|v| Remote::trash(v, names, base, trash_rel))
+    }
+}
+
+fn push_files(vol: &mut impl Turn, local_root: &Path, names: &[(String, String)], dest: &str, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+    vol.turn(|v| v.need_write())?;
+    let dest = clean_rel(dest)?;
+    let (mut bytes_total, mut files_total) = (0u64, 0u32);
+    for (local, _) in names {
+        if let Ok(md) = std::fs::metadata(local_root.join(local)) {
+            if md.is_file() {
+                bytes_total += md.len();
+                files_total += 1;
+            }
+        }
+    }
+    progress.update(&ProgressInfo { phase: Phase::Preparing, bytes_done: 0, bytes_total, files_done: 0, files_total, current: "" });
+    let (mut base, mut n) = (0u64, 0u32);
+    for (local, remote) in names {
+        cancel.check()?;
+        let src = local_root.join(local);
+        let target = join(&dest, &clean_rel(remote)?);
+        let md = io(std::fs::metadata(&src))?;
+        if md.is_dir() {
+            vol.turn(|v| v.ensure_dirs(&target))?;
+            continue;
+        }
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        let mut r = Counted { inner: io(std::fs::File::open(&src))?, base, done: 0, total: bytes_total, name: remote, files_done: n, files_total, progress, cancel };
+        vol.turn(|v| {
+            v.ensure_dirs(target.rsplit_once('/').map_or("", |x| x.0))?;
+            if let Err(e) = v.fs.write_file(&target, &mut r, mtime) {
+                let _ = v.fs.remove(&target); // no half-written file
+                let _ = v.fs.flush();
+                return Err(cancelled(cancel, e));
+            }
+            Ok(())
+        })?;
+        base += md.len();
+        n += 1;
+    }
+    progress.update(&ProgressInfo { phase: Phase::Committing, bytes_done: bytes_total, bytes_total, files_done: files_total, files_total, current: "" });
+    vol.turn(|v| io(v.fs.flush()))
+}
+
+fn pull_files(vol: &mut impl Turn, names: &[String], local_root: &Path, src_rel: &str, rename: &BTreeMap<String, String>, progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
+    let base = clean_rel(src_rel)?;
+    io(std::fs::create_dir_all(local_root))?;
+    let mut bytes_total = 0u64;
+    for n in names {
+        if let Some(e) = vol.turn(|v| io(v.fs.stat(&join(&base, n))))? {
+            if !e.is_dir {
+                bytes_total += e.size;
+            }
+        }
+    }
+    let (total, mut bytes_done) = (names.len() as u32, 0u64);
+    for (i, n) in names.iter().enumerate() {
+        cancel.check()?;
+        let src = join(&base, n);
+        let Some(e) = vol.turn(|v| io(v.fs.stat(&src)))? else { return Err(Error::apfs(format!("{n} not found"))) };
+        let target = local_root.join(rename.get(n).unwrap_or(n));
+        if e.is_dir {
+            io(std::fs::create_dir_all(&target))?;
+            continue;
+        }
+        if let Some(p) = target.parent() {
+            io(std::fs::create_dir_all(p))?;
+        }
+        let mut tmp_name = target.as_os_str().to_owned();
+        tmp_name.push(".part");
+        let tmp = PathBuf::from(tmp_name);
+        {
+            let mut f = std::io::BufWriter::new(io(std::fs::File::create(&tmp))?);
+            let mut buf = vec![0u8; 512 * 1024];
+            let mut off = 0u64;
+            loop {
+                if cancel.is_cancelled() {
+                    drop(f);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(Error::Cancelled);
+                }
+                let k = match vol.turn(|v| v.fs.read(&src, off, &mut buf)) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        drop(f);
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(Error::Io(e));
+                    }
+                };
+                if k == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut f, &buf[..k])?;
+                off += k as u64;
+                progress.update(&ProgressInfo { phase: Phase::Copying, bytes_done: bytes_done + off, bytes_total, files_done: i as u32, files_total: total, current: n });
+            }
+            std::io::Write::flush(&mut f)?;
+        }
+        io(std::fs::rename(&tmp, &target))?;
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&target) {
+            let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(e.mtime.max(0) as u64));
+        }
+        bytes_done += e.size;
+        progress.update(&ProgressInfo { phase: Phase::Copying, bytes_done, bytes_total, files_done: i as u32 + 1, files_total: total, current: n });
+    }
+    Ok(())
 }
