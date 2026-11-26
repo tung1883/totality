@@ -22,7 +22,7 @@ test('Shift+Enter opens the list too', () => {
 
 test('the existing shortcuts work in the results, as before', () => {
   assert.deepEqual(fx('Enter', '', results()), { type: 'shortcut', id: 'open' });
-  assert.deepEqual(fx('Enter', 'c', results()), { type: 'shortcut', id: 'block' });
+  assert.deepEqual(fx('Enter', 'c', results()), { type: 'shortcut', id: 'totality' });
   assert.deepEqual(fx('Enter', 'a', results()), { type: 'shortcut', id: 'props' });
   assert.deepEqual(fx('Enter', 'cs', results()), { type: 'shortcut', id: 'admin' });
   assert.deepEqual(fx('c', 'c', results()), { type: 'shortcut', id: 'copypath' });
@@ -53,9 +53,9 @@ test('shortcuts still run their action with the list open', () => {
 
 test('a shortcut whose action does not apply: Enter and Ctrl+Enter fall back to the first action, others do nothing', () => {
   const folder = QA.actionsFor({ location: 'pc:D:', path: 'x', name: 'x', is_dir: true }, { pc: true });
-  assert.equal(QA.resolveShortcut(folder, 'open').id, 'block');
+  assert.equal(QA.resolveShortcut(folder, 'open').id, 'totality');
   const app = QA.actionsFor({ launch: true, kind: 'setting', id: 's' });
-  assert.equal(QA.resolveShortcut(app, 'block').id, 'open'); // Ctrl+Enter on a setting opens it, as before
+  assert.equal(QA.resolveShortcut(app, 'totality').id, 'open'); // Ctrl+Enter on a setting opens it, as before
   assert.equal(QA.resolveShortcut(app, 'admin'), null);
   assert.equal(QA.resolveShortcut(app, 'copyfile'), null);
 });

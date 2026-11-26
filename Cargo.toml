@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/block-index", "crates/block-sync", "crates/block-cloud", "crates/block-vera", "crates/block-fs", "crates/block-service", "crates/block-win", "crates/block-core", "crates/block-cli", "crates/block-pngstore", "crates/block-swarm", "app/src-tauri"]
+members = ["crates/totality-index", "crates/totality-sync", "crates/totality-cloud", "crates/totality-vera", "crates/totality-fs", "crates/totality-service", "crates/totality-win", "crates/totality-core", "crates/totality-cli", "crates/totality-pngstore", "crates/totality-swarm", "app/src-tauri"]
 
 [profile.release]
 debug = 0
@@ -33,5 +33,5 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.aes-gcm]
 opt-level = 3
-[profile.dev.package.block-vera]
+[profile.dev.package.totality-vera]
 opt-level = 3

@@ -3,7 +3,7 @@
 
 mod appshell;
 
-use block_service::{IndexStatus, ListedEntry, SearchHit, Location, PathRef, SResult, Service, ServiceError, SyncPair, TransferReq};
+use totality_service::{IndexStatus, ListedEntry, SearchHit, Location, PathRef, SResult, Service, ServiceError, SyncPair, TransferReq};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, State};
@@ -14,7 +14,7 @@ struct App {
 
 /// the named-pipe query endpoint; dropping it stops it
 #[cfg(windows)]
-struct QueryEndpoint(#[allow(dead_code)] block_win::pipe::PipeServer);
+struct QueryEndpoint(#[allow(dead_code)] totality_win::pipe::PipeServer);
 
 type St<'a> = State<'a, App>;
 
@@ -64,7 +64,7 @@ fn vera_choices(s: St) -> serde_json::Value {
 }
 
 #[tauri::command(async)]
-fn vera_create(s: St, req: block_service::veraops::VeraCreate) -> SResult<()> {
+fn vera_create(s: St, req: totality_service::veraops::VeraCreate) -> SResult<()> {
     s.svc.vera_create(&req)
 }
 
@@ -261,14 +261,14 @@ fn read_bytes(s: St, location: String, path: String, max: Option<u64>) -> SResul
 async fn shell_thumb(s: St<'_>, location: String, path: String) -> SResult<tauri::ipc::Response> {
     // Windows can take very long for one file (a cloud placeholder, a slow drive): not on Tauri's few worker threads
     let svc = s.svc.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.shell_thumb(&location, &path, 96 << 20)).await.map_err(|e| block_service::ServiceError { kind: "Io".into(), message: e.to_string() })?.map(tauri::ipc::Response::new)
+    tauri::async_runtime::spawn_blocking(move || svc.shell_thumb(&location, &path, 96 << 20)).await.map_err(|e| totality_service::ServiceError { kind: "Io".into(), message: e.to_string() })?.map(tauri::ipc::Response::new)
 }
 
 /// Explorer's file-type icon for an extension, same packing.
 #[tauri::command]
 async fn file_icon(s: St<'_>, ext: String) -> SResult<tauri::ipc::Response> {
     let svc = s.svc.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.file_icon(&ext)).await.map_err(|e| block_service::ServiceError { kind: "Io".into(), message: e.to_string() })?.map(tauri::ipc::Response::new)
+    tauri::async_runtime::spawn_blocking(move || svc.file_icon(&ext)).await.map_err(|e| totality_service::ServiceError { kind: "Io".into(), message: e.to_string() })?.map(tauri::ipc::Response::new)
 }
 
 #[tauri::command(async)]
@@ -303,7 +303,7 @@ fn copy_files_to_clipboard(s: St, location: String, path: String, names: Vec<Str
     s.svc.copy_files_to_clipboard(&location, &path, &names)
 }
 
-/// Pin a folder to Block's sidebar (false: it was pinned already).
+/// Pin a folder to Totality's sidebar (false: it was pinned already).
 #[tauri::command(async)]
 fn add_pin(s: St, location: String, path: String) -> SResult<bool> {
     s.svc.add_pin(&location, &path)
@@ -450,7 +450,7 @@ fn search(s: St, location: Option<String>, query: String) -> Vec<SearchHit> {
 
 /// Search with a sort order and the total match count (`limit` is capped at 10 000).
 #[tauri::command(async)]
-fn search_page(s: St, location: Option<String>, query: String, sort: Option<String>, desc: Option<bool>, limit: Option<usize>) -> block_service::SearchPage {
+fn search_page(s: St, location: Option<String>, query: String, sort: Option<String>, desc: Option<bool>, limit: Option<usize>) -> totality_service::SearchPage {
     s.svc.search_page(location.as_deref(), &query, sort.as_deref().unwrap_or("rank"), desc.unwrap_or(false), limit.unwrap_or(200))
 }
 
@@ -460,7 +460,7 @@ fn diagnostics(s: St) -> Value {
     s.svc.diagnostics()
 }
 
-/// The folder that holds settings, saved indexes and the disk-trash (the About page shows it in Block's own list).
+/// The folder that holds settings, saved indexes and the disk-trash (the About page shows it in Totality's own list).
 #[tauri::command]
 fn data_folder(s: St) -> String {
     s.svc.dir().to_string_lossy().into_owned()
@@ -506,7 +506,7 @@ fn set_settings(s: St, settings: Value) -> SResult<()> {
 #[tauri::command]
 fn app_info(s: St) -> Value {
     #[cfg(windows)]
-    let (admin, wt) = (block_win::is_admin(), block_win::actions::has_windows_terminal());
+    let (admin, wt) = (totality_win::is_admin(), totality_win::actions::has_windows_terminal());
     #[cfg(not(windows))]
     let (admin, wt) = (false, false);
     json!({"admin": admin, "winfsp": s.svc.winfsp_installed(), "mount_supported": false, "version": env!("CARGO_PKG_VERSION"),
@@ -518,7 +518,7 @@ fn app_info(s: St) -> Value {
 fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
     #[cfg(windows)]
     {
-        block_win::relaunch_elevated(&[]).map_err(ServiceError::from)?;
+        totality_win::relaunch_elevated(&[]).map_err(ServiceError::from)?;
         app.exit(0);
         Ok(())
     }
@@ -529,27 +529,44 @@ fn relaunch_admin(app: tauri::AppHandle) -> SResult<()> {
     }
 }
 
+/// The program used to be called Block (bundle id `local.block`): its WebView storage (thumbnail cache, the
+/// remembered Quick Access list and action use) moves to the new id's folder, and start-with-Windows to the new name.
+#[cfg(windows)]
+fn migrate_from_block() {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
+        let (old, new) = (base.join("local.block"), base.join("local.totality"));
+        if old.exists() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        totality_win::autostart::migrate_from_block(&exe);
+    }
+}
+
 fn main() {
     // Tauri runs its commands on a tokio pool with one worker per core, and a command holds its worker for as long as it
     // takes; a few slow ones could hold them all and the search would never be answered. Many more workers make that
     // practically impossible, and idle ones cost nothing.
     std::env::set_var("TOKIO_WORKER_THREADS", "48");
-    let launch = block_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
+    let launch = totality_service::cmdline::parse(&std::env::args().skip(1).collect::<Vec<_>>());
     #[cfg(windows)]
     if !launch.relaunch && appshell::hand_over(&launch) {
-        return; // a running Block (elevated or not) has the request
+        return; // a running Totality (elevated or not) has the request
     }
+    #[cfg(windows)]
+    migrate_from_block();
     tauri::Builder::default()
         // must be the first plugin: a second launch is handed to the running instance and exits
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| appshell::second_launch(app, &block_service::cmdline::parse(&args[1..]))))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| appshell::second_launch(app, &totality_service::cmdline::parse(&args[1..]))))
         .plugin(tauri_plugin_dialog::init())
         .plugin(appshell::hotkey_plugin())
         .setup(move |app| {
             let handle = app.handle().clone();
             #[cfg(windows)]
-            let dir = block_win::app_dir();
+            let dir = totality_win::app_dir();
             #[cfg(not(windows))]
-            let dir = std::env::var_os("APPDATA").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from).join("Block");
+            let dir = std::env::var_os("APPDATA").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from).join("Totality");
             let h2 = handle.clone();
             let svc = Service::new(dir, Arc::new(move |ev, payload| {
                 let _ = h2.emit(ev, payload);
@@ -569,7 +586,7 @@ fn main() {
                 let h3 = handle.clone();
                 if let Some(w) = app.get_webview_window("main") {
                     if let Ok(hwnd) = w.hwnd() {
-                        let _ = block_win::watch_device_changes(hwnd.0 as isize, move || {
+                        let _ = totality_win::watch_device_changes(hwnd.0 as isize, move || {
                             let n = gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                             let (gen, h) = (gen.clone(), h3.clone());
                             std::thread::spawn(move || {
@@ -685,6 +702,7 @@ fn main() {
             app_info,
             relaunch_admin,
             appshell::hide_quick_window,
+            appshell::main_ready,
             appshell::toggle_fill,
             appshell::show_in_main,
             appshell::act_in_main,

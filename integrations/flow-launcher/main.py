@@ -1,7 +1,7 @@
-"""Flow Launcher plugin for Block: search every file Block has indexed (all PC drives and connected Mac disks).
+"""Flow Launcher plugin for Totality: search every file Totality has indexed (all PC drives and connected Mac disks).
 
-Talks to a running Block through its local named pipe `\\\\.\\pipe\\block-search-v1` (one JSON line in, one JSON line
-out, see crates/block-service/src/api.rs). Flow Launcher's JSON-RPC v1: it starts this script with one JSON argument
+Talks to a running Totality through its local named pipe `\\\\.\\pipe\\totality-search-v1` (one JSON line in, one JSON line
+out, see crates/totality-service/src/api.rs). Flow Launcher's JSON-RPC v1: it starts this script with one JSON argument
 {"method": ..., "parameters": [...]} and reads one JSON object from stdout. Standard library only.
 """
 import ctypes
@@ -10,7 +10,7 @@ import os
 import sys
 import time
 
-PIPE = r"\\.\pipe\block-search-v1"
+PIPE = r"\\.\pipe\totality-search-v1"
 ICON = "Images\\icon.png"
 LIMIT = 30
 
@@ -32,8 +32,8 @@ def _once(req, pipe_path):
 
 
 def send(req, pipe_path=PIPE):
-    """One request line to Block, the answer line back (a dict). Raises BlockNotRunning when nobody listens.
-    A connection that ends without an answer (Block was busy starting or quitting) is retried a few times."""
+    """One request line to Totality, the answer line back (a dict). Raises BlockNotRunning when nobody listens.
+    A connection that ends without an answer (Totality was busy starting or quitting) is retried a few times."""
     last = "no answer"
     for attempt in range(4):
         try:
@@ -65,16 +65,16 @@ def item(title, subtitle="", action=None, context=None, score=0):
 def query(text, send=send):
     text = (text or "").strip()
     if not text:
-        return [item("Search with Block", "Type part of a file name. ext:pdf, size:>10mb, \"exact words\" work too")]
+        return [item("Search with Totality", "Type part of a file name. ext:pdf, size:>10mb, \"exact words\" work too")]
     try:
         r = send({"v": 1, "op": "search", "q": text, "scope": "everywhere", "limit": LIMIT})
     except BlockNotRunning:
-        return [item("Block is not running", "Start Block (it keeps the index), then search again")]
+        return [item("Totality is not running", "Start Totality (it keeps the index), then search again")]
     if not r.get("ok"):
-        return [item("Block could not search", str(r.get("error", "unknown error")))]
+        return [item("Totality could not search", str(r.get("error", "unknown error")))]
     hits = r.get("hits", [])
     if not hits:
-        return [item("No matches", "Nothing in Block's index matches \"%s\"" % text)]
+        return [item("No matches", "Nothing in Totality's index matches \"%s\"" % text)]
     out = []
     for n, h in enumerate(hits):
         folder = h["fullpath"][: -len(h["name"])].rstrip("\\/") if h["fullpath"].endswith(h["name"]) else h["fullpath"]
@@ -93,7 +93,7 @@ def context_menu(data):
     return [
         item("Show in Explorer", fullpath, {"method": "reveal_item", "parameters": [location, path]}),
         item("Copy path", fullpath, {"method": "copy_path", "parameters": [fullpath]}),
-        item("Show in Block", "Open Block's window at this item", {"method": "show_in_block", "parameters": [location, path]}),
+        item("Show in Totality", "Open Totality's window at this item", {"method": "show_in_block", "parameters": [location, path]}),
     ]
 
 

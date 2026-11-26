@@ -1,5 +1,5 @@
 """Tests for the Flow Launcher plugin. Run:  python test_main.py
-The mapping tests feed JSON-RPC requests to `handle` with a fake Block. The live test (skipped unless Block is running)
+The mapping tests feed JSON-RPC requests to `handle` with a fake Totality. The live test (skipped unless Totality is running)
 uses the real pipe; it only searches, it never opens anything."""
 import json
 import os
@@ -36,21 +36,21 @@ class Mapping(unittest.TestCase):
         self.assertEqual(r[0]["SubTitle"], "C:\\Users\\x\\Docs")
         self.assertEqual(r[0]["JsonRPCAction"], {"method": "open_item", "parameters": ["pc:C:", "Users/x/Docs/report final.pdf"]})
         self.assertEqual(r[0]["ContextData"][2], HIT["fullpath"])
-        self.assertGreater(r[0]["Score"], r[1]["Score"])  # Block's order is kept
+        self.assertGreater(r[0]["Score"], r[1]["Score"])  # Totality's order is kept
 
     def test_empty_query_and_no_hits_and_errors(self):
         f = Fake({"ok": True, "hits": []})
-        self.assertEqual(main.handle({"method": "query", "parameters": [""]}, send=f)["result"][0]["Title"], "Search with Block")
+        self.assertEqual(main.handle({"method": "query", "parameters": [""]}, send=f)["result"][0]["Title"], "Search with Totality")
         self.assertEqual(f.sent, [])  # an empty box does not hit the pipe
         self.assertEqual(main.handle({"method": "query", "parameters": ["zzz"]}, send=f)["result"][0]["Title"], "No matches")
         r = main.handle({"method": "query", "parameters": ["x"]}, send=Fake(main.BlockNotRunning("gone")))["result"]
-        self.assertEqual(r[0]["Title"], "Block is not running")
+        self.assertEqual(r[0]["Title"], "Totality is not running")
         r = main.handle({"method": "query", "parameters": ["x"]}, send=Fake({"ok": False, "error": "too many requests"}))["result"]
-        self.assertEqual((r[0]["Title"], r[0]["SubTitle"]), ("Block could not search", "too many requests"))
+        self.assertEqual((r[0]["Title"], r[0]["SubTitle"]), ("Totality could not search", "too many requests"))
 
     def test_context_menu_and_actions(self):
         menu = main.handle({"method": "context_menu", "parameters": ["pc:C:", "a/b.txt", "C:\\a\\b.txt", False]})["result"]
-        self.assertEqual([m["Title"] for m in menu], ["Show in Explorer", "Copy path", "Show in Block"])
+        self.assertEqual([m["Title"] for m in menu], ["Show in Explorer", "Copy path", "Show in Totality"])
         for method, op in [("open_item", "open"), ("reveal_item", "reveal"), ("show_in_block", "showitem")]:
             f = Fake({"ok": True})
             self.assertEqual(main.handle({"method": method, "parameters": ["pc:C:", "a/b.txt"]}, send=f), {})
@@ -58,13 +58,13 @@ class Mapping(unittest.TestCase):
         copied = []
         main.handle({"method": "copy_path", "parameters": ["C:\\a\\b.txt"]}, clip=copied.append)
         self.assertEqual(copied, ["C:\\a\\b.txt"])
-        # an action while Block is down does not crash
+        # an action while Totality is down does not crash
         self.assertEqual(main.handle({"method": "open_item", "parameters": ["pc:C:", "x"]}, send=Fake(main.BlockNotRunning("x"))), {})
 
     def test_script_entry_point_speaks_json_rpc(self):
         out = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "main.py"), json.dumps({"method": "query", "parameters": ["report"]})], capture_output=True, text=True, timeout=20).stdout
         r = json.loads(out)["result"]
-        self.assertTrue(r and "Title" in r[0])  # a hit, or the "Block is not running" item: always a valid result list
+        self.assertTrue(r and "Title" in r[0])  # a hit, or the "Totality is not running" item: always a valid result list
 
     def test_plugin_json(self):
         p = json.load(open(os.path.join(os.path.dirname(__file__), "plugin.json")))
@@ -81,7 +81,7 @@ def block_running():
         return False
 
 
-@unittest.skipUnless(sys.platform == "win32" and block_running(), "Block is not running")
+@unittest.skipUnless(sys.platform == "win32" and block_running(), "Totality is not running")
 class Live(unittest.TestCase):
     def test_real_pipe_search_is_fast(self):
         import time

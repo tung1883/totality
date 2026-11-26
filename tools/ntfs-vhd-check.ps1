@@ -1,4 +1,4 @@
-# Checks, with Windows' own NTFS driver, a fixed VHD that the block-fs NTFS writer test changed.
+# Checks, with Windows' own NTFS driver, a fixed VHD that the totality-fs NTFS writer test changed.
 # Needs an administrator PowerShell. Usage: .\tools\ntfs-vhd-check.ps1 -Vhd work.vhd -Manifest manifest.tsv
 #   1. mounts the VHD, 2. runs chkdsk (read-only) and fsutil dirty, 3. compares every file's SHA-256 and every folder
 #   with the manifest the test wrote, 4. dismounts.

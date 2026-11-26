@@ -1,0 +1,373 @@
+/* Totality — the "Eclipse" look (dark premium, space).
+   Loaded after the base styles in index.html and only overrides them: every id and class the scripts use stays
+   the same. Pure black, one warm light (the corona) as the only colour, Unbounded for the name and headings. */
+
+/* fonts (all bundled, the app works offline): Inter Tight for the interface, Unbounded for the name and titles.
+   Split by script like Google Fonts does, so Vietnamese, Cyrillic and Greek file names keep the same typeface. */
+@font-face{font-family:"Inter Tight";src:url(fonts/inter-tight-latin.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Inter Tight";src:url(fonts/inter-tight-latin-ext.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0100-02AF,U+0304,U+0308,U+0329,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Inter Tight";src:url(fonts/inter-tight-vietnamese.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB}
+@font-face{font-family:"Inter Tight";src:url(fonts/inter-tight-cyrillic.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:"Inter Tight";src:url(fonts/inter-tight-cyrillic-ext.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0460-052F,U+1C80-1C88,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F}
+@font-face{font-family:"Inter Tight";src:url(fonts/inter-tight-greek.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF}
+@font-face{font-family:"Inter Tight";src:url(fonts/inter-tight-greek-ext.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+1F00-1FFF}
+@font-face{font-family:Unbounded;src:url(fonts/unbounded-300-latin.woff2) format("woff2");font-weight:300;font-display:block;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:Unbounded;src:url(fonts/unbounded-300-latin-ext.woff2) format("woff2");font-weight:300;font-display:block;unicode-range:U+0100-02AF,U+0304,U+0308,U+0329,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:Unbounded;src:url(fonts/unbounded-300-vietnamese.woff2) format("woff2");font-weight:300;font-display:block;unicode-range:U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB}
+@font-face{font-family:Unbounded;src:url(fonts/unbounded-300-cyrillic.woff2) format("woff2");font-weight:300;font-display:block;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:Unbounded;src:url(fonts/unbounded-300-cyrillic-ext.woff2) format("woff2");font-weight:300;font-display:block;unicode-range:U+0460-052F,U+1C80-1C88,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F}
+@font-face{font-family:Unbounded;src:url(fonts/unbounded-400-latin.woff2) format("woff2");font-weight:400;font-display:block;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+:root{
+  --bg:#000; --text:#f4f2ee; --head:#fff; --muted:rgba(244,242,238,.5); --ringin:#000;
+  --glass:rgba(255,255,255,.035); --glass2:rgba(255,255,255,.025); --glass3:rgba(255,255,255,.065);
+  --stroke:rgba(255,255,255,.09); --stroke2:rgba(255,255,255,.06); --shine:rgba(255,255,255,.08);
+  --pop:#0c0c0d; --popt:#ece9e3; --shadow:0 24px 60px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.03);
+  --light:#ffe3c2;                                  /* the corona: the one accent */
+  --a1:#ffe3c2; --a2:#e6c59c; --a3:#bfa585;
+  --sel:rgba(255,226,190,.075); --drop:rgba(255,214,170,.14);
+  --sb:rgba(255,255,255,.16); --sbh:rgba(255,255,255,.3);
+  --sidew:248px;
+}
+html,body{background:#000;font-family:"Inter Tight","Inter V","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-feature-settings:"calt";letter-spacing:0}
+
+/* ---------- layout: sidebar runs from under the title bar to the status bar; the folder name is a big title ---------- */
+.app{display:grid;background:#000;grid-template-columns:var(--sidew) minmax(0,1fr);
+  grid-template-rows:auto auto auto auto minmax(0,1fr) auto;
+  grid-template-areas:"tb tb" "side nav" "side head" "side cmd" "side main" "st st"}
+.titlebar{grid-area:tb}.navbar{grid-area:nav}.ptitle{grid-area:head}.cmdbar{grid-area:cmd}
+.body{display:contents}.side{grid-area:side}.main{grid-area:main}.status{grid-area:st}
+.app>:not(.sky),.side{position:relative;z-index:1}
+@media (max-width:900px){.app{grid-template-columns:0 minmax(0,1fr)}}
+
+/* the sky: a few faint stars and the eclipse rising behind the top-right corner (static: costs nothing when idle) */
+/* own GPU layer, drawn once: what moves above it (rows, thumbnails, hover, scrolling) never makes it redraw */
+.sky{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden;will-change:transform;transform:translateZ(0);contain:strict;
+  background-image:
+    radial-gradient(1.6px 1.6px at 32.7% 15.8%,rgba(255,255,255,0.78),transparent 2.4px),
+    radial-gradient(1px 1px at 53.5% 36.8%,rgba(255,255,255,0.48),transparent 1.8px),
+    radial-gradient(1.6px 1.6px at 4.7% 43.5%,rgba(255,255,255,0.48),transparent 2.4px),
+    radial-gradient(1.6px 1.6px at 42.6% 82.0%,rgba(255,255,255,0.51),transparent 2.4px),
+    radial-gradient(1px 1px at 62.5% 93.9%,rgba(255,255,255,0.74),transparent 1.8px),
+    radial-gradient(1.6px 1.6px at 96.7% 5.6%,rgba(255,255,255,0.88),transparent 2.4px),
+    radial-gradient(1px 1px at 15.1% 12.5%,rgba(255,255,255,0.60),transparent 1.8px),
+    radial-gradient(1px 1px at 18.7% 58.0%,rgba(255,255,255,0.77),transparent 1.8px),
+    radial-gradient(1.6px 1.6px at 54.7% 7.2%,rgba(255,255,255,0.48),transparent 2.4px),
+    radial-gradient(1px 1px at 67.7% 42.9%,rgba(255,255,255,0.61),transparent 1.8px),
+    radial-gradient(1px 1px at 45.4% 30.4%,rgba(255,255,255,0.85),transparent 1.8px),
+    radial-gradient(1px 1px at 24.9% 57.3%,rgba(255,255,255,0.71),transparent 1.8px),
+    radial-gradient(1.6px 1.6px at 72.5% 29.2%,rgba(255,255,255,0.94),transparent 2.4px),
+    radial-gradient(1px 1px at 42.0% 75.2%,rgba(255,255,255,0.53),transparent 1.8px),
+    radial-gradient(1px 1px at 4.8% 66.5%,rgba(255,255,255,0.83),transparent 1.8px),
+    radial-gradient(1px 1px at 86.8% 31.7%,rgba(255,255,255,0.80),transparent 1.8px),
+    radial-gradient(1px 1px at 57.8% 45.7%,rgba(255,255,255,0.41),transparent 1.8px),
+    radial-gradient(1px 1px at 47.5% 66.1%,rgba(255,255,255,0.20),transparent 1.8px),
+    radial-gradient(1px 1px at 64.4% 98.3%,rgba(255,255,255,0.40),transparent 1.8px),
+    radial-gradient(1px 1px at 38.8% 66.5%,rgba(255,255,255,0.19),transparent 1.8px),
+    radial-gradient(1px 1px at 17.5% 12.5%,rgba(255,255,255,0.20),transparent 1.8px),
+    radial-gradient(1px 1px at 13.7% 25.3%,rgba(255,255,255,0.29),transparent 1.8px),
+    radial-gradient(1px 1px at 8.9% 45.0%,rgba(255,255,255,0.33),transparent 1.8px),
+    radial-gradient(1px 1px at 81.3% 85.7%,rgba(255,255,255,0.26),transparent 1.8px),
+    radial-gradient(1px 1px at 36.2% 87.7%,rgba(255,255,255,0.44),transparent 1.8px),
+    radial-gradient(1px 1px at 18.3% 23.7%,rgba(255,255,255,0.24),transparent 1.8px),
+    radial-gradient(1px 1px at 58.7% 26.7%,rgba(255,255,255,0.18),transparent 1.8px),
+    radial-gradient(1px 1px at 37.2% 56.5%,rgba(255,255,255,0.44),transparent 1.8px),
+    radial-gradient(1px 1px at 51.5% 61.5%,rgba(255,255,255,0.36),transparent 1.8px),
+    radial-gradient(1px 1px at 89.2% 77.4%,rgba(255,255,255,0.42),transparent 1.8px),
+    radial-gradient(1px 1px at 39.5% 40.1%,rgba(255,255,255,0.21),transparent 1.8px),
+    radial-gradient(1px 1px at 7.1% 7.6%,rgba(255,255,255,0.24),transparent 1.8px),
+    radial-gradient(1px 1px at 34.3% 6.2%,rgba(255,255,255,0.18),transparent 1.8px),
+    radial-gradient(1px 1px at 10.9% 36.6%,rgba(255,255,255,0.19),transparent 1.8px),
+    radial-gradient(1px 1px at 61.2% 15.6%,rgba(255,255,255,0.25),transparent 1.8px),
+    radial-gradient(1px 1px at 36.7% 13.0%,rgba(255,255,255,0.41),transparent 1.8px),
+    radial-gradient(1px 1px at 46.7% 48.4%,rgba(255,255,255,0.20),transparent 1.8px),
+    radial-gradient(1px 1px at 34.6% 26.9%,rgba(255,255,255,0.40),transparent 1.8px),
+    radial-gradient(60% 50% at 12% 92%,rgba(90,110,190,.10),transparent 70%),
+    radial-gradient(45% 40% at 88% 78%,rgba(140,90,170,.07),transparent 70%),
+    radial-gradient(50% 35% at 62% 0%,rgba(255,200,150,.07),transparent 70%),
+    linear-gradient(155deg,transparent 30%,rgba(200,210,255,.035) 48%,transparent 66%);
+  background-size:560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,560px 420px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,310px 240px,100% 100%,100% 100%,100% 100%,100% 100%}
+.sky .corona,.sky .flare{will-change:transform;position:absolute;right:max(330px,30%);top:-176px;width:220px;height:220px;border-radius:50%} /* sits in the empty middle of the title bar, clear of the search row */
+.sky .corona{background:#000;box-shadow:0 0 0 1.5px rgba(255,244,225,.9),0 0 18px 4px rgba(255,236,205,.5),0 0 50px 12px rgba(255,214,170,.18),0 0 120px 36px rgba(255,190,140,.06)}
+.sky .flare{transform:scale(1.35);filter:blur(10px);
+  background:conic-gradient(from 200deg,transparent 0 10%,rgba(255,230,200,.12) 13%,transparent 18% 40%,rgba(255,230,200,.09) 44%,transparent 50% 70%,rgba(255,230,200,.1) 74%,transparent 80%);
+  -webkit-mask-image:radial-gradient(closest-side,transparent 68%,#000 74%,transparent 100%);mask-image:radial-gradient(closest-side,transparent 68%,#000 74%,transparent 100%)}
+
+/* ---------- title bar ---------- */
+.titlebar{border-bottom:0;padding:10px 18px 4px;gap:12px}
+.titlebar .logo{width:22px;height:22px}
+.titlebar b{font:400 13px Unbounded,"Inter Tight","Inter V",sans-serif;letter-spacing:.28em;text-transform:uppercase;color:var(--text)}
+.winb{border-radius:0;height:34px;color:rgba(244,242,238,.55)}
+.wc{margin:-10px -18px -4px 4px}
+
+/* ---------- navigation row: crumbs, search, scope ---------- */
+.navbar{padding:20px 28px 0 30px;gap:6px}
+.addr{border:0;background:transparent;padding:0;gap:0}
+.crumb{font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);padding:4px 8px;border-radius:999px}
+.crumb:hover{color:var(--text);background:var(--glass3)}
+.sepc{color:rgba(244,242,238,.28)}
+.addr-edit{font-size:12.5px}
+.search{width:300px;border-radius:999px;background-color:rgba(255,255,255,.02);padding:8px 14px 8px 36px;background-position:13px center}
+.search:focus{border-color:rgba(255,227,194,.45);box-shadow:0 0 0 3px rgba(255,227,194,.06)}
+.navbar .btn.flat{border-radius:999px;color:var(--muted)}
+.navbar .btn.flat:hover{color:var(--text)}
+#btnContent.on{background:var(--text);color:#000}
+
+/* ---------- the folder title ---------- */
+.ptitle{padding:6px 28px 0 30px;font:300 clamp(30px,3.6vw,52px)/1.12 Unbounded,"Inter Tight","Inter V",sans-serif;letter-spacing:-.035em;color:var(--text);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none}
+.ptitle:empty{display:none}
+
+/* ---------- command row ---------- */
+.cmdbar{padding:18px 28px 16px 30px;gap:8px;border-bottom:1px solid var(--stroke2)}
+.btn{border-radius:999px}
+.cmdbar .btn.flat{border-color:var(--stroke);padding:7px 14px;color:rgba(244,242,238,.72)}
+.cmdbar .btn.flat:hover{color:var(--text);border-color:rgba(255,255,255,.18);background:var(--glass2)}
+.btn.primary{background:var(--text);color:#000;font-weight:500;box-shadow:0 0 30px rgba(255,225,190,.16)}
+.btn.primary:hover{filter:none;background:#fff;box-shadow:0 0 36px rgba(255,225,190,.26)}
+.btn.icon{border-radius:999px}
+.xferbtn{background:transparent}
+.xferbtn::before{background:rgba(255,227,194,.16)}
+.xferbtn.xact{border-color:rgba(255,227,194,.35)}
+
+/* ---------- sidebar ---------- */
+.side{background:transparent;border-right:0;padding:26px 10px 14px 16px}
+.side h4{margin:22px 10px 8px;font-size:10.5px;letter-spacing:.24em;font-weight:500;color:rgba(244,242,238,.4)}
+.side h4:first-child{margin-top:4px}
+.tn{border-radius:999px;color:rgba(244,242,238,.72)}
+.tn:hover{background:var(--glass2);color:var(--text)}
+.tn.cur{background:var(--sel);border-color:transparent;color:var(--text);box-shadow:inset 0 0 0 1px rgba(255,227,194,.08)}
+.tn.drop,.tn.cur.drop{background:var(--drop);border-color:rgba(255,227,194,.5)}
+.diskc{color:rgba(244,242,238,.7)}.diskc.apfs{color:rgba(244,242,238,.7)}
+
+/* ---------- file list ---------- */
+.list{padding:6px 18px 12px 20px;will-change:scroll-position}
+.lhead{padding:4px 18px 0 20px}
+th{background:#000;font-size:10.5px;letter-spacing:.2em;text-transform:uppercase;font-weight:500;color:rgba(244,242,238,.4)}
+td:first-child{border-radius:999px 0 0 999px}td:last-child{border-radius:0 999px 999px 0}
+tr.row:hover td{background:var(--glass2)}
+tr.row.sel td{background:var(--sel);box-shadow:inset 0 1px 0 rgba(255,227,194,.06),inset 0 -1px 0 rgba(255,227,194,.06)}
+tr.row.sel td:first-child{box-shadow:inset 0 1px 0 rgba(255,227,194,.06),inset 0 -1px 0 rgba(255,227,194,.06),inset 1px 0 0 rgba(255,227,194,.1)}
+tr.row.sel td:last-child{box-shadow:inset 0 1px 0 rgba(255,227,194,.06),inset 0 -1px 0 rgba(255,227,194,.06),inset -1px 0 0 rgba(255,227,194,.1)}
+tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px rgba(255,227,194,.45)}
+.tile.sel{background:var(--sel);box-shadow:inset 0 0 0 1px rgba(255,227,194,.12)}
+.main.dropping::after{border-color:rgba(255,227,194,.5);background:rgba(255,227,194,.03)}
+.crumb.drop{background:var(--drop);box-shadow:0 0 0 1px rgba(255,227,194,.5)}
+mark{background:rgba(255,214,160,.28);color:#fff}
+
+/* ---------- status bar ---------- */
+.status{border-top:1px solid var(--stroke2);padding:9px 24px;font-size:11.5px;color:rgba(244,242,238,.45)}
+.toggle{border-radius:999px}
+.toggle button{border-radius:999px}
+.toggle button.on{background:var(--text);color:#000}
+
+/* ---------- dialogs, menus, popovers ----------
+   Every pop-up is a piece of the same night: near-black glass, a few faint stars, a thin warm rim of light along
+   its top edge (as if the eclipse were just above it), and warm-tinted hover rows. */
+:root{
+  --acc:214,219,228;        /* accent of the pop-ups (silver), as "r,g,b" */
+  --popbg:#070708;
+  --popstars:radial-gradient(1px 1px at 12% 30%,rgba(255,255,255,.35),transparent 1.8px),radial-gradient(1px 1px at 37% 78%,rgba(255,255,255,.22),transparent 1.8px),
+    radial-gradient(1px 1px at 63% 18%,rgba(255,255,255,.3),transparent 1.8px),radial-gradient(1px 1px at 84% 62%,rgba(255,255,255,.2),transparent 1.8px),
+    radial-gradient(1.4px 1.4px at 52% 49%,rgba(255,255,255,.28),transparent 2px);
+  --rim:linear-gradient(90deg,transparent,rgba(var(--acc),.55) 50%,transparent);
+  --hov:rgba(var(--acc),.07);
+}
+.overlay{background:rgba(0,0,0,.72);}
+.dlg{position:relative;border-radius:22px;border:1px solid rgba(255,255,255,.09);color:var(--popt);
+  background:radial-gradient(70% 45% at 100% 0%,rgba(var(--acc),.07),transparent 70%),var(--popstars),var(--popbg);
+  background-size:100% 100%,263px 211px,331px 247px,197px 173px,419px 293px,289px 337px,auto; /* different periods, so the stars never line up in a grid */
+  box-shadow:0 40px 100px rgba(0,0,0,.85),inset 0 1px 0 rgba(255,255,255,.05)}
+.dlg::before{content:"";position:absolute;left:18%;right:18%;top:0;height:1px;background:var(--rim);pointer-events:none;z-index:6}
+.dlg h3{font:300 18px Unbounded,"Inter Tight","Inter V",sans-serif;letter-spacing:-.01em;padding:22px 24px 10px;color:var(--text)}
+.dlg h3.hd .btn{font-size:12.5px}
+.dlg .dbody{padding:8px 24px 16px}
+.dlg .foot{padding:14px 24px 16px;border-top:1px solid rgba(255,255,255,.06);gap:8px}
+.dlg label,.lbl{color:rgba(244,242,238,.5)}
+.dlg .btn:not(.primary):not(.flat){background:transparent;border-color:rgba(255,255,255,.12)}
+.dlg .btn:not(.primary):not(.flat):hover{border-color:rgba(var(--acc),.35);background:rgba(255,255,255,.03)}
+.btn.danger{border-color:rgba(255,120,110,.3)}
+
+/* settings */
+.dlg.settings{width:min(700px,94vw);height:min(660px,88vh)}
+.settings .tabrow{padding:18px 24px 0;border-bottom:1px solid rgba(255,255,255,.06);align-items:center}
+.settings .tabs{gap:22px}
+.settings .tabs button{padding:8px 0 14px;border-radius:0;font-size:11.5px;letter-spacing:.2em;text-transform:uppercase;color:rgba(244,242,238,.45);position:relative;background:none!important}
+.settings .tabs button:hover,.settings .tabs button.on{color:var(--text)}
+.settings .tabs button.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:rgb(var(--acc));box-shadow:0 0 10px rgba(var(--acc),.8)}
+.settings .tabrow #apDone{margin-bottom:10px}
+.settings .setbody{padding:6px 24px 18px}
+.settings h4{display:flex;align-items:center;gap:14px;margin:26px 0 6px;font-size:10.5px;letter-spacing:.24em;font-weight:500;color:rgba(var(--acc),.7)}
+.settings h4::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.08),transparent)}
+.settings h4:first-child{margin-top:14px}
+.settings .arow{margin:0;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.04);gap:16px}
+.settings .arow .val,.settings .arow small{color:rgba(244,242,238,.42)}
+.settings .arow label .val{display:block;margin-top:2px;text-align:left;font-size:11.5px}
+.sw2{width:40px;height:22px;background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.1)}
+.sw2::after{background:rgba(244,242,238,.55);opacity:1}
+.sw2.on{background:var(--text);border-color:transparent;box-shadow:0 0 16px rgba(var(--acc),.25)}
+.sw2.on::after{left:20px;background:#000}
+input[type=range]{accent-color:rgb(var(--acc))}
+.itile,.cl-tile,.cl-encrow,.cl-encform,.cl-tg,.cl-pt,.vr-file{background:rgba(255,255,255,.025)!important;border:1px solid rgba(255,255,255,.07)!important;border-radius:16px}
+.cl-tile:hover,.cl-tile:focus-visible,.cl-pt:hover{border-color:rgba(var(--acc),.28)!important}
+.cl-add{border:1px dashed rgba(255,255,255,.14)!important;border-radius:16px;background:transparent!important}
+.cl-add:hover{border-color:rgba(var(--acc),.35)!important;color:var(--text)}
+.cl-cat{border-radius:999px}.cl-cat.on{border-color:rgba(var(--acc),.4);color:var(--text)}
+.cl-quota i,.vr-bar i{background:linear-gradient(90deg,rgba(var(--acc),.5),rgb(var(--acc)))}
+.cl-sheet{background:radial-gradient(70% 45% at 100% 0%,rgba(var(--acc),.06),transparent 70%),var(--popbg);border-radius:22px}
+.cl-back{color:rgb(var(--acc))}
+.settings .cl-head,.cl-body h5,.spop h5{letter-spacing:.22em;font-weight:500;color:rgba(var(--acc),.7)}
+
+/* inputs */
+input.text,select.text,.trig,textarea.text{border-radius:12px!important;background:rgba(255,255,255,.03)!important;border-color:rgba(255,255,255,.09)!important}
+input.text:focus,textarea.text:focus,.trig.open,.trig:focus-visible{border-color:rgba(var(--acc),.45)!important;box-shadow:0 0 0 3px rgba(var(--acc),.06)}
+.seg{border-radius:999px;border-color:rgba(255,255,255,.09);background:rgba(255,255,255,.02)}
+.seg button{border-left-color:rgba(255,255,255,.07)}
+.seg button.on{background:rgba(var(--acc),.1);color:var(--text)}
+.picker{border-radius:16px;background:rgba(255,255,255,.02);border-color:rgba(255,255,255,.08)}
+.picker .it:hover,.ow-list .it.on{background:var(--hov)}
+
+/* menus and popovers: glass over the sky */
+.ctx,.ddmenu,.spop,.xpop,.qmenu{border-radius:16px;border-color:rgba(255,255,255,.09);
+  background:rgba(9,9,10,.97);
+  box-shadow:0 24px 60px rgba(0,0,0,.8),inset 0 1px 0 rgba(255,255,255,.05)}
+.ctx div:hover,.ctx .hh:hover,.ddmenu .opt:hover,.ddmenu .opt.hot,.spop .sr:hover,.spop .act:hover,.qmenu button:hover{background:var(--hov)}
+.ddmenu .opt.sel{background:rgba(var(--acc),.1)}
+.ctx div,.ddmenu .opt,.ctx .hh{border-radius:10px}
+.ctx div.lbl{color:rgba(var(--acc),.7);letter-spacing:.16em}
+.ctx hr,.qmenu hr{border-top-color:rgba(255,255,255,.06)}
+.ctx .dn i{background:linear-gradient(transparent,rgba(9,9,10,.95) 72%)}
+.spop .act{color:rgb(var(--acc))}
+.spop code{background:rgba(255,255,255,.06)}
+
+/* transfers popover */
+.xph{padding:12px 12px 10px 18px;border-bottom-color:rgba(255,255,255,.06)}
+.xph b{font:300 14px Unbounded,"Inter Tight",sans-serif;letter-spacing:.02em}
+.job{background:rgba(255,255,255,.025);border-color:rgba(255,255,255,.07);border-radius:16px}
+.bar{background:rgba(255,255,255,.07);height:4px}
+.bar i{background:linear-gradient(90deg,rgba(var(--acc),.5),rgb(var(--acc)));box-shadow:0 0 10px rgba(var(--acc),.35)}
+.tag.copying{background:rgba(var(--acc),.12);color:rgb(var(--acc))}
+
+/* toast and tooltip */
+.toast,.tip{border-radius:999px;background:rgba(9,9,10,.97);border-color:rgba(255,255,255,.1);box-shadow:0 14px 40px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.05)}
+.toast{padding:10px 18px}
+
+/* file viewer side panel */
+.qside{background:var(--popbg);border-left-color:rgba(255,255,255,.06)}
+.qph b{letter-spacing:.22em;font-weight:500;color:rgba(var(--acc),.7)}
+.qt.on{border-color:rgb(var(--acc))}
+.qib.on{color:rgb(var(--acc))}
+
+.tile.on{border-color:rgba(var(--acc),.5);box-shadow:0 0 0 1px rgba(var(--acc),.5) inset}
+
+/* ---------- quick search window ----------
+   The same night sky on a smaller card: a small eclipse glinting in the top-right corner, one big search line,
+   results as soft pills. */
+html[data-mode=quick],html[data-mode=quick] body{background:transparent!important}
+[data-mode=quick] .app{grid-template-columns:0 minmax(0,1fr);background:#050506;border:1px solid rgba(255,255,255,.1);border-radius:20px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+[data-mode=quick] .ptitle{display:none!important}
+[data-mode=quick] .sky{opacity:1}
+[data-mode=quick] .sky .corona,[data-mode=quick] .sky .flare{right:190px;top:-78px;width:104px;height:104px} /* left of the scope button, above the search text */
+[data-mode=quick] .sky .corona{box-shadow:0 0 0 1px rgba(255,244,225,.85),0 0 10px 2px rgba(255,236,205,.45),0 0 30px 8px rgba(255,214,170,.14),0 0 70px 20px rgba(255,190,140,.05)}
+[data-mode=quick] .navbar{padding:14px 16px 12px;border-bottom:1px solid rgba(255,255,255,.06)}
+[data-mode=quick] .qbox{border:0;background:transparent;border-radius:0;padding:0 2px 0 0;gap:6px}
+[data-mode=quick] .qbox:focus-within{border:0}
+[data-mode=quick] .qglass{width:38px;height:38px;border-radius:999px;color:rgba(244,242,238,.5)}
+[data-mode=quick] .qbox:focus-within .qglass{color:var(--light)}
+[data-mode=quick] .qglass svg{width:19px;height:19px}
+[data-mode=quick] .qbox .search{font-size:18px;font-weight:300;letter-spacing:-.01em;padding:10px 6px 10px 0;box-shadow:none}
+[data-mode=quick] .qbox .search::placeholder{color:rgba(244,242,238,.35)}
+[data-mode=quick] .qbox #scope{border-radius:999px;padding:5px 12px;font-size:11px;letter-spacing:.16em;text-transform:uppercase;background:rgba(255,255,255,.05);color:rgba(244,242,238,.6);border:1px solid rgba(255,255,255,.07)}
+[data-mode=quick] .qbox #scope:hover{color:var(--text);border-color:rgba(255,227,194,.3)}
+[data-mode=quick] .lhead{padding:6px 12px 0}
+[data-mode=quick] .list{padding:4px 8px 8px}
+[data-mode=quick] table.res tr.row td{height:36px}
+[data-mode=quick] tr.row.sel td{background:rgba(255,226,190,.09)}
+[data-mode=quick] .status{padding:7px 18px;font-size:11px;border-top:1px solid rgba(255,255,255,.05)}
+/* the action list (→ on a result) */
+[data-mode=quick] .qact{padding:6px 8px 10px}
+[data-mode=quick] .qact .qah{border-bottom:1px solid rgba(255,255,255,.06);padding:10px 12px 12px}
+[data-mode=quick] .qact .qah b{font-weight:500;font-size:14px}
+[data-mode=quick] .qact .qai{border-radius:999px;height:34px;padding:0 14px}
+[data-mode=quick] .qact .qai.sel{background:rgba(255,226,190,.09);box-shadow:inset 0 0 0 1px rgba(255,227,194,.1)}
+[data-mode=quick] .qact .qai .kb{font-size:11px;letter-spacing:.04em}
+[data-mode=quick] .qact hr{border-top-color:rgba(255,255,255,.06)}
+[data-mode=quick] #qlook{border-radius:20px}
+
+/* ---------- while loading ----------
+   placeholders where the sidebar rows and the file rows will be (replaced as soon as they arrive, so the
+   pulsing never outlives the first load), and pictures that fade in as their thumbnails come */
+.skel .sk{display:block;height:11px;border-radius:999px;background:rgba(255,255,255,.055);margin:15px 10px;animation:skp 1.6s ease-in-out infinite}
+.skel-side{padding-top:6px}
+.skel-side .sk{width:72%}.skel-side .sk:nth-child(2n){width:58%}.skel-side .sk:nth-child(3n){width:66%}
+.skel-side .sk.h{width:34%;height:7px;margin-top:26px;background:rgba(255,255,255,.035)}
+.skel-side .sk.h:first-child{margin-top:8px}
+.skel-list{padding:14px 8px}
+.skel-list .sk{height:13px;margin:21px 12px;width:calc(100% - 24px);
+  background:linear-gradient(90deg,rgba(255,255,255,.055) 0 38%,transparent 38% 62%,rgba(255,255,255,.04) 62% 76%,transparent 76% 88%,rgba(255,255,255,.04) 88%)}
+.skel-list .sk:nth-child(2n){background:linear-gradient(90deg,rgba(255,255,255,.055) 0 28%,transparent 28% 62%,rgba(255,255,255,.04) 62% 76%,transparent 76% 90%,rgba(255,255,255,.04) 90%)}
+@keyframes skp{50%{opacity:.4}}
+[data-mode=quick] .skel{display:none}
+/* a thumbnail on its way: a soft dark card behind the file icon; the picture fades in over it */
+.tile .pic .tp:not(:has(>img:not(.fi))){width:92px;height:84px;border-radius:14px;background:rgba(255,255,255,.035);box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);display:grid;place-items:center}
+.tile .pic .tp:not(:has(>img:not(.fi)))>*{opacity:.55}
+.th.tp:not(:has(>img:not(.fi))){background:rgba(255,255,255,.045)}
+img.fresh{animation:thumbIn .3s ease-out}
+@keyframes thumbIn{from{opacity:0;transform:scale(.985)}}
+
+/* ---------- status colours ----------
+   The night palette instead of traffic lights: a silver star for "connected / done / ok", starlight blue for
+   "busy / needs a look", a muted rose for errors. Location dots: blue cloud, silver PNG store, lavender Swarm. */
+:root{
+  --ok:#e3e8f0; --teal:#cfd6e2; --amber:#a9c1ff; --blue:#a9c1ff; --err:#eaa3a3; --bad:#eaa3a3;
+  --okglow:0 0 7px rgba(220,230,245,.75);
+}
+.dot,.idot.ok{background:var(--ok);box-shadow:var(--okglow)}
+.idot{background:rgba(244,242,238,.25)}
+.idot.warn{background:var(--amber);box-shadow:0 0 7px rgba(169,193,255,.6)}
+.idot.bad{background:var(--bad);box-shadow:0 0 7px rgba(234,163,163,.5)}
+.ipill{border-color:rgba(255,255,255,.1)}
+.ipill.ok,.ikv b.ok,.ilive.on b{color:var(--ok)}
+.ipill.warn{color:var(--amber);border-color:rgba(169,193,255,.3)}
+.ipill.bad{color:var(--bad);border-color:rgba(234,163,163,.3)}
+.ipill.ok{border-color:rgba(227,232,240,.25)}
+.loc-dot-cloud{background:#a9c1ff;box-shadow:0 0 5px rgba(169,193,255,.6)}
+.loc-dot-pngstore{background:#d6dbe4;box-shadow:0 0 5px rgba(214,219,228,.5)}
+.loc-dot-swarm{background:#bfaeff;box-shadow:0 0 5px rgba(191,174,255,.55)}
+#stIndex.busy{color:var(--amber)}
+.tag.verifying{background:rgba(169,193,255,.13);color:var(--amber)}
+.tag.done{background:rgba(227,232,240,.1);color:var(--ok)}
+.tag.err,.tag.cancelled{background:rgba(234,163,163,.12);color:var(--err)}
+.bar.verify i{background:linear-gradient(90deg,#6f86c8,var(--amber));box-shadow:0 0 10px rgba(169,193,255,.35)}
+.bar.done i{background:var(--teal);box-shadow:none}
+.bar.err i{background:var(--err);box-shadow:none}
+.xferbtn.xdone .ico{color:var(--ok)}
+.note.warn,.vr-warn{background:rgba(169,193,255,.07);color:#c3d3ff;border:1px solid rgba(169,193,255,.18)}
+.note.ok{background:rgba(227,232,240,.06);color:var(--ok);border:1px solid rgba(227,232,240,.15)}
+.ctx div.lbl{color:rgba(214,219,228,.7)}
+.ctx .inuse .endtask{color:var(--err)}
+#up{display:none} /* going up: Backspace, or a click on the path */
+/* sidebar rows: icon, name and size centred on one line (the base style lined the text up on its baseline) */
+.tn{align-items:center;min-height:32px}
+.tn .lbl,.tn .free{align-self:center;line-height:1.25}
+.tn>.ico,.tn>img,.tn>svg,.tn .clogo,.tn .car{align-self:center;flex:none}
+/* disks with a known size: name, usage bar, "x GB free of y GB" (Windows' This PC); the bar turns rose past 90 % */
+.tn:has(.dk){border-radius:14px;padding-top:7px;padding-bottom:8px}
+.dbar{display:block;height:4px;border-radius:4px;background:rgba(255,255,255,.08);overflow:hidden}
+.dbar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,rgba(214,219,228,.5),#e3e8f0)}
+.dbar.full i{background:linear-gradient(90deg,rgba(234,163,163,.55),var(--err))}
+.tn.cur .dtx{color:rgba(244,242,238,.6)}
+.tn .lbl,.tn .free{line-height:16px}                              /* the same height as the 16 px icons, so their centres meet */
+.tn .dk>*{align-self:stretch;text-align:left}                      /* name, bar and text start at the left, full width */
+.tn>.lbl,.tn>.free{position:relative;top:-1px}                    /* Inter Tight sits a little low in its line: lift it onto the icon centre */
+/* disk rows: a 22 px drive icon centred on two lines: the name with "x / y GB free" on the right, then the usage bar */
+.tn:has(.dk){gap:9px;align-items:center}
+.tn:has(.dk)>.ico{width:22px;height:22px;stroke-width:1.5}
+.tn .dk{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;margin-right:6px}
+.tn .dk .dtop{display:flex;align-items:center;gap:8px;min-width:0}
+.tn .dk .dtop .lbl{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis}
+.dtx{margin-left:auto;font-size:11px;line-height:16px;color:rgba(244,242,238,.45);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative;top:-1px}
+.dbar{height:3px}
+.tn .dk .dtop .lbl{position:relative;top:-1px}
+.tn .dk .dtop{height:16px}.tn .dk .dtop>*{line-height:16px;align-self:center}

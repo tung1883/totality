@@ -1,4 +1,4 @@
-/* Block front end. All filesystem work happens in Rust; this file only talks to it through
+/* Totality front end. All filesystem work happens in Rust; this file only talks to it through
    Tauri commands (invoke) and events (job:update, locations:changed). */
 const GB = 1024 ** 3, MB = 1024 ** 2, KB = 1024;
 const T = window.__TAURI__;
@@ -73,6 +73,11 @@ $$('[data-i]').forEach(e => e.insertAdjacentHTML('afterbegin', ic(e.dataset.i, '
 
 const fmt = n => n >= GB ? (n / GB).toFixed(n >= 10 * GB ? 1 : 2) + ' GB' : n >= MB ? (n / MB).toFixed(n >= 10 * MB ? 0 : 1) + ' MB' : n >= KB ? Math.round(n / KB) + ' KB' : n + ' B';
 /* used / total of a disk, in one unit so the line stays short: "445.8 / 476.1 GB", "1.64 / 1.82 TB" */
+/* "541 GB free of 953 GB", like Windows' This PC */
+const fmtGB = n => n >= 1024 * GB ? `${(n / (1024 * GB)).toFixed(n >= 10 * 1024 * GB ? 1 : 2)} TB` : n >= GB ? `${(n / GB).toFixed(n >= 100 * GB ? 0 : 1)} GB` : fmt(n);
+const fmtFreeOf = (free, total) => `${fmtGB(free)} free of ${fmtGB(total)}`;
+/* "541 / 953 GB free" (one unit when both share it), "120 GB / 1.82 TB free" otherwise: the short form for the sidebar */
+const fmtFreeShort = (free, total) => { const f = fmtGB(free), t = fmtGB(total), u = t.split(' ')[1]; return (f.endsWith(' ' + u) ? f.slice(0, -u.length - 1) : f) + ' / ' + t + ' free'; };
 const fmtDisk = (used, total) => total >= 1024 * GB ? `${(used / (1024 * GB)).toFixed(2)} / ${(total / (1024 * GB)).toFixed(2)} TB` : total >= GB ? `${(used / GB).toFixed(1)} / ${(total / GB).toFixed(1)} GB` : `${fmt(used)} / ${fmt(total)}`;
 const fmtDate = s => s ? new Date(s * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const kindOf = e => e.is_dir ? 'File folder' : (e.name.includes('.') && !e.name.startsWith('.') ? e.name.split('.').pop().toUpperCase() + ' file' : 'File');
@@ -86,7 +91,15 @@ const S = {
   sMode: QUICK ? 'all' : 'folder', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true
 };
 const loc = id => S.locs.find(l => l.id === id);
-const locLabel = (id, path) => (loc(id)?.label || id) + (path.length ? ' › ' + path.join(' › ') : '');
+/* a PC drive goes by its letter alone ("C:"); its volume name stays in the sidebar's tooltip */
+/* a Mac (APFS) disk has no Windows letter: it goes by its maker's name, without the bus and size details
+   ("USB SanDisk 3.2Gen1 (124 GB, APFS)" -> "SanDisk"); the full description stays in the tooltip */
+const shortDisk = label => {
+  const words = label.replace(/\s*\([^)]*\)\s*$/, '').split(/\s+/).filter(w => !/^(usb\d*(\.\d)?|\d+(\.\d+)?gen\d*|gen\d+|disk|drive|flash|device)$/i.test(w));
+  return words.join(' ') || 'Mac disk';
+};
+const locName = id => { const l = loc(id); return !l ? id : l.kind === 'pc' ? l.id.slice(3) : l.kind === 'apfs' && l.id.startsWith('disk:') ? shortDisk(l.label) : l.label; };
+const locLabel = (id, path) => locName(id) + (path.length ? ' › ' + path.join(' › ') : '');
 /* a cloud account's logo (cloud.js), or a plain drive icon until that file has loaded */
 const cloudIc = l => typeof clLogo === 'function' ? clLogo(l.provider || 'crypt', 'xs') : diskIc('cloud');
 const isApfs = id => loc(id)?.kind === 'apfs';
@@ -102,10 +115,25 @@ const errText = e => (e && e.message) ? e.message : String(e);
 const fail = e => { console.error(e); toast(errText(e)); };
 
 /* ---------- locations / connections ---------- */
+/* The sidebar is drawn as soon as the drive list is in. Windows' Quick Access (about 0.2-0.4 s, COM) and the
+   Recycle Bin are asked for at the same time and the start folder is listed alongside; until Quick Access answers,
+   last session's list stands in, so the sidebar does not jump when the fresh one lands. */
+const QA_KEY = 'quickAccessCache';
+function cachedQuick() { try { return JSON.parse(localStorage.getItem(QA_KEY) || 'null') || []; } catch (e) { return []; } }
+/* the main window starts hidden and is shown once its page has something drawn (the sidebar, and the list or its
+   placeholder), so it never opens as an empty black frame. Rust shows it anyway after 1.5 s. */
+let readySent = false;
+function mainReady() {
+  if (QUICK || readySent) return;
+  readySent = true;
+  void document.body.offsetHeight; // lay the page out now, so the first frame after showing is complete
+  setTimeout(() => call('main_ready').catch(() => { }), 0);
+}
 async function refreshLocations() {
+  const quickP = call('quick_access').catch(() => null), binP = call('recycle_bin_status').catch(() => null);
   S.locs = await call('list_locations');
-  S.quick = await call('quick_access').catch(() => []);
-  S.recycleBin = await call('recycle_bin_status').catch(() => null);
+  if (!S.quick) S.quick = cachedQuick();
+  let dirP = null;
   if (!QUICK && (!S.view.loc || !loc(S.view.loc))) {
     // start in the user's home folder (falls back to the first drive's root)
     const h = (S.info.home || '').split(String.fromCharCode(92)).join('/'), m = h.match(/^([A-Za-z]:)[/](.*)$/);
@@ -113,9 +141,14 @@ async function refreshLocations() {
     if (first) {
       const path = m && first.id === 'pc:' + m[1].toUpperCase() ? m[2].split('/').filter(Boolean) : [];
       S.view = { loc: first.id, path }; S.hist = [{ loc: first.id, path }]; S.hi = 0;
-      await loadDir();
+      dirP = loadDir();
     }
   }
+  renderTree(); renderStatus(); mainReady();
+  const [q, bin] = await Promise.all([quickP, binP]);
+  if (q) { S.quick = q; try { localStorage.setItem(QA_KEY, JSON.stringify(q)); } catch (e) { } }
+  if (bin) S.recycleBin = bin;
+  if (dirP) await dirP;
   renderTree(); renderStatus();
 }
 
@@ -152,7 +185,7 @@ async function go(id, path, push = true) {
   if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
   await loadDir(); renderAll();
 }
-/* ---------- Recycle Bin: Block's own list, no hand-off to Explorer ---------- */
+/* ---------- Recycle Bin: Totality's own list, no hand-off to Explorer ---------- */
 async function openRecycleBin() {
   S.recycleView = true; S.sel.clear(); S.recSel = new Set(); S.recLast = null; renderTree(); renderAll();
   try { S.recycleItems = await call('list_recycle_bin'); } catch (e) { S.recycleItems = null; S.recycleErr = errText(e); }
@@ -336,7 +369,7 @@ document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.k
 const hitDir = h => h.path.split('/').slice(0, -1);
 /* open the folder that holds a result, with it selected (a folder result opens itself) */
 async function reveal(h) {
-  if (h.special === 'recycle') return openRecycleBin(); // from the quick window's shortcuts: Block's own Recycle Bin
+  if (h.special === 'recycle') return openRecycleBin(); // from the quick window's shortcuts: Totality's own Recycle Bin
   if (h.special) return; // This PC: the window is simply brought forward
   const parts = h.path.split('/');
   if (h.is_dir) { await go(h.location, parts); return; }
@@ -376,7 +409,7 @@ function drawResults(top) {
   const hh = 0 /* the header lives outside the scroller */, vh = L.clientHeight || 600;
   const first = Math.max(0, Math.floor((top - hh) / ROW) - 10), last = Math.min(hs.length, Math.ceil((top + vh - hh) / ROW) + 10);
   const all = multiScope();
-  const wherePath = h => { const p = hitDir(h), root = all ? (loc(h.location)?.label || h.location) : ''; const parts = [root, ...p].filter(Boolean); return parts.length ? parts : [loc(h.location)?.label || '']; };
+  const wherePath = h => { const p = hitDir(h), root = all ? locName(h.location) : ''; const parts = [root, ...p].filter(Boolean); return parts.length ? parts : [locName(h.location)]; };
   const where = h => wherePath(h).join(' › '); // plain text, for the tooltip
   const whereHtml = h => wherePath(h).map(esc).join(`<span class="sepc">${ic('right', 'sm')}</span>`); // the cell itself uses the chevron icon
   const sp = n => n > 0 ? `<tr class="sp" style="height:${n}px"><td colspan="4" style="padding:0;border:0"></td></tr>` : '';
@@ -515,7 +548,9 @@ function renderTree() {
       const dot = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? `<span class="loc-dot loc-dot-${l.kind}"></span>` : '';
       const icon = l.kind === 'cloud' ? cloudIc(l) : diskIc(l.kind);
       const free = (l.kind === 'cloud' || l.kind === 'pngstore' || l.kind === 'swarm') ? '' : l.kind === 'vera' && !l.connected ? 'locked' : l.free != null && l.total != null ? fmtDisk(l.total - l.free, l.total) : l.free != null ? fmt(l.free) + ' free' : (l.needs_admin ? 'needs admin' : 'not opened');
-      rows.push({ rm: l.id.startsWith('img:') || l.id.startsWith('vera:'), id: l.id, path: [], depth: 0, label: l.label, key: l.id, hasKids: live, open, icon, dot, free, kind: l.kind, dim: (l.kind === 'apfs' || l.kind === 'vera') && !l.connected });
+      // a disk whose size is known gets Windows' This PC look: its name, a usage bar, "x GB free of y GB"
+      const meter = l.free != null && l.total ? { pct: Math.min(100, Math.max(0, 100 * (l.total - l.free) / l.total)), text: fmtFreeShort(l.free, l.total), tip: fmtFreeOf(l.free, l.total) } : null;
+      rows.push({ meter, rm: l.id.startsWith('img:') || l.id.startsWith('vera:'), id: l.id, path: [], depth: 0, label: locName(l.id), tip: l.kind === 'pc' || l.kind === 'apfs' ? l.label : '', key: l.id, hasKids: live, open, icon, dot, free, kind: l.kind, dim: (l.kind === 'apfs' || l.kind === 'vera') && !l.connected });
       if (open) { loadKids(l.id, []); treeRows(l.id, [], 1, rows); }
     });
     if (kindArr.includes('apfs')) rows.push({ addImg: true });
@@ -541,8 +576,8 @@ function renderTree() {
   section('Disks', ['pc', 'apfs']); section('Cloud', ['cloud', 'pngstore', 'swarm']); section('Vaults', 'vera');
   $('#side').innerHTML = rows.map(r => r.h ? `<h4>${r.h}</h4>` : r.newVera ? `<div class="addrow" id="newVera" title="Make a new encrypted volume, or a hidden one"><span>＋</span>Create vault…</div>` : r.addVera ? `<div class="addrow" id="addVera" title="Open a vault file with its password"><span>＋</span>Open vault…</div>` : r.addImg ? `<div class="addrow" id="addImg" title="Add a disk image file (.img, .dmg) to the list of Mac disks"><span>＋</span>Add disk image…</div>` : r.note ? `<div class="msg" style="padding:10px 12px;text-align:left;font-size:12px">${esc(r.note)}</div>` :
     r.recycleBin ? `<div class="tn" id="sideRecycle"><span class="car"></span>${recycleBinIc(r.full)}<span class="lbl">Recycle bin</span>${r.full ? `<span class="free">${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'}</span>` : ''}</div>` :
-    `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}"${r.pin ? ' data-pin="1"' : ''}>
-     <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}<span class="lbl">${esc(r.label)}</span>${r.dot || ''}${r.free ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
+    `<div class="tn ${r.kind === 'apfs' ? 'apfs' : ''} ${r.dim ? 'dim' : ''} ${S.view.loc === r.id && pstr(S.view.path) === pstr(r.path) ? 'cur' : ''}" style="padding-left:${8 + r.depth * 15}px" data-id="${esc(r.id)}" data-path="${esc(pstr(r.path))}" data-key="${esc(r.key)}"${r.pin ? ' data-pin="1"' : ''}${r.tip ? ` title="${esc(r.tip)}"` : ''}>
+     <span class="car${r.open ? ' open' : ''}">${r.hasKids ? ic('right', 'sm') : ''}</span>${r.icon}${r.meter ? `<span class="dk"><span class="dtop"><span class="lbl">${esc(r.label)}</span><span class="dtx" title="${esc(r.meter.tip)}">${esc(r.meter.text)}</span></span><span class="dbar${r.meter.pct >= 90 ? ' full' : ''}"><i style="width:${r.meter.pct.toFixed(1)}%"></i></span></span>` : `<span class="lbl">${esc(r.label)}</span>`}${r.dot || ''}${r.free && !r.meter ? `<span class="free">${esc(r.free)}</span>` : ''}${r.rm ? '<span class="rm" title="Remove this image from the list">×</span>' : ''}</div>`).join('');
   const sr = $('#sideRecycle'); if (sr) { sr.classList.toggle('cur', !!S.recycleView); sr.onclick = openRecycleBin; sr.oncontextmenu = e => sideMenu(e, sr, null, []); }
   const ai = $('#addImg'); if (ai) ai.onclick = addImage;
   const av = $('#addVera'); if (av) av.onclick = () => window.addVeraVolume?.();
@@ -608,7 +643,7 @@ const folderPrevHtml = new Map();
 /* the 2 marks cloud keys made after previews worked there: an earlier build cached "no thumbnail" for every cloud picture */
 const thumbKey = (l, dir, e) => `${l.startsWith('cloud:') ? '2|' : ''}${l}|${dir}|${e.name}|${e.mtime}|${e.size}`;
 let idbP = null;
-const idb = () => idbP || (idbP = new Promise(res => { try { const r = indexedDB.open('block-thumbs', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } }));
+const idb = () => idbP || (idbP = new Promise(res => { try { const r = indexedDB.open('totality-thumbs', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } }));
 async function idbGet(k) { const d = await idb(); return d ? new Promise(res => { try { const q = d.transaction('t').objectStore('t').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } }) : null; }
 async function idbPut(k, v) { const d = await idb(); if (d) try { d.transaction('t', 'readwrite').objectStore('t').put(v, k); } catch (e) { } }
 /* [w u32][h u32][RGBA] from the shell -> image blob */
@@ -685,7 +720,7 @@ function fcardHtml(pos, f, r) {
 }
 /* Windows' thumbnail service can take very long or never answer at all (seen on a busy USB disk), and a thumbnail job
    holds one of only a few slots (pumpThumbs) while it waits: two stuck files used to leave the rest of a folder blank
-   until Block restarted. So every thumbnail call gets a time limit. A picture that Windows does not answer for in time
+   until Totality restarted. So every thumbnail call gets a time limit. A picture that Windows does not answer for in time
    is decoded here instead; anything that still runs out of time is not marked as failed, and is tried again when its
    tile comes back into view. (The stuck call itself keeps one background thread until Windows answers.) */
 const SHELL_WAIT = 5000, SHELL_WAIT_SLOW = 20000, READ_WAIT = 20000;
@@ -768,10 +803,10 @@ async function makeThumb(j) {
       idbPut(j.key, blob);
     }
     const url = URL.createObjectURL(blob); keepThumb(j.key, url);
-    if (j.el.isConnected) j.el.innerHTML = picImg(url);
+    if (j.el.isConnected) { j.el.innerHTML = picImg(url); j.el.firstChild.classList.add('fresh'); } // fades in (only when it just arrived, not on every redraw)
   } catch (e) {
     if (e && e.kind === 'Timeout') return; // no answer in time (a busy disk, a stuck handler): keep the plain icon, try again when the tile is shown again
-    thumbBad.add(j.key);
+    thumbBad.add(j.key); j.el.classList.remove('tp'); // no picture coming: drop the placeholder card
     if (!e || !e.kind || e.kind === 'Unsupported') idbPut(j.key, 'none'); // no thumbnail / undecodable: do not retry next time
     const x = extOf(j.path), u = x && await loadIcon(x);
     if (u && j.el.isConnected && !j.el.querySelector('img:not(.fi)')) j.el.innerHTML = icoImg(u);
@@ -833,8 +868,9 @@ function currentPath() {
   return isPc(S.view.loc) ? S.view.loc.slice(3) + (S.view.path.length ? '\\' + S.view.path.join('\\') : '\\') : '/' + S.view.path.join('/');
 }
 function renderAddr() {
-  if (S.recycleView) { $('#addr').innerHTML = `<span class="crumb">Recycle bin</span>`; $('#addr').onclick = null; return; }
-  const parts = [{ label: 'Disks', path: null }, { label: loc(S.view.loc)?.label || '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
+  if (S.recycleView) { $('#addr').innerHTML = `<span class="crumb">Recycle bin</span>`; $('#addr').onclick = null; $('#ptitle').textContent = 'Recycle bin'; return; }
+  const parts = [{ label: 'Disks', path: null }, { label: S.view.loc ? locName(S.view.loc) : '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
+  $('#ptitle').textContent = parts[parts.length - 1].label; // the big folder title above the commands
   $('#addr').innerHTML = parts.map((p, i) => (i ? `<span class="sepc">${ic('right', 'sm')}</span>` : '') + `<span class="crumb" data-i="${i}">${esc(p.label)}</span>`).join('');
   $$('#addr .crumb').forEach(c => {
     const i = +c.dataset.i;
@@ -1109,10 +1145,10 @@ async function ctxMenu(x, y) {
   const m = $('#ctx'), sel = selEntries(), n = sel.length, one = n === 1 ? sel[0] : null, pc = isPc(S.view.loc);
   const it = (a, label, o = {}) => ({ a, label, ...o });
   const row = i => i === 'hr' ? '<hr>' : i.html ? i.html : `<div data-a="${i.a}" class="${i.dis ? 'dis' : ''}"><span>${i.bold ? `<b>${i.label}</b>` : i.label}</span>${i.kb ? `<span class="kb">${i.kb}</span>` : ''}</div>`;
-  /* Cut and Create shortcut come from Explorer's own list; they are pulled out of it and shown in Block's groups, as plain rows */
+  /* Cut and Create shortcut come from Explorer's own list; they are pulled out of it and shown in Totality's groups, as plain rows */
   const shItems = (shell && shell.items) || [];
   const pickVerb = v => shItems.find(i => i.verb === v && !(i.sub && i.sub.length) && !i.expand && !i.sep);
-  const cutI = n ? pickVerb('cut') : null, linkI = n ? pickVerb('link') : null; // Explorer's Cut is replaced by Block's own
+  const cutI = n ? pickVerb('cut') : null, linkI = n ? pickVerb('link') : null; // Explorer's Cut is replaced by Totality's own
   const plain = i => i ? [{ html: shellRow({ ...i, icon: null }) }] : [];
   let items;
   if (!n) items = [it('new', 'New folder'), it('paste', 'Paste', { kb: 'Ctrl+V', dis: !S.clip }), 'hr', it('selall', 'Select all', { kb: 'Ctrl+A' }), it('refresh', 'Refresh', { kb: 'F5' }), 'hr', it('props', 'Properties', { kb: 'Alt+Enter' })];
@@ -1258,7 +1294,7 @@ $('#renOk').onclick = doRename; $('#renCancel').onclick = () => $('#ovRename').c
 $('#renName').onkeydown = e => { if (e.key === 'Enter') doRename(); };
 /* ---------- Open with: the apps Windows suggests for a file type ----------
    Cached briefly per extension, only to avoid two calls firing at once (the submenu prefetch and the user opening
-   it right after). Not cached longer than that: the default can change outside Block too (Windows Settings), so
+   it right after). Not cached longer than that: the default can change outside Totality too (Windows Settings), so
    a stale answer must not survive past the moment that triggered this lookup. */
 const owCache = new Map();
 const OW_CACHE_MS = 2000;
@@ -1286,7 +1322,7 @@ async function openWithDialog(setDefault, at = { loc: S.view.loc, path: S.view.p
   } catch (e) { fail(e); return false; }
 }
 
-/* ---------- Block's own app picker ----------
+/* ---------- Totality's own app picker ----------
    mode 'open': open the file with the app picked (and, with the box ticked, make it the default);
    mode 'default': only make it the default for the file's type. Resolves true when something was done. */
 const OW = {};
@@ -1332,7 +1368,7 @@ function owRender() {
 /* Windows lets no other program change the default for this type: say so, and offer Settings instead of a dead box */
 function owToSettings(dot) {
   OW.toSettings = true;
-  $('#owNote').textContent = `Windows lets only its own Settings change the default app for ${dot} files, so Block cannot do it. You can still open this file with any app from the list.`;
+  $('#owNote').textContent = `Windows lets only its own Settings change the default app for ${dot} files, so Totality cannot do it. You can still open this file with any app from the list.`;
   $('#owWin').textContent = 'Open Windows Settings'; $('#owWin').title = 'Settings › Apps › Default apps';
 }
 const owPick = () => OW.custom && OW.sel === OW.custom.id ? OW.custom : OW.apps.find(a => a.id === OW.sel);
@@ -1404,7 +1440,7 @@ async function openProps() {
   const one = sel.length === 1 ? { ...sel[0], at: S.view.path } : !sel.length && me ? { name: me, is_dir: true, at: S.view.path.slice(0, -1) } : null;
   const isFile = !!one && !one.is_dir;
   Object.assign(PR, { one, loc: S.view.loc, attrs: null, set: null, sums: null });
-  $('#prTitle').textContent = one ? one.name : sel.length ? `${sel.length} items` : (loc(S.view.loc)?.label || 'Folder');
+  $('#prTitle').textContent = one ? one.name : sel.length ? `${sel.length} items` : (S.view.loc ? locName(S.view.loc) : 'Folder');
   $('#prIcon').innerHTML = !one || one.is_dir ? FOLDER_SVG : '';
   if (isFile) loadIcon(extOf(one.name), true).then(u => { if (u && PR.tok === tok) $('#prIcon').innerHTML = `<img src="${u}" alt="">`; });
   document.querySelectorAll('#prTabs button').forEach(b => b.hidden = b.dataset.t === 'prDet' ? !one : b.dataset.t === 'prSum' ? !isFile : false);
@@ -1470,7 +1506,7 @@ async function openProps() {
       + (extra.length ? `<div class="pr-note" style="margin-top:6px">Also: ${extra.join(', ')}</div>` : '')
       + (d.editable ? '' : '<div class="pr-note" style="margin-top:6px">Can only be changed for files on this PC.</div>');
     document.querySelectorAll('#prAttrs input').forEach(i => i.onchange = () => { PR.set[i.dataset.attr] = i.checked; });
-    /* Details: Explorer's own list for items on this PC, else what Block knows */
+    /* Details: Explorer's own list for items on this PC, else what Totality knows */
     $('#prDetBody').innerHTML = d.props && d.props.length
       ? d.props.map(p => p.heading ? `<tr class="pr-h"><td colspan="2">${esc(p.label)}</td></tr>` : prRow(esc(p.label), esc(p.value))).join('')
       : prRow('Name', esc(one.name)) + prRow('Type', esc(kindOf(one))) + (one.is_dir ? '' : prRow('Size', prBytes(d.size || 0))) + prRow('Modified', esc(prWhen(d.modified))) + prRow('Location', esc(where))
@@ -1759,7 +1795,7 @@ function askDelete() {
   if (!S.sel.size) { toast('Select something first'); return; }
   const apfs = isApfs(S.view.loc), cloud = isCloudLoc(S.view.loc), names = [...S.sel];
   confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?',
-    cloud ? 'The selected items are moved to a .block-trash folder in this cloud account, so you can still get them back from there.' : apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
+    cloud ? 'The selected items are moved to a .totality-trash folder in this cloud account, so you can still get them back from there.' : apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
       try { await call('delete', { location: S.view.loc, path: pstr(S.view.path), names }); } catch (e) { return fail(e); }
       S.sel.clear(); await refreshAll(); toast('Deleted');
     });
@@ -1827,7 +1863,7 @@ $('#btnSync').onclick = async () => {
   if (other) $('#syPath2').value = pstr(S.view.path);
   const note = $('#syCloudNote');
   note.style.display = ci.found && ci.remotes.length ? 'none' : 'block';
-  note.innerHTML = !ci.found ? 'To sync with MEGA, Google Drive, Dropbox… Block needs <b>rclone</b>. <div style="margin-top:8px"><button class="btn primary" id="syCloudInstall">Download rclone (about 20 MB)</button></div><span style="font-size:11.5px">From rclone.org, kept in the Block data folder.</span>'
+  note.innerHTML = !ci.found ? 'To sync with MEGA, Google Drive, Dropbox… Totality needs <b>rclone</b>. <div style="margin-top:8px"><button class="btn primary" id="syCloudInstall">Download rclone (about 20 MB)</button></div><span style="font-size:11.5px">From rclone.org, kept in the Totality data folder.</span>'
     : ci.remotes.length ? '' : 'rclone is installed but has no account yet. <div style="margin-top:8px"><button class="btn primary" id="syCloudAdd">Add a cloud account…</button></div>';
   const inst = $('#syCloudInstall');
   if (inst) inst.onclick = async e => {
