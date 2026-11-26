@@ -60,22 +60,100 @@ async function quickProps(h) {
     const el = $('#prSize'); if (el) el.textContent = `${fmt(st.bytes)} (${st.bytes.toLocaleString()} bytes) · ${st.files.toLocaleString()} files`;
   } catch (e) { const el = $('#prSize'); if (el) el.textContent = errText(e); }
 }
+/* a right-click on a result opens the same action list as → */
 function quickMenu(e, h) {
   e.preventDefault();
-  const m = $('#ctx');
-  if (h.launch) {
-    const admin = ['app', 'tool', 'control', 'run'].includes(h.kind) && (h.kind !== 'run' || h.runText);
-    m.innerHTML = '<div data-a="open"><span><b>Open</b></span><span class="kb">Enter</span></div>' + (admin ? '<div data-a="admin"><span>Run as administrator</span><span class="kb">Ctrl+Shift+Enter</span></div>' : '');
-    m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 270) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 6) + 'px';
-    m.onclick = ev => { const a = ev.target.closest('div[data-a]')?.dataset.a; m.style.display = 'none'; if (a) quickLaunch(h, a === 'admin'); };
-    return;
-  }
-  m.innerHTML = '<div data-a="open"><span><b>Open</b></span><span class="kb">Enter</span></div><div data-a="block"><span>Open folder in Block</span><span class="kb">Ctrl+Enter</span></div><hr><div data-a="copy"><span>Copy path</span><span class="kb">Ctrl+C</span></div><div data-a="props"><span>Properties</span><span class="kb">Alt+Enter</span></div>';
-  m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 270) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 6) + 'px';
-  m.onclick = ev => {
-    const a = ev.target.closest('div[data-a]')?.dataset.a; m.style.display = 'none';
-    if (a === 'copy') quickCopyPath(h); else if (a === 'props') quickProps(h); else if (a) quickOpen(h, a);
+  openPanel(h);
+}
+
+/* ---------- the action list: → or Shift+Enter on a result, or a right-click (the actions themselves: quickactions.js) ---------- */
+let QP = null; // { hit, all, shown, idx, filter, query, placeholder, scroll }
+const quickPanelOpen = () => !!QP;
+/* what quickactions.js needs to know about a result */
+function qaEnv(h) {
+  const fh = h.launch && h.kind === 'folder' ? folderHit(h.id) : null;
+  return {
+    pc: !h.launch && isPc(h.location),
+    canPreview: !h.launch && !h.is_dir && !!(window.quickLookCan && window.quickLookCan(h.name)),
+    folderPath: fh && !fh.special ? hitFull(fh) : '',
   };
+}
+function openPanel(h) {
+  if (!h) return;
+  const all = QA.actionsFor(h, qaEnv(h)), input = $('#search');
+  if (!all.length) return;
+  QP = { hit: h, all, shown: all, idx: 0, filter: '', query: input.value, placeholder: input.placeholder, scroll: $('#list').scrollTop };
+  input.value = ''; input.placeholder = `Actions for ${h.name}`;
+  drawPanel(); input.focus();
+}
+/* back to the results: the same query, the same row selected, the same scroll position */
+function closePanel(keepQuery = true) {
+  if (!QP) return;
+  const p = QP, input = $('#search'); QP = null;
+  input.placeholder = p.placeholder;
+  if (!keepQuery) return;
+  input.value = p.query; input.setSelectionRange(input.value.length, input.value.length);
+  const i = S.results ? S.results.indexOf(p.hit) : -1; // the results may have been replaced while the list was open
+  S.rs = new Set(i >= 0 ? [i] : S.results && S.results.length ? [0] : []);
+  if (!S.results) { renderList(); return; }
+  renderResults(false); $('#list').scrollTop = p.scroll; drawResults(); updateResultsStatus();
+}
+function drawPanel() {
+  const h = QP.hit, L = $('#list');
+  let rows = '', group = null;
+  QP.shown.forEach((x, i) => {
+    if (!QP.filter && group !== null && x.group !== group) rows += '<hr>';
+    group = x.group;
+    rows += `<div class="qai${i === QP.idx ? ' sel' : ''}" data-i="${i}"><span>${esc(x.label)}</span><span class="kb">${esc(x.kb)}</span></div>`;
+  });
+  if (!QP.shown.length) rows = '<div class="none">No action matches</div>';
+  const icon = h.launch ? launchIcon(h) : thumbSpan('th', h, h.location, hitDir(h));
+  const where = h.launch ? h.label : hitFull(h);
+  $('#lhead').style.display = 'none';
+  L.innerHTML = `<div class="qact"><div class="qah">${icon}<div><b>${esc(h.name)}</b><small>${esc(where)}</small></div></div>${rows}</div>`;
+  L.querySelector('.qai.sel')?.scrollIntoView({ block: 'nearest' });
+  if (h.launch) loadLaunchIcons(); else watchThumbs();
+}
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg); } catch (e) { toast(text); }
+}
+/* run one action of result `h` (ids: quickactions.js) */
+async function runAction(id, h) {
+  const dir = h.launch ? '' : pstr(hitDir(h)), hide = () => call('hide_quick_window').catch(() => { });
+  try {
+    switch (id) {
+      case 'open': return h.launch ? quickLaunch(h, false) : quickOpen(h, 'open');
+      case 'block': return h.launch ? quickLaunch(h, false) : quickOpen(h, 'block');
+      case 'admin':
+        if (h.launch) return quickLaunch(h, true);
+        await call('run_item_as_admin', { location: h.location, path: dir, name: h.name }); return hide();
+      case 'openwith': await call('open_item', { location: h.location, path: dir, name: h.name, with: true }); return hide();
+      case 'edit': await call('edit_item', { location: h.location, path: dir, name: h.name }); return hide();
+      case 'preview': return window.quickLookItem && window.quickLookItem(h);
+      case 'explorer':
+        if (h.launch) await call('launcher_run', { id: h.id, admin: false }); // a folder shortcut (shell:Downloads) opens in Explorer
+        else if (h.is_dir) await call('show_in_explorer', { location: h.location, path: h.path, name: null });
+        else await call('show_in_explorer', { location: h.location, path: dir, name: h.name });
+        return hide();
+      case 'terminal': case 'terminaladmin':
+        await call('open_terminal', { location: h.location, path: h.path, admin: id === 'terminaladmin' }); return hide();
+      case 'search': { // keep typing to search inside the folder
+        closePanel(false);
+        const input = $('#search'); input.value = QA.folderQuery(hitFull(h)); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+        return onSearchInput();
+      }
+      case 'copypath': return h.launch ? copyText(qaEnv(h).folderPath, 'Path copied') : quickCopyPath(h);
+      case 'copyname': return copyText(h.name, 'Name copied');
+      case 'copydir': return copyText(hitFull(h).slice(0, -h.name.length).replace(/[\\/]$/, ''), 'Folder path copied');
+      case 'copyfile':
+        await call('copy_files_to_clipboard', { location: h.location, path: dir, names: [h.name] });
+        return toast('File copied: paste it in Explorer, a mail or a chat');
+      case 'copylink': return copyText(await call('launcher_target', { id: h.id }), 'Link copied');
+      case 'props': return quickProps(h);
+      case 'location': await call('launcher_show_location', { id: h.id }); return hide();
+      case 'uninstall': await call('launcher_run_text', { text: 'ms-settings:appsfeatures', admin: false }); return hide();
+    }
+  } catch (e) { fail(e); }
 }
 
 if (QUICK) {
@@ -88,22 +166,53 @@ if (QUICK) {
     input.before(box); box.append(glass, input, scope);
   }
   const focusSearch = q => { const s = $('#search'); if (q) { s.value = q; onSearchInput(); } s.focus(); s.select(); };
-  T.event.listen('quick:shown', e => focusSearch(e.payload && e.payload.query));
+  // shown again: start from the results, not from an action list left open last time
+  T.event.listen('quick:shown', e => { if (QP) closePanel(); focusSearch(e.payload && e.payload.query); });
   const current = () => S.results && S.results[S.rs.size ? Math.min(...S.rs) : 0];
-  /* capture phase: these keys belong to the quick window, not to the page's own handlers */
+  /* capture phase: these keys belong to the quick window, not to the page's own handlers. What each one does is decided
+     by quickactions.js (keyEffect); this only carries it out. */
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      e.preventDefault(); e.stopImmediatePropagation();
-      if ($('.overlay.show')) $$('.overlay').forEach(o => o.classList.remove('show')); else call('hide_quick_window').catch(() => { });
-    } else if (e.key === 'Enter' && current()) {
-      e.preventDefault(); e.stopImmediatePropagation();
-      const h = current();
-      if (h.launch) quickLaunch(h, e.ctrlKey && e.shiftKey); // Ctrl+Shift+Enter = run as administrator, like Windows
-      else if (e.altKey) quickProps(h); else if (e.ctrlKey) quickOpen(h, 'block'); else quickOpen(h, 'open');
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !String(getSelection()).length && current() && !current().launch) {
-      e.preventDefault(); e.stopImmediatePropagation(); quickCopyPath(current());
+    if (window.quickLookOpen && window.quickLookOpen()) return; // the file viewer has its own keys (Esc closes it)
+    if (e.key === 'Escape' && $('.overlay.show')) {
+      e.preventDefault(); e.stopImmediatePropagation(); $$('.overlay').forEach(o => o.classList.remove('show')); return;
+    }
+    const input = $('#search'), inBox = document.activeElement === input, len = input.value.length;
+    const fx = QA.keyEffect({ key: e.key, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey, alt: e.altKey }, {
+      panel: !!QP,
+      caretAtEnd: !inBox || (input.selectionStart === len && input.selectionEnd === len),
+      caretAtStart: !inBox || (input.selectionStart === 0 && input.selectionEnd === 0),
+      filter: QP ? input.value : '',
+      hasHit: !!current(),
+      hasSelection: !!String(getSelection()).length || (inBox && input.selectionStart !== input.selectionEnd),
+    });
+    if (!fx) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    switch (fx.type) {
+      case 'hide': call('hide_quick_window').catch(() => { }); break;
+      case 'open': openPanel(current()); break;
+      case 'back': closePanel(); break;
+      case 'up': case 'down':
+        if (QP.shown.length) { QP.idx = QA.moveIndex(QP.idx, QP.shown.length, fx.type === 'up' ? -1 : 1); drawPanel(); }
+        break;
+      case 'run': if (QP.shown[QP.idx]) runAction(QP.shown[QP.idx].id, QP.hit); break;
+      case 'shortcut': {
+        const h = QP ? QP.hit : current(), act = QA.resolveShortcut(QP ? QP.all : QA.actionsFor(h, qaEnv(h)), fx.id);
+        if (act) runAction(act.id, h);
+        break;
+      }
     }
   }, true);
+  /* with the action list open, the search box filters the actions instead of searching */
+  document.addEventListener('input', e => {
+    if (!QP || e.target.id !== 'search') return;
+    e.stopImmediatePropagation();
+    QP.filter = e.target.value; QP.shown = QA.filterActions(QP.all, QP.filter); QP.idx = 0; drawPanel();
+  }, true);
+  $('#list').addEventListener('click', e => { const r = QP && e.target.closest('.qai'); if (r) runAction(QP.shown[+r.dataset.i].id, QP.hit); });
+  $('#list').addEventListener('mousemove', e => {
+    const r = QP && e.target.closest('.qai'); if (!r || +r.dataset.i === QP.idx) return;
+    QP.idx = +r.dataset.i; $$('#list .qai').forEach(x => x.classList.toggle('sel', +x.dataset.i === QP.idx));
+  });
   /* keep the search box focused so the arrow keys always work */
   document.addEventListener('click', e => { if (!e.target.closest('input,textarea,.overlay,#ctx')) $('#search').focus(); });
   $('#prOk').addEventListener('click', () => $('#search').focus());

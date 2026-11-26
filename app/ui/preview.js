@@ -491,6 +491,15 @@
     close(); Q = { entries, i, loc: S.view.loc, path: [...S.view.path], local, big, info: infoWanted(), zoom: 1, tx: 0, ty: 0 };
     show(i); return true;
   };
+  /* the quick window's "Preview": one search result, wherever it is (no folder listing to step through) */
+  window.quickLookItem = function (h) {
+    if (!h || h.is_dir || typeOf(h.name) === 'none') return false;
+    const parts = String(h.path).split('/'); parts.pop();
+    const local = !isCloudLoc(h.location), big = isPc(h.location) || isApfs(h.location) || isVeraLoc(h.location);
+    close(); Q = { entries: [{ name: h.name, is_dir: false, size: h.size, mtime: h.mtime }], i: 0, loc: h.location, path: parts, local, big, info: infoWanted(), zoom: 1, tx: 0, ty: 0 };
+    show(0); return true;
+  };
+  window.quickLookCan = name => typeOf(name) !== 'none';
   window.quickLookOpen = () => !!Q;
   window.quickLookClose = close;
 

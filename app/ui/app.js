@@ -304,7 +304,7 @@ async function runSearch() {
     S.err = r.error || null;
     if (r.content_job) { S.contentJob = r.content_job; S.contentProg = { scanned: 0, total: r.total, matches: 0, done: false }; S.results = []; S.total = 0; S.rs = new Set(); }
     else {
-      const asRows = list => list.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
+      const asRows = list => list.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, has_file: !!h.has_file, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
       const apps = asRows(lh);
       S.results = apps.concat(r.hits); S.total = r.total + apps.length; S.rs = new Set(S.results.length ? [0] : []);
       if (!lhDone) appsP.then(v => { // the apps arrived after the files: add them above the files, if this is still the search on screen
@@ -423,6 +423,8 @@ function loadLaunchIcons() {
   });
 }
 function renderResults(reset) {
+  // the quick window's action list is open over the results: they are drawn again when it closes
+  if (QUICK && typeof quickPanelOpen === 'function' && quickPanelOpen()) return;
   const hs = S.results, all = multiScope(), L = $('#list'), prev = reset ? 0 : L.scrollTop;
   const st = S.idx.get(S.view.loc);
   let empty = '';
