@@ -1,4 +1,4 @@
-# Block (Rust)
+# Totality (Rust)
 
 A Windows app that reads and writes Mac-formatted (APFS) disks by itself: no VM, no driver. Browse, copy,
 delete and sync between PC folders and APFS disks with a drag-and-drop UI. WinFsp (a drive letter) is optional
@@ -15,15 +15,15 @@ snapshotted, Fusion, very large containers) is detected and refused with a plain
 
 | Path | What |
 |---|---|
-| `crates/block-core` | On-disk format: checksums, name hash, B-trees, space manager, volume, filesystem, undo journal, `Session` (progress, cancel, verify) |
-| `crates/block-index` | The file-name index and query engine (flat arrays, substring scan, sorting, live updates) |
-| `crates/block-sync` | Two-way sync planner + executor (state file is JSON, compatible with the Python tool) |
-| `crates/block-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection, the PC drive walk and change watcher, the named pipe, autostart. No shell is ever spawned |
-| `crates/block-service` | Framework-independent app logic (locations, transfers, delete/trash, sync, settings, search indexes, the query endpoint API) |
-| `crates/block-cli` | `disks`, `inspect`, `ls`, `get`, `put`, `rm`, `search` (also `search --pipe` against a running Block) |
+| `crates/totality-core` | On-disk format: checksums, name hash, B-trees, space manager, volume, filesystem, undo journal, `Session` (progress, cancel, verify) |
+| `crates/totality-index` | The file-name index and query engine (flat arrays, substring scan, sorting, live updates) |
+| `crates/totality-sync` | Two-way sync planner + executor (state file is JSON, compatible with the Python tool) |
+| `crates/totality-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection, the PC drive walk and change watcher, the named pipe, autostart. No shell is ever spawned |
+| `crates/totality-service` | Framework-independent app logic (locations, transfers, delete/trash, sync, settings, search indexes, the query endpoint API) |
+| `crates/totality-cli` | `disks`, `inspect`, `ls`, `get`, `put`, `rm`, `search` (also `search --pipe` against a running Totality) |
 | `app/src-tauri`, `app/ui` | Tauri 2 shell + the HTML/JS UI (design from `../apfs-reader/mockup/gui-mockup.html`) |
 | `integrations/flow-launcher` | Flow Launcher plugin (Python, standard library only) |
-| `tools/package.ps1` | Builds the portable bundle `dist\Block` and `dist\Block.zip` |
+| `tools/package.ps1` | Builds the portable bundle `dist\Totality` and `dist\Totality.zip` |
 | `tools/diff_py.py` | Differential test against the Python reference (byte-identical images) |
 | `../apfs-reader/legacy-python` | The Python reference implementation; kept runnable |
 
@@ -38,10 +38,10 @@ cargo build --release          # CLI and libraries
 cargo test --release           # needs disk images, see below
 ```
 
-The app needs `WebView2Loader.dll` next to `Block.exe` (the build puts it in `target/release`) and the
+The app needs `WebView2Loader.dll` next to `Totality.exe` (the build puts it in `target/release`) and the
 WebView2 runtime (present on current Windows 10/11 with Edge). `.\tools\package.ps1` builds both programs and
-collects `Block.exe`, `WebView2Loader.dll`, `block-cli.exe`, `integrations\` and this README into `dist\Block` and
-`dist\Block.zip` (close Block first: "file in use").
+collects `Totality.exe`, `WebView2Loader.dll`, `totality-cli.exe`, `integrations\` and this README into `dist\Totality` and
+`dist\Totality.zip` (close Totality first: "file in use").
 
 ## Tests
 
@@ -51,33 +51,33 @@ ever write to temp copies. Generate images with `legacy-python/dev_oracle.py mk`
 * `cargo test --release` : unit, node round-trip on every image, crash/recovery at every commit write, session
   (verify, cancel), sync (ported planner tests + end-to-end), service (all transfer directions), edge cases, fuzz.
 * `python tools/diff_py.py D:/VM/d_default.img` : Python and Rust produce byte-identical images for the same puts/removes.
-* `cargo test --release --workspace --exclude block-app` : the whole workspace without the app (GNU `ld` cannot link
+* `cargo test --release --workspace --exclude totality-app` : the whole workspace without the app (GNU `ld` cannot link
   the app's test binary). Search tests need no images: walking and watching temp folders, the query endpoint on a real
   test pipe, live updates, diagnostics.
-* `python integrations/flow-launcher/test_main.py` : the plugin (a live test runs only while Block is running).
+* `python integrations/flow-launcher/test_main.py` : the plugin (a live test runs only while Totality is running).
 * Performance guards, slow, so `#[ignore]`d (run them after touching the index or the walk):
 
-      cargo test --release -p block-index -- --ignored search_1m --nocapture     1M names, median must stay < 50 ms
-      cargo test --release -p block-win -- --ignored walk_100k --nocapture       100k files walked (items per second printed)
+      cargo test --release -p totality-index -- --ignored search_1m --nocapture     1M names, median must stay < 50 ms
+      cargo test --release -p totality-win -- --ignored walk_100k --nocapture       100k files walked (items per second printed)
 
 ## CLI
 
 ```
-block-cli disks
-block-cli inspect --image X.img            (or --disk N [--partition P], elevated shell)
-block-cli ls  --image X.img /folder
-block-cli get --image X.img /folder/file local-copy
-block-cli put --image X.img local-folder /dest        (writes the image)
-block-cli rm  --image X.img /folder/file              (writes the image)
-block-cli search --image X.img report ext:pdf         (indexes the volume, prints matches)
-block-cli search --pipe report ext:pdf                (asks a RUNNING Block: all PC drives and Mac disks)
+totality-cli disks
+totality-cli inspect --image X.img            (or --disk N [--partition P], elevated shell)
+totality-cli ls  --image X.img /folder
+totality-cli get --image X.img /folder/file local-copy
+totality-cli put --image X.img local-folder /dest        (writes the image)
+totality-cli rm  --image X.img /folder/file              (writes the image)
+totality-cli search --image X.img report ext:pdf         (indexes the volume, prints matches)
+totality-cli search --pipe report ext:pdf                (asks a RUNNING Totality: all PC drives and Mac disks)
 ```
 
 Writing to a physical disk (`--disk`) additionally requires `--i-have-a-backup`.
 
 ## Search everything
 
-Block indexes the file names of your fixed PC drives at start (**no administrator rights needed**; USB drives can be
+Totality indexes the file names of your fixed PC drives at start (**no administrator rights needed**; USB drives can be
 switched on in Settings) and of every connected Mac disk, and keeps the index current while it runs.
 
 * **Scope.** The scope button next to the search box cycles `This folder`, `This disk`, `PC drives`, `Everywhere`
@@ -86,8 +86,8 @@ switched on in Settings) and of every connected Mac disk, and keeps the index cu
 * **Results.** Click a column header to sort by name, folder, date or size (again to reverse, a third time for relevance).
   The list is virtual: thousands of rows scroll smoothly.
 * **Always current.** New, renamed, changed and deleted files show up within about a second (a change watcher per
-  drive). Changes made while Block was closed are found by the rescan at start. A walked drive takes about 25-45 s for
-  2.4 million files. Started as administrator (Settings > About > Restart as Administrator), Block reads NTFS drives
+  drive). Changes made while Totality was closed are found by the rescan at start. A walked drive takes about 25-45 s for
+  2.4 million files. Started as administrator (Settings > About > Restart as Administrator), Totality reads NTFS drives
   from the file table instead: the same 2.4 million files in about 9 s. You can turn this off in Settings > Search index.
 * **Settings** (gear button): General (search defaults, Quick access), Search index (drives, rescan, folders to skip,
   hidden/system files), Background (hotkey, tray, start with Windows), Appearance, About (versions, memory, one line per
@@ -131,23 +131,23 @@ scope and sort) and the last 20 searches; both are stored in the settings file.
 
 ### From anywhere: hotkey, tray, quick window
 
-Block keeps running in the tray when you close its window (Settings > Background). **Ctrl+Alt+Space** (changeable
+Totality keeps running in the tray when you close its window (Settings > Background). **Ctrl+Alt+Space** (changeable
 there) opens a small search window over whatever you are doing: type, Up/Down to choose, **Enter** opens the item,
-**Ctrl+Enter** shows it in Block, **Shift+Enter** shows it in Explorer, **Ctrl+C** copies its path, **Alt+Enter** shows its
-properties, **Esc** closes. The tray icon's menu has Search, Open Block, Rescan indexes and Quit. The same window opens
-from the command line while Block runs: `Block.exe --search report ext:pdf`. `Block.exe --background` starts hidden in the
+**Ctrl+Enter** shows it in Totality, **Shift+Enter** shows it in Explorer, **Ctrl+C** copies its path, **Alt+Enter** shows its
+properties, **Esc** closes. The tray icon's menu has Search, Open Totality, Rescan indexes and Quit. The same window opens
+from the command line while Totality runs: `Totality.exe --search report ext:pdf`. `Totality.exe --background` starts hidden in the
 tray, which is what "Start with Windows" sets up for your account; it never asks for administrator rights.
 
 ### Other programs: query endpoint, CLI, Flow Launcher
 
-While Block runs it answers searches on a local named pipe (`\\.\pipe\block-search-v1`, your Windows user only). From a console:
+While Totality runs it answers searches on a local named pipe (`\\.\pipe\totality-search-v1`, your Windows user only). From a console:
 
-    block-cli search --pipe --limit 20 report ext:pdf        one path per line; exit 0 found, 1 none, 2 Block not running
-    block-cli search --pipe --json --scope pc --sort size --desc iso
+    totality-cli search --pipe --limit 20 report ext:pdf        one path per line; exit 0 found, 1 none, 2 Totality not running
+    totality-cli search --pipe --json --scope pc --sort size --desc iso
 
 The request format (search, status, open, reveal, show, showitem) is documented at the top of
-`crates/block-service/src/api.rs`. `integrations/flow-launcher/` is a Flow Launcher plugin built on it (copy the folder to
-`%APPDATA%\FlowLauncher\Plugins\Block`; see its README).
+`crates/totality-service/src/api.rs`. `integrations/flow-launcher/` is a Flow Launcher plugin built on it (copy the folder to
+`%APPDATA%\FlowLauncher\Plugins\Totality`; see its README).
 
 ## Safety model
 
@@ -156,12 +156,12 @@ The request format (search, status, open, reveal, show, showitem) is documented 
 * The commit first writes an undo journal (old contents of every block it will touch, fsynced), then the blocks, then
   deletes the journal. On open, a leftover journal is rolled back; a truncated one means the write never started.
 * Every pushed file is read back from the disk and hashed against its source; a mismatch is reported as Failed.
-* Deleting on an APFS disk first copies the files to `%APPDATA%\Block\disk-trash\<timestamp>` on the PC.
+* Deleting on an APFS disk first copies the files to `%APPDATA%\Totality\disk-trash\<timestamp>` on the PC.
 * Mac disks open read-only; enabling read/write asks whether you have a backup.
 
 ## Known limits
 
-Search: the NTFS fast scan needs administrator rights and an NTFS drive (other drives, and Block without admin rights, walk the folders); changes made while Block is closed are found by a rescan at start, not from the NTFS journal; content search reads files (no text index), results capped at 5000. `PORT-NOTES.md` lists what was never run.
+Search: the NTFS fast scan needs administrator rights and an NTFS drive (other drives, and Totality without admin rights, walk the folders); changes made while Totality is closed are found by a rescan at start, not from the NTFS journal; content search reads files (no text index), results capped at 5000. `PORT-NOTES.md` lists what was never run.
 
 Not supported yet: files compressed by macOS (decmpfs), extended attributes/resource forks, rename, hard links,
 clones/shared extents on delete (refused), symlinks (skipped), more than one volume per container (first only),

@@ -318,175 +318,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "block-app"
-version = "0.1.0"
-dependencies = [
- "block-service",
- "block-win",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-single-instance",
- "webview2-com",
- "windows-core",
-]
-
-[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array",
-]
-
-[[package]]
-name = "block-cli"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "block-index",
- "block-win",
- "serde_json",
-]
-
-[[package]]
-name = "block-cloud"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "block-sync",
- "serde_json",
-]
-
-[[package]]
-name = "block-core"
-version = "0.1.0"
-dependencies = [
- "caseless",
- "sha2",
- "unicode-normalization",
-]
-
-[[package]]
-name = "block-fs"
-version = "0.1.0"
-dependencies = [
- "block-vera",
- "fatfs",
- "sha2",
-]
-
-[[package]]
-name = "block-index"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "memchr",
- "regex",
-]
-
-[[package]]
-name = "block-pngstore"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "block-core",
- "block-sync",
- "crc32fast",
- "hex",
- "hmac",
- "image",
- "md-5",
- "num-bigint",
- "num-traits",
- "pbkdf2",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "block-service"
-version = "0.1.0"
-dependencies = [
- "block-cloud",
- "block-core",
- "block-fs",
- "block-index",
- "block-pngstore",
- "block-swarm",
- "block-sync",
- "block-vera",
- "block-win",
- "md-5",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "block-swarm"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "base64 0.22.1",
- "block-core",
- "block-sync",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "block-sync"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "block-vera"
-version = "0.1.0"
-dependencies = [
- "aes",
- "blake2",
- "camellia",
- "crc32fast",
- "getrandom 0.2.17",
- "hmac",
- "kuznyechik",
- "pbkdf2",
- "ripemd",
- "serpent",
- "sha2",
- "streebog",
- "twofish",
- "whirlpool",
- "zeroize",
-]
-
-[[package]]
-name = "block-win"
-version = "0.1.0"
-dependencies = [
- "block-core",
- "block-index",
- "md-5",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4772,6 +4609,169 @@ name = "toml_writer"
 version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
+
+[[package]]
+name = "totality-app"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-single-instance",
+ "totality-service",
+ "totality-win",
+ "webview2-com",
+ "windows-core",
+]
+
+[[package]]
+name = "totality-cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "totality-core",
+ "totality-index",
+ "totality-win",
+]
+
+[[package]]
+name = "totality-cloud"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "totality-core",
+ "totality-sync",
+]
+
+[[package]]
+name = "totality-core"
+version = "0.1.0"
+dependencies = [
+ "caseless",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "totality-fs"
+version = "0.1.0"
+dependencies = [
+ "fatfs",
+ "sha2",
+ "totality-vera",
+]
+
+[[package]]
+name = "totality-index"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "regex",
+ "totality-core",
+]
+
+[[package]]
+name = "totality-pngstore"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "crc32fast",
+ "hex",
+ "hmac",
+ "image",
+ "md-5",
+ "num-bigint",
+ "num-traits",
+ "pbkdf2",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "totality-core",
+ "totality-sync",
+]
+
+[[package]]
+name = "totality-service"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "totality-cloud",
+ "totality-core",
+ "totality-fs",
+ "totality-index",
+ "totality-pngstore",
+ "totality-swarm",
+ "totality-sync",
+ "totality-vera",
+ "totality-win",
+]
+
+[[package]]
+name = "totality-swarm"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "totality-core",
+ "totality-sync",
+ "uuid",
+]
+
+[[package]]
+name = "totality-sync"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "totality-core",
+]
+
+[[package]]
+name = "totality-vera"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "blake2",
+ "camellia",
+ "crc32fast",
+ "getrandom 0.2.17",
+ "hmac",
+ "kuznyechik",
+ "pbkdf2",
+ "ripemd",
+ "serpent",
+ "sha2",
+ "streebog",
+ "twofish",
+ "whirlpool",
+ "zeroize",
+]
+
+[[package]]
+name = "totality-win"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "totality-core",
+ "totality-index",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "tower"

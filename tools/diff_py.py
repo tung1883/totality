@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.environ.get("LEGACY_PYTHON") or os.path.join(HERE, "..", "..", "apfs-reader", "legacy-python"))
 import apfs_fs as F  # noqa: E402
 
-CLI = os.path.join(HERE, "..", "target", "release", "block-cli.exe")
+CLI = os.path.join(HERE, "..", "target", "release", "totality-cli.exe")
 NOW = 1750000000123456789
 
 

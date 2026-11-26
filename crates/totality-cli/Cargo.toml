@@ -1,0 +1,16 @@
+[package]
+name = "totality-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "totality-cli"
+path = "src/main.rs"
+
+[dependencies]
+totality-core = { path = "../totality-core" }
+totality-index = { path = "../totality-index" }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+totality-win = { path = "../totality-win" }

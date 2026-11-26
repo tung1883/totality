@@ -1,0 +1,12 @@
+[package]
+name = "totality-fs"
+version = "0.1.0"
+edition = "2021"
+description = "Plain filesystems (FAT, exFAT, NTFS) read and written on top of a byte stream"
+
+[dependencies]
+fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+
+[dev-dependencies]
+sha2 = "0.10"
+totality-vera = { path = "../totality-vera" }

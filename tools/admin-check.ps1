@@ -1,22 +1,22 @@
 # Checks that need an elevated shell. Run it from an ADMINISTRATOR PowerShell in the repo root:
 #
 #     .\tools\admin-check.ps1                    # everything below except the Mac disk step
-#     .\tools\admin-check.ps1 -InspectMacDisk    # also `block-cli inspect --disk N` (READ-ONLY) on a disk with an APFS partition
+#     .\tools\admin-check.ps1 -InspectMacDisk    # also `totality-cli inspect --disk N` (READ-ONLY) on a disk with an APFS partition
 #     .\tools\admin-check.ps1 -SkipProbe         # skip steps 1-2 (disk list and the ~20 s journal listing), run only step 3
 #
-# What it does (nothing here ever writes to a physical disk or to your real Block settings):
-#   1  lists the physical disks with partitions (`block-cli disks`, partition info needs admin)
+# What it does (nothing here ever writes to a physical disk or to your real Totality settings):
+#   1  lists the physical disks with partitions (`totality-cli disks`, partition info needs admin)
 #   2  asks Windows about each fixed NTFS drive's USN journal and MFT (`fsutil`, read-only) and reads the whole journal
 #      listing of the drive once, read-only, to time it
-#   2b NTFS fast scan (E2): `block-cli ntfs-compare <drive>` for every fixed NTFS drive (scans it from the $MFT AND by walking,
+#   2b NTFS fast scan (E2): `totality-cli ntfs-compare <drive>` for every fixed NTFS drive (scans it from the $MFT AND by walking,
 #      prints times, memory and every difference; read-only), plus a leak check (20 cancelled scans, handle count stays flat)
-#   3  starts Block ELEVATED with a scratch settings folder, waits for its search index of every fixed drive, and checks
-#        - Block reports administrator, the pipe answers an elevated client AND a normal (non-elevated) client
+#   3  starts Totality ELEVATED with a scratch settings folder, waits for its search index of every fixed drive, and checks
+#        - Totality reports administrator, the pipe answers an elevated client AND a normal (non-elevated) client
 #        - how many items C: has as administrator, and how long the scan took
-#        - a second NON-elevated launch (`Block.exe --search ...`): does it reach the elevated instance or start another one?
-#        - the global hotkey reaches the elevated Block (key presses injected from this shell and from a normal-rights task)
+#        - a second NON-elevated launch (`Totality.exe --search ...`): does it reach the elevated instance or start another one?
+#        - the global hotkey reaches the elevated Totality (key presses injected from this shell and from a normal-rights task)
 #   4  with -InspectMacDisk: read-only `inspect` of an APFS disk
-# It closes a running Block first and starts a normal (non-elevated) Block again at the end (-NoRestart to skip that).
+# It closes a running Totality first and starts a normal (non-elevated) Totality again at the end (-NoRestart to skip that).
 # The report is written to dist\admin-check-report.txt (and printed). Send me that file or tell me to read it.
 param([switch]$InspectMacDisk, [switch]$KeepBlockRunning, [switch]$NoRestart, [switch]$SkipProbe, [switch]$SkipNtfsCompare)
 $ErrorActionPreference = 'Continue'
@@ -24,24 +24,24 @@ $origAppData = $env:APPDATA
 $root = Split-Path -Parent $PSScriptRoot
 $report = Join-Path $root 'dist\admin-check-report.txt'
 New-Item -ItemType Directory -Force (Split-Path $report) | Out-Null
-Set-Content -Path $report -Value "Block admin check, $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
+Set-Content -Path $report -Value "Totality admin check, $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
 function Log($m) { Write-Host $m; Add-Content -Path $report -Value $m -Encoding UTF8 }
 function Pass($n, $c, $extra = '') { Log ("{0} {1}{2}" -f $(if ($c) { 'PASS' } else { 'FAIL' }), $n, $(if ($extra) { '  ' + $extra } else { '' })) }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) { Write-Host 'This script needs an ADMINISTRATOR PowerShell (right-click PowerShell > Run as administrator), then cd to the repo.' -ForegroundColor Red; exit 1 }
-$cli = Join-Path $root 'target\release\block-cli.exe'
-$exe = Join-Path $root 'target\release\Block.exe'
-foreach ($f in $cli, $exe) { if (-not (Test-Path $f)) { Write-Host "missing $f - build first (.\build-app.ps1 -Release; cargo build --release -p block-cli)" -ForegroundColor Red; exit 1 } }
+$cli = Join-Path $root 'target\release\totality-cli.exe'
+$exe = Join-Path $root 'target\release\Totality.exe'
+foreach ($f in $cli, $exe) { if (-not (Test-Path $f)) { Write-Host "missing $f - build first (.\build-app.ps1 -Release; cargo build --release -p totality-cli)" -ForegroundColor Red; exit 1 } }
 Log "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version), user $env:USERNAME, elevated: $isAdmin"
-Log "Block.exe: $((Get-Item $exe).LastWriteTime)  block-cli.exe: $((Get-Item $cli).LastWriteTime)"
+Log "Totality.exe: $((Get-Item $exe).LastWriteTime)  totality-cli.exe: $((Get-Item $cli).LastWriteTime)"
 
 # ------------------------------------------------------------------ 1 disks
 if (-not $SkipProbe) {
-Log "`n=== 1. physical disks (block-cli disks) ==="
+Log "`n=== 1. physical disks (totality-cli disks) ==="
 $disks = & $cli disks 2>&1
 $disks | ForEach-Object { Log "  $_" }
-Pass 'block-cli disks ran' ($LASTEXITCODE -eq 0)
+Pass 'totality-cli disks ran' ($LASTEXITCODE -eq 0)
 Pass 'partition info is available (no "needs an elevated shell" hint)' (-not ($disks -match 'needs an elevated shell'))
 $apfsDisks = @()
 $cur = $null
@@ -112,14 +112,14 @@ if (-not $SkipNtfsCompare) {
   $ntfsDrives = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Where-Object { $_.FileSystem -eq 'NTFS' } | ForEach-Object { $_.DeviceID })
   Log "  fixed NTFS drives: $($ntfsDrives -join ', ')"
   foreach ($d in $ntfsDrives) {
-    Log "  --- block-cli ntfs-compare $d"
+    Log "  --- totality-cli ntfs-compare $d"
     $o = & $cli ntfs-compare $d 2>&1
     $code = $LASTEXITCODE
     $o | ForEach-Object { Log "    $_" }
     Pass "ntfs-compare $d (item sets differ by < 0.5 %, sizes/times/attributes agree)" ($code -eq 0) "exit code $code"
   }
   if ($ntfsDrives -contains 'C:') {
-    Log "  --- block-cli ntfs-compare C: --leak-check"
+    Log "  --- totality-cli ntfs-compare C: --leak-check"
     $o = & $cli ntfs-compare C: --leak-check 2>&1
     $code = $LASTEXITCODE
     $o | ForEach-Object { Log "    $_" }
@@ -128,23 +128,23 @@ if (-not $SkipNtfsCompare) {
 }
 if ($null -eq $apfsDisks) { $apfsDisks = @() }
 
-# ------------------------------------------------------------------ 3 Block elevated
-Log "`n=== 3. Block running elevated ==="
-$scratch = Join-Path $env:TEMP "block-admin-check-$PID"
+# ------------------------------------------------------------------ 3 Totality elevated
+Log "`n=== 3. Totality running elevated ==="
+$scratch = Join-Path $env:TEMP "totality-admin-check-$PID"
 New-Item -ItemType Directory -Force "$scratch\wv" | Out-Null
-Stop-Process -Name Block -Force -ErrorAction SilentlyContinue; Start-Sleep 1
-$env:APPDATA = $scratch                       # a scratch settings + index folder: your real Block data is untouched
+Stop-Process -Name Totality -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+$env:APPDATA = $scratch                       # a scratch settings + index folder: your real Totality data is untouched
 $env:WEBVIEW2_USER_DATA_FOLDER = "$scratch\wv"
 $block = Start-Process $exe -PassThru
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $up = $false
 for ($i = 0; $i -lt 60; $i++) { $o = & $cli search --pipe --limit 1 x 2>&1; if ($LASTEXITCODE -ne 2) { $up = $true; break }; Start-Sleep 1 }
-Pass 'elevated Block answers on the pipe to an elevated client' $up "after $([math]::Round($sw.Elapsed.TotalSeconds,1)) s"
-# the status operation is not in block-cli, so talk to the pipe directly with a small .NET client
+Pass 'elevated Totality answers on the pipe to an elevated client' $up "after $([math]::Round($sw.Elapsed.TotalSeconds,1)) s"
+# the status operation is not in totality-cli, so talk to the pipe directly with a small .NET client
 function PipeStatus {
   for ($try = 0; $try -lt 4; $try++) {
     try {
-      $c = New-Object IO.Pipes.NamedPipeClientStream('.', 'block-search-v1', [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::None, [Security.Principal.TokenImpersonationLevel]::Identification)
+      $c = New-Object IO.Pipes.NamedPipeClientStream('.', 'totality-search-v1', [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::None, [Security.Principal.TokenImpersonationLevel]::Identification)
       $c.Connect(3000)
       $w = New-Object IO.StreamWriter($c); $w.AutoFlush = $true; $w.Write("{`"v`":1,`"op`":`"status`"}`n")
       $r = New-Object IO.StreamReader($c); $line = $r.ReadLine(); $c.Dispose()
@@ -155,7 +155,7 @@ function PipeStatus {
   return $null
 }
 $st = PipeStatus
-Pass 'Block reports it is running as administrator' ($st -and $st.admin -eq $true) $(if ($st) { "version $($st.version)" } else { 'no answer' })
+Pass 'Totality reports it is running as administrator' ($st -and $st.admin -eq $true) $(if ($st) { "version $($st.version)" } else { 'no answer' })
 
 # non-elevated clients: a scheduled task with a limited token runs as you without administrator rights
 function RunNormal($name, $command, $waitSec = 25) {
@@ -172,7 +172,7 @@ $who = RunNormal 'whoami' 'whoami /groups | findstr /i "Mandatory" '
 Log "  (normal-rights task integrity level: $((($who -split "`n") | Where-Object { $_ -match 'Mandatory' } | Select-Object -First 1).Trim()))"
 $o = RunNormal 'search' "`"$cli`" search --pipe --limit 2 report"
 Log "  non-elevated client got: $(($o -split "`n" | Select-Object -First 2) -join ' | ')"
-Pass 'a NORMAL (non-elevated) client can use the elevated Block pipe' ($o -match '\\' -and $o -notmatch 'not running|could not talk')
+Pass 'a NORMAL (non-elevated) client can use the elevated Totality pipe' ($o -match '\\' -and $o -notmatch 'not running|could not talk')
 
 # wait for the C: index as administrator
 Log "  waiting for the indexes (up to 4 min)..."
@@ -207,27 +207,27 @@ public static class KB {
   }
 }
 '@
-# (finding windows by title alone also matches hidden windows of other programs, so look inside Block's own process)
+# (finding windows by title alone also matches hidden windows of other programs, so look inside Totality's own process)
 function PressHotkey { foreach ($k in 0x11, 0x12, 0x20) { [KB]::keybd_event($k, 0, 0, [UIntPtr]::Zero) }; foreach ($k in 0x20, 0x12, 0x11) { [KB]::keybd_event($k, 0, 2, [UIntPtr]::Zero) } }
-# Block itself says which of its windows are visible (the status answer), which is exact, unlike looking at windows from outside
+# Totality itself says which of its windows are visible (the status answer), which is exact, unlike looking at windows from outside
 function QuickVisible { $st = PipeStatus; if ($st -and $st.windows) { return [bool]$st.windows.quick_visible } else { return $null } }
 function MainVisible { $st = PipeStatus; if ($st -and $st.windows) { return [bool]$st.windows.main_visible } else { return $null } }
 
 # second launch without administrator rights
 if (QuickVisible) { $null = 1 }   # (the quick window starts hidden)
-$before = @(Get-Process Block -ErrorAction SilentlyContinue).Count
+$before = @(Get-Process Totality -ErrorAction SilentlyContinue).Count
 $quickBefore = QuickVisible
 $o = RunNormal 'second' "`"$exe`" --search second launch" 12
 Start-Sleep 3
 $quickAfter = QuickVisible
-$after = @(Get-Process Block -ErrorAction SilentlyContinue)
-Log "  Block processes before: $before, after a normal-rights 'Block.exe --search': $($after.Count)  (ids: $(($after | ForEach-Object { $_.Id }) -join ', '))"
-Pass 'a second launch without admin starts no extra Block process' ($after.Count -eq $before)
-Pass 'and its --search request REACHED the elevated Block (the quick window opened)' (-not $quickBefore -and $quickAfter) "quick window before=$quickBefore after=$quickAfter"
-if (-not $quickAfter) { Log '  -> a normal-rights launch did not reach the elevated Block (the hand-over goes through the pipe; tell me).' }
+$after = @(Get-Process Totality -ErrorAction SilentlyContinue)
+Log "  Totality processes before: $before, after a normal-rights 'Totality.exe --search': $($after.Count)  (ids: $(($after | ForEach-Object { $_.Id }) -join ', '))"
+Pass 'a second launch without admin starts no extra Totality process' ($after.Count -eq $before)
+Pass 'and its --search request REACHED the elevated Totality (the quick window opened)' (-not $quickBefore -and $quickAfter) "quick window before=$quickBefore after=$quickAfter"
+if (-not $quickAfter) { Log '  -> a normal-rights launch did not reach the elevated Totality (the hand-over goes through the pipe; tell me).' }
 else { PressHotkey; Start-Sleep -Milliseconds 600 }
 # keep only the first process alive for the rest
-Get-Process Block | Where-Object { $_.Id -ne $block.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process Totality | Where-Object { $_.Id -ne $block.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
 
 # hotkey
 $vis0 = QuickVisible
@@ -254,7 +254,7 @@ if ($InspectMacDisk) {
   Log "`n=== 4. read-only inspect of a disk with an APFS partition ==="
   if (-not $apfsDisks) { Log '  SKIP: no disk with an APFS partition is plugged in' }
   foreach ($d in $apfsDisks) {
-    Log "  block-cli inspect --disk $d   (READ-ONLY: the program opens it for reading and never writes without --i-have-a-backup)"
+    Log "  totality-cli inspect --disk $d   (READ-ONLY: the program opens it for reading and never writes without --i-have-a-backup)"
     $o = & $cli inspect --disk $d 2>&1 | Select-Object -First 25
     $o | ForEach-Object { Log "    $_" }
     Pass "inspect --disk $d succeeded" ($LASTEXITCODE -eq 0)
@@ -262,10 +262,10 @@ if ($InspectMacDisk) {
 }
 
 # ------------------------------------------------------------------ done
-if (-not $KeepBlockRunning) { Stop-Process -Id $block.Id -Force -ErrorAction SilentlyContinue; Get-Process Block -ErrorAction SilentlyContinue | Stop-Process -Force }
+if (-not $KeepBlockRunning) { Stop-Process -Id $block.Id -Force -ErrorAction SilentlyContinue; Get-Process Totality -ErrorAction SilentlyContinue | Stop-Process -Force }
 $env:APPDATA = $origAppData; Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
 Start-Sleep 1
 Remove-Item $scratch -Recurse -Force -ErrorAction SilentlyContinue
-if (-not $KeepBlockRunning -and -not $NoRestart) { Start-Process explorer.exe -ArgumentList "`"$exe`""; Log '  (started your normal, non-elevated Block again through Explorer)' }
+if (-not $KeepBlockRunning -and -not $NoRestart) { Start-Process explorer.exe -ArgumentList "`"$exe`""; Log '  (started your normal, non-elevated Totality again through Explorer)' }
 Log "`nDone. Report: $report"
 Write-Host "`nReport saved to $report - tell Claude it is ready." -ForegroundColor Green

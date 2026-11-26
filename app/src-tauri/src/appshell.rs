@@ -1,8 +1,8 @@
 //! Living in the background like Everything: tray icon, global hotkey, the quick search window, "close to tray",
 //! single instance and start with Windows. Settings live under `app` in settings.json (`hotkey`, `close_to_tray`);
 //! the page writes them, this module only reads them.
-use block_service::cmdline::Launch;
-use block_service::Service;
+use totality_service::cmdline::Launch;
+use totality_service::Service;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -96,7 +96,7 @@ fn hide_main(w: &tauri::WebviewWindow) {
     trim_later(w.app_handle());
 }
 
-/// A few seconds after the last window was hidden, page out the idle memory of Block and its WebView2 processes
+/// A few seconds after the last window was hidden, page out the idle memory of Totality and its WebView2 processes
 /// (they keep everything the open window needed otherwise). Showing a window again cancels a pending trim.
 fn trim_later(app: &AppHandle) {
     let gen = shell(app).trim_gen.fetch_add(1, Ordering::SeqCst) + 1;
@@ -106,7 +106,7 @@ fn trim_later(app: &AppHandle) {
         let vis = |label: &str| app.get_webview_window(label).and_then(|w| w.is_visible().ok()).unwrap_or(false);
         if shell(&app).trim_gen.load(Ordering::SeqCst) == gen && !vis("main") && !vis(QUICK) {
             #[cfg(windows)]
-            block_win::trim_working_sets();
+            totality_win::trim_working_sets();
         }
     });
 }
@@ -138,8 +138,8 @@ pub fn show_quick(app: &AppHandle, query: Option<String>) {
     // first of all: the sound should follow the key press at once, not wait for the window work below
     #[cfg(windows)]
     if shell(app).sound_on() {
-        block_win::sound::set_volume(shell(app).sound_volume());
-        block_win::sound::play_open();
+        totality_win::sound::set_volume(shell(app).sound_volume());
+        totality_win::sound::play_open();
     }
     if let (Ok(cur), Ok(size)) = (app.cursor_position(), w.outer_size()) {
         let mon = app.monitor_from_point(cur.x, cur.y).ok().flatten().or_else(|| app.primary_monitor().ok().flatten());
@@ -157,7 +157,7 @@ pub fn show_quick(app: &AppHandle, query: Option<String>) {
     let _ = w.set_focus();
     #[cfg(windows)]
     if let Ok(h) = w.hwnd() {
-        block_win::force_foreground(h.0 as isize); // Windows often refuses plain focus requests from the background
+        totality_win::force_foreground(h.0 as isize); // Windows often refuses plain focus requests from the background
     }
     let _ = app.emit_to(QUICK, "quick:shown", json!({ "query": query }));
 }
@@ -196,7 +196,7 @@ fn register(app: &AppHandle, accel: &str) -> Result<(), String> {
     let sc: Shortcut = accel.parse().map_err(|_| format!("“{accel}” is not a valid shortcut. Use keys like Ctrl+Alt+Space."))?;
     let gs = app.global_shortcut();
     let previous = shell(app).hotkey.lock().unwrap().clone();
-    // Block has exactly one global hotkey: clear everything first, so an old one can never stay behind
+    // Totality has exactly one global hotkey: clear everything first, so an old one can never stay behind
     let _ = gs.unregister_all();
     match gs.register(sc) {
         Ok(()) => {
@@ -237,7 +237,7 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     #[cfg(windows)]
     for w in [Some(quick.clone()), handle.get_webview_window("main")].into_iter().flatten() {
         if let Ok(h) = w.hwnd() {
-            block_win::disable_system_menu(h.0 as isize);
+            totality_win::disable_system_menu(h.0 as isize);
         }
     }
     {
@@ -288,7 +288,7 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
             &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
         ],
     )?;
-    let mut tray = TrayIconBuilder::with_id("block").tooltip("Totality").menu(&menu).show_menu_on_left_click(false);
+    let mut tray = TrayIconBuilder::with_id("totality").tooltip("Totality").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
@@ -312,8 +312,8 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     // the sound device is opened now, so the first press of the hotkey is as quick as the later ones
     #[cfg(windows)]
     if shell(&handle).sound_on() {
-        block_win::sound::set_volume(shell(&handle).sound_volume());
-        std::thread::spawn(block_win::sound::warm_up);
+        totality_win::sound::set_volume(shell(&handle).sound_volume());
+        std::thread::spawn(totality_win::sound::warm_up);
     }
     // global hotkey
     let wanted = shell(&handle).wanted_hotkey();
@@ -346,21 +346,21 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
     Ok(())
 }
 
-/// A second launch first tries to hand its request to a running Block through the query pipe. The single-instance
+/// A second launch first tries to hand its request to a running Totality through the query pipe. The single-instance
 /// plugin's window message does not get from a normal process to an elevated one (Windows blocks it), the pipe does.
-/// True when a running Block took the request and this process should just exit.
+/// True when a running Totality took the request and this process should just exit.
 #[cfg(windows)]
 pub fn hand_over(launch: &Launch) -> bool {
     use serde_json::json;
     let req = match (&launch.search, launch.background) {
         (Some(q), _) => json!({"v": 1, "op": "show", "query": q}),
-        (None, true) => json!({"v": 1, "op": "status"}), // autostart while Block already runs: nothing to show
+        (None, true) => json!({"v": 1, "op": "status"}), // autostart while Totality already runs: nothing to show
         (None, false) => json!({"v": 1, "op": "showmain"}),
     };
-    block_win::pipe::request(block_service::api::PIPE_NAME, &req.to_string()).is_ok_and(|line| line.contains("\"ok\":true"))
+    totality_win::pipe::request(totality_service::api::PIPE_NAME, &req.to_string()).is_ok_and(|line| line.contains("\"ok\":true"))
 }
 
-/// A second launch (`Block.exe`, `Block.exe --search x`) reaches the running instance through this.
+/// A second launch (`Totality.exe`, `Totality.exe --search x`) reaches the running instance through this.
 /// (Reached when the pipe was not up yet; the single-instance plugin still guards the start.)
 pub fn second_launch(app: &AppHandle, launch: &Launch) {
     match &launch.search {
@@ -462,10 +462,10 @@ pub fn act_in_main(app: AppHandle, hit: Value, action: String) {
     let _ = app.emit_to("main", "main:act", json!({ "hit": hit, "action": action }));
 }
 
-/// Start the query endpoint (named pipe) for other programs: see `block-service/src/api.rs`.
+/// Start the query endpoint (named pipe) for other programs: see `totality-service/src/api.rs`.
 #[cfg(windows)]
-pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<block_win::pipe::PipeServer> {
-    use block_service::api::{Api, Hooks, PIPE_NAME};
+pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<totality_win::pipe::PipeServer> {
+    use totality_service::api::{Api, Hooks, PIPE_NAME};
     let (a1, a2, a3, a4) = (app.clone(), app.clone(), app.clone(), app.clone());
     let api = std::sync::Arc::new(Api::new(svc, Hooks {
         show_quick: Box::new(move |q| show_quick(&a1, q)),
@@ -477,7 +477,7 @@ pub fn start_query_endpoint(app: &AppHandle, svc: Service) -> Option<block_win::
             json!({"main_visible": vis("main"), "quick_visible": vis(QUICK), "quick_focused": focused})
         }),
     }));
-    block_win::pipe::serve(PIPE_NAME, std::sync::Arc::new(move |req| api.handle(req))).ok()
+    totality_win::pipe::serve(PIPE_NAME, std::sync::Arc::new(move |req| api.handle(req))).ok()
 }
 
 /// Register a new global hotkey (`Ctrl+Alt+Space`-style text). The error says why it could not be.
@@ -489,7 +489,7 @@ pub fn set_hotkey(app: AppHandle, accel: String) -> Result<(), String> {
 }
 
 /// Wait for the person to press a shortcut (the keys are read from Windows' raw keyboard input: the page never gets
-/// some of them, like Alt+Space). Block's own hotkey is released while waiting, because Windows gives a registered
+/// some of them, like Alt+Space). Totality's own hotkey is released while waiting, because Windows gives a registered
 /// hotkey's keys to its owner and nobody else would see them (so pressing the current shortcut again would do nothing).
 /// It comes back when nothing was chosen; `set_hotkey` keeps or restores it too. `null` when they pressed Escape or
 /// nothing came within 15 seconds.
@@ -505,7 +505,7 @@ pub async fn capture_hotkey(app: AppHandle) -> Option<String> {
         let gs = app.global_shortcut();
         let prev = shell(&app).hotkey.lock().unwrap().clone().and_then(|p| p.parse::<Shortcut>().ok());
         let _ = gs.unregister_all();
-        let r = tauri::async_runtime::spawn_blocking(|| block_win::hotkey_capture::capture(15)).await.ok().flatten();
+        let r = tauri::async_runtime::spawn_blocking(|| totality_win::hotkey_capture::capture(15)).await.ok().flatten();
         CAPTURING.store(false, Ordering::SeqCst);
         if r.is_none() {
             if let Some(p) = prev {
@@ -525,8 +525,8 @@ pub async fn capture_hotkey(app: AppHandle) -> Option<String> {
 pub fn preview_sound(app: AppHandle) {
     #[cfg(windows)]
     {
-        block_win::sound::set_volume(shell(&app).sound_volume());
-        block_win::sound::play_open();
+        totality_win::sound::set_volume(shell(&app).sound_volume());
+        totality_win::sound::play_open();
     }
     #[cfg(not(windows))]
     let _ = app;
@@ -536,7 +536,7 @@ pub fn preview_sound(app: AppHandle) {
 pub fn app_prefs(app: AppHandle) -> Value {
     let sh = shell(&app);
     #[cfg(windows)]
-    let autostart = block_win::autostart::autostart_enabled();
+    let autostart = totality_win::autostart::autostart_enabled();
     #[cfg(not(windows))]
     let autostart = false;
     json!({
@@ -556,7 +556,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        block_win::autostart::set_autostart(enabled, &exe).map_err(|e| format!("could not change start with Windows: {e}"))
+        totality_win::autostart::set_autostart(enabled, &exe).map_err(|e| format!("could not change start with Windows: {e}"))
     }
     #[cfg(not(windows))]
     {
@@ -565,7 +565,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Quick window launcher: apps, Settings pages, tools and Block's own commands that match the typed text.
+/// Quick window launcher: apps, Settings pages, tools and Totality's own commands that match the typed text.
 /// Commands marked plain `async` run on Tauri's few worker threads (one per core) and hold one for as long as they take;
 /// reading the Start menu can be slow, so this one runs on the blocking pool and cannot starve the search.
 #[tauri::command]
@@ -583,10 +583,10 @@ pub async fn launcher_icon(app: AppHandle, id: String) -> Result<tauri::ipc::Res
     bytes.map(tauri::ipc::Response::new).map_err(|e| e.message)
 }
 
-/// Launch an entry of the list. `block:...` entries are Block's own commands; everything else goes to Windows.
+/// Launch an entry of the list. `totality:...` entries are Totality's own commands; everything else goes to Windows.
 #[tauri::command(async)]
 pub fn launcher_run(app: AppHandle, id: String, admin: bool) -> Result<(), String> {
-    if let Some(cmd) = id.strip_prefix("block:") {
+    if let Some(cmd) = id.strip_prefix("totality:") {
         match cmd {
             "open" => {
                 hide_quick(&app);
@@ -599,14 +599,14 @@ pub fn launcher_run(app: AppHandle, id: String, admin: bool) -> Result<(), Strin
             }
             "rescan" => shell(&app).svc.rescan_all(),
             "quit" => quit_app(app.clone()),
-            _ => return Err(format!("unknown Block command {cmd}")),
+            _ => return Err(format!("unknown Totality command {cmd}")),
         }
         return Ok(());
     }
     shell(&app).svc.launcher_run(&id, admin).map_err(|e| e.message)
 }
 
-/// A folder named in run mode (`> C:\Users`, `> "D:\My Files"`, `> %APPDATA%`) as a hit for Block's own list; `None` when
+/// A folder named in run mode (`> C:\Users`, `> "D:\My Files"`, `> %APPDATA%`) as a hit for Totality's own list; `None` when
 /// the text is not a folder on a drive letter.
 fn folder_hit_for(text: &str) -> Option<Value> {
     let t = text.trim().trim_matches('"');
@@ -642,7 +642,7 @@ fn folder_hit_for(text: &str) -> Option<Value> {
     Some(json!({"location": format!("pc:{letter}:"), "path": parts.join("/"), "name": name, "is_dir": true}))
 }
 
-/// Run mode (`> text`): start exactly the typed text, like the Win+R dialog, except that a folder opens in Block's own
+/// Run mode (`> text`): start exactly the typed text, like the Win+R dialog, except that a folder opens in Totality's own
 /// list (Windows would hand it to Explorer).
 #[tauri::command(async)]
 pub fn launcher_run_text(app: AppHandle, text: String, admin: bool) -> Result<(), String> {

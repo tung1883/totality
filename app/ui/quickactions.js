@@ -2,7 +2,7 @@
    filters them, and what each key means while the list is open or closed. Plain logic with no page and no calls, so
    it is tested on its own: `tools/test-ui.ps1`. appshell.js draws the list and runs the actions. */
 (function (root) {
-  /* files Windows can start elevated (a .ps1 through PowerShell); kept the same as block-win's actions.rs */
+  /* files Windows can start elevated (a .ps1 through PowerShell); kept the same as totality-win's actions.rs */
   const ADMIN_EXT = ['exe', 'msi', 'bat', 'cmd', 'lnk', 'msc', 'cpl', 'ps1'];
   /* text files "Edit" opens (the file viewer shows the same ones as text) */
   const TEXT_EXT = 'txt md log json csv tsv xml yml yaml toml ini cfg conf rs js mjs ts tsx jsx py c h cpp hpp cs java go rb php sh bat cmd ps1 html htm css scss sql lua kt swift gitignore env reg'.split(' ');
@@ -16,14 +16,14 @@
   const changeActions = () => [a('rename', 'Rename', 'change'), a('moveto', 'Move to…', 'change'), a('copyto', 'Copy to…', 'change'), a('delete', 'Delete', 'change', true)];
 
   /* The actions of result `h`, in order. `env`: { pc (the item is on this PC), canPreview (the file viewer shows it),
-     folderPath (a launcher folder's real path, '' for This PC and the Recycle Bin), pinned (the folder is in Block's
+     folderPath (a launcher folder's real path, '' for This PC and the Recycle Bin), pinned (the folder is in Totality's
      sidebar) }. Actions that cannot apply are left out rather than shown greyed. */
   function actionsFor(h, env = {}) {
     if (!h) return [];
     if (h.launch) return launchActions(h, env);
     const pc = !!env.pc, ext = extOf(h.name), out = [];
     if (h.is_dir) {
-      out.push(a('block', 'Open in Totality', 'open'));
+      out.push(a('totality', 'Open in Totality', 'open'));
       if (pc) out.push(a('explorer', 'Open in Explorer', 'open'), a('terminal', 'Open terminal here', 'open'), a('terminaladmin', 'Open terminal here as administrator', 'open'));
       out.push(a('search', 'Search in this folder', 'look'));
       out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'));
@@ -31,7 +31,7 @@
       out.push(env.pinned ? a('unpin', "Remove from Totality's sidebar", 'more') : a('pin', "Add to Totality's sidebar", 'more'));
       if (pc) out.push(a('winmenu', 'Windows menu…', 'more'));
       out.push(a('props', 'Properties', 'more'));
-      out[0].kb = 'Enter'; // a folder's Enter opens it in Block
+      out[0].kb = 'Enter'; // a folder's Enter opens it in Totality
       return out;
     }
     out.push(a('open', 'Open', 'open'));
@@ -39,7 +39,7 @@
     if (pc) out.push(a('openwith', 'Open with…', 'open'));
     if (pc && TEXT_EXT.includes(ext)) out.push(a('edit', 'Edit', 'open'));
     if (env.canPreview) out.push(a('preview', 'Preview', 'look'));
-    out.push(a('block', 'Show in Totality', 'look'));
+    out.push(a('totality', 'Show in Totality', 'look'));
     if (pc) out.push(a('explorer', 'Show in Explorer', 'look'));
     if (pc && ext === 'lnk') out.push(a('target', "Open target's folder", 'look'));
     out.push(a('copypath', 'Copy path', 'copy'), a('copyname', 'Copy name', 'copy'), a('copydir', 'Copy folder path', 'copy'));
@@ -73,7 +73,7 @@
         if (!h.runText) break;
         out.push(a('open', 'Run', 'open'), a('admin', 'Run as administrator', 'open'));
         break;
-      default: // Block's own commands
+      default: // Totality's own commands
         out.push(a('open', 'Run', 'open'));
     }
     return out;
@@ -99,14 +99,14 @@
   function resolveShortcut(list, id) {
     const hit = list.find(x => x.id === id);
     if (hit) return hit;
-    return (id === 'open' || id === 'block') && list.length ? list[0] : null;
+    return (id === 'open' || id === 'totality') && list.length ? list[0] : null;
   }
 
   /* Which shortcut a key press is, if any. */
   function shortcutOf(k) {
     const key = String(k.key || '');
     if (key === 'F2' && !k.ctrl && !k.alt && !k.shift) return 'rename';
-    if (key === 'Enter' && !k.alt) return k.ctrl && k.shift ? 'admin' : k.ctrl ? 'block' : k.shift ? null : 'open';
+    if (key === 'Enter' && !k.alt) return k.ctrl && k.shift ? 'admin' : k.ctrl ? 'totality' : k.shift ? null : 'open';
     if (key === 'Enter' && k.alt && !k.ctrl && !k.shift) return 'props';
     if (key.toLowerCase() === 'c' && k.ctrl && !k.alt) return k.shift ? 'copyfile' : 'copypath';
     return null;

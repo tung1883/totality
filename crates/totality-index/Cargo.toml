@@ -1,0 +1,9 @@
+[package]
+name = "totality-index"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+totality-core = { path = "../totality-core" }
+memchr = "2"
+regex = "1"

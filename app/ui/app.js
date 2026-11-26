@@ -1,4 +1,4 @@
-/* Block front end. All filesystem work happens in Rust; this file only talks to it through
+/* Totality front end. All filesystem work happens in Rust; this file only talks to it through
    Tauri commands (invoke) and events (job:update, locations:changed). */
 const GB = 1024 ** 3, MB = 1024 ** 2, KB = 1024;
 const T = window.__TAURI__;
@@ -183,7 +183,7 @@ async function go(id, path, push = true) {
   if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
   await loadDir(); renderAll();
 }
-/* ---------- Recycle Bin: Block's own list, no hand-off to Explorer ---------- */
+/* ---------- Recycle Bin: Totality's own list, no hand-off to Explorer ---------- */
 async function openRecycleBin() {
   S.recycleView = true; S.sel.clear(); S.recSel = new Set(); S.recLast = null; renderTree(); renderAll();
   try { S.recycleItems = await call('list_recycle_bin'); } catch (e) { S.recycleItems = null; S.recycleErr = errText(e); }
@@ -367,7 +367,7 @@ document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.k
 const hitDir = h => h.path.split('/').slice(0, -1);
 /* open the folder that holds a result, with it selected (a folder result opens itself) */
 async function reveal(h) {
-  if (h.special === 'recycle') return openRecycleBin(); // from the quick window's shortcuts: Block's own Recycle Bin
+  if (h.special === 'recycle') return openRecycleBin(); // from the quick window's shortcuts: Totality's own Recycle Bin
   if (h.special) return; // This PC: the window is simply brought forward
   const parts = h.path.split('/');
   if (h.is_dir) { await go(h.location, parts); return; }
@@ -641,7 +641,7 @@ const folderPrevHtml = new Map();
 /* the 2 marks cloud keys made after previews worked there: an earlier build cached "no thumbnail" for every cloud picture */
 const thumbKey = (l, dir, e) => `${l.startsWith('cloud:') ? '2|' : ''}${l}|${dir}|${e.name}|${e.mtime}|${e.size}`;
 let idbP = null;
-const idb = () => idbP || (idbP = new Promise(res => { try { const r = indexedDB.open('block-thumbs', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } }));
+const idb = () => idbP || (idbP = new Promise(res => { try { const r = indexedDB.open('totality-thumbs', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } }));
 async function idbGet(k) { const d = await idb(); return d ? new Promise(res => { try { const q = d.transaction('t').objectStore('t').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } }) : null; }
 async function idbPut(k, v) { const d = await idb(); if (d) try { d.transaction('t', 'readwrite').objectStore('t').put(v, k); } catch (e) { } }
 /* [w u32][h u32][RGBA] from the shell -> image blob */
@@ -718,7 +718,7 @@ function fcardHtml(pos, f, r) {
 }
 /* Windows' thumbnail service can take very long or never answer at all (seen on a busy USB disk), and a thumbnail job
    holds one of only a few slots (pumpThumbs) while it waits: two stuck files used to leave the rest of a folder blank
-   until Block restarted. So every thumbnail call gets a time limit. A picture that Windows does not answer for in time
+   until Totality restarted. So every thumbnail call gets a time limit. A picture that Windows does not answer for in time
    is decoded here instead; anything that still runs out of time is not marked as failed, and is tried again when its
    tile comes back into view. (The stuck call itself keeps one background thread until Windows answers.) */
 const SHELL_WAIT = 5000, SHELL_WAIT_SLOW = 20000, READ_WAIT = 20000;
@@ -1143,10 +1143,10 @@ async function ctxMenu(x, y) {
   const m = $('#ctx'), sel = selEntries(), n = sel.length, one = n === 1 ? sel[0] : null, pc = isPc(S.view.loc);
   const it = (a, label, o = {}) => ({ a, label, ...o });
   const row = i => i === 'hr' ? '<hr>' : i.html ? i.html : `<div data-a="${i.a}" class="${i.dis ? 'dis' : ''}"><span>${i.bold ? `<b>${i.label}</b>` : i.label}</span>${i.kb ? `<span class="kb">${i.kb}</span>` : ''}</div>`;
-  /* Cut and Create shortcut come from Explorer's own list; they are pulled out of it and shown in Block's groups, as plain rows */
+  /* Cut and Create shortcut come from Explorer's own list; they are pulled out of it and shown in Totality's groups, as plain rows */
   const shItems = (shell && shell.items) || [];
   const pickVerb = v => shItems.find(i => i.verb === v && !(i.sub && i.sub.length) && !i.expand && !i.sep);
-  const cutI = n ? pickVerb('cut') : null, linkI = n ? pickVerb('link') : null; // Explorer's Cut is replaced by Block's own
+  const cutI = n ? pickVerb('cut') : null, linkI = n ? pickVerb('link') : null; // Explorer's Cut is replaced by Totality's own
   const plain = i => i ? [{ html: shellRow({ ...i, icon: null }) }] : [];
   let items;
   if (!n) items = [it('new', 'New folder'), it('paste', 'Paste', { kb: 'Ctrl+V', dis: !S.clip }), 'hr', it('selall', 'Select all', { kb: 'Ctrl+A' }), it('refresh', 'Refresh', { kb: 'F5' }), 'hr', it('props', 'Properties', { kb: 'Alt+Enter' })];
@@ -1292,7 +1292,7 @@ $('#renOk').onclick = doRename; $('#renCancel').onclick = () => $('#ovRename').c
 $('#renName').onkeydown = e => { if (e.key === 'Enter') doRename(); };
 /* ---------- Open with: the apps Windows suggests for a file type ----------
    Cached briefly per extension, only to avoid two calls firing at once (the submenu prefetch and the user opening
-   it right after). Not cached longer than that: the default can change outside Block too (Windows Settings), so
+   it right after). Not cached longer than that: the default can change outside Totality too (Windows Settings), so
    a stale answer must not survive past the moment that triggered this lookup. */
 const owCache = new Map();
 const OW_CACHE_MS = 2000;
@@ -1320,7 +1320,7 @@ async function openWithDialog(setDefault, at = { loc: S.view.loc, path: S.view.p
   } catch (e) { fail(e); return false; }
 }
 
-/* ---------- Block's own app picker ----------
+/* ---------- Totality's own app picker ----------
    mode 'open': open the file with the app picked (and, with the box ticked, make it the default);
    mode 'default': only make it the default for the file's type. Resolves true when something was done. */
 const OW = {};
@@ -1504,7 +1504,7 @@ async function openProps() {
       + (extra.length ? `<div class="pr-note" style="margin-top:6px">Also: ${extra.join(', ')}</div>` : '')
       + (d.editable ? '' : '<div class="pr-note" style="margin-top:6px">Can only be changed for files on this PC.</div>');
     document.querySelectorAll('#prAttrs input').forEach(i => i.onchange = () => { PR.set[i.dataset.attr] = i.checked; });
-    /* Details: Explorer's own list for items on this PC, else what Block knows */
+    /* Details: Explorer's own list for items on this PC, else what Totality knows */
     $('#prDetBody').innerHTML = d.props && d.props.length
       ? d.props.map(p => p.heading ? `<tr class="pr-h"><td colspan="2">${esc(p.label)}</td></tr>` : prRow(esc(p.label), esc(p.value))).join('')
       : prRow('Name', esc(one.name)) + prRow('Type', esc(kindOf(one))) + (one.is_dir ? '' : prRow('Size', prBytes(d.size || 0))) + prRow('Modified', esc(prWhen(d.modified))) + prRow('Location', esc(where))
@@ -1793,7 +1793,7 @@ function askDelete() {
   if (!S.sel.size) { toast('Select something first'); return; }
   const apfs = isApfs(S.view.loc), cloud = isCloudLoc(S.view.loc), names = [...S.sel];
   confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?',
-    cloud ? 'The selected items are moved to a .block-trash folder in this cloud account, so you can still get them back from there.' : apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
+    cloud ? 'The selected items are moved to a .totality-trash folder in this cloud account, so you can still get them back from there.' : apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
       try { await call('delete', { location: S.view.loc, path: pstr(S.view.path), names }); } catch (e) { return fail(e); }
       S.sel.clear(); await refreshAll(); toast('Deleted');
     });

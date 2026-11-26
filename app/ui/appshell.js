@@ -3,9 +3,9 @@
 
 /* ---------- quick search window ---------- */
 const hitFull = h => isPc(h.location) ? h.location.slice(3) + '\\' + h.path.replace(/\//g, '\\') : (loc(h.location)?.label || h.location) + ':/' + h.path;
-/* an app, a Settings page, a tool, a Block command or the run row (`> text`) */
-/* the folder shortcuts of the launcher (Downloads, Documents, Desktop, AppData, Startup, This PC, Recycle Bin) as a place in Block */
-/* 'C:\\Users\\x' as a place in Block's list (the shape reveal() takes), or null when it is not on a drive letter */
+/* an app, a Settings page, a tool, a Totality command or the run row (`> text`) */
+/* the folder shortcuts of the launcher (Downloads, Documents, Desktop, AppData, Startup, This PC, Recycle Bin) as a place in Totality */
+/* 'C:\\Users\\x' as a place in Totality's list (the shape reveal() takes), or null when it is not on a drive letter */
 function pcPlace(p) {
   const m = /^([A-Za-z]):[\\/]?(.*)$/.exec(String(p || '')); if (!m) return null;
   const parts = m[2].split(/[\\/]/).filter(Boolean);
@@ -36,10 +36,10 @@ async function quickLaunch(h, admin = false) {
 }
 async function quickOpen(h, how = 'open') {
   if (h.launch) return quickLaunch(h, how === 'admin');
-  if (h.is_dir && how === 'open') how = 'block'; // a folder opens in Block (Windows would hand it to Explorer)
+  if (h.is_dir && how === 'open') how = 'totality'; // a folder opens in Totality (Windows would hand it to Explorer)
   const dir = pstr(hitDir(h));
   try {
-    if (how === 'block') { await call('show_in_main', { hit: h }); return; }
+    if (how === 'totality') { await call('show_in_main', { hit: h }); return; }
     await call('open_item', { location: h.location, path: dir, name: h.name, with: false });
   } catch (e) { return fail(e); }
   call('hide_quick_window').catch(() => { });
@@ -83,7 +83,12 @@ function qaEnv(h) {
   };
 }
 /* how often each action was used on each kind of item (this PC only: kept in the page's storage, shared by both windows) */
-const USE_KEY = 'block.qa.use';
+const USE_KEY = 'totality.qa.use';
+try { // saved under the old name (Block), where "open in Block" was the action 'block'
+  const old = localStorage.getItem('block.qa.use');
+  if (old && !localStorage.getItem(USE_KEY)) localStorage.setItem(USE_KEY, old.split('"block"').join('"totality"'));
+  localStorage.removeItem('block.qa.use');
+} catch (e) { }
 function actionUse() { try { return JSON.parse(localStorage.getItem(USE_KEY) || '{}') || {}; } catch (e) { return {}; } }
 function noteActionUse(h, id) {
   if (id.startsWith('sh')) return; // the Windows menu's own entries change from item to item
@@ -213,7 +218,7 @@ async function runAction(id, h) {
         return pushLevel('Windows menu', QA.shellActions(r.items));
       }
       case 'open': return h.launch ? quickLaunch(h, false) : quickOpen(h, 'open');
-      case 'block': return h.launch ? quickLaunch(h, false) : quickOpen(h, 'block');
+      case 'totality': return h.launch ? quickLaunch(h, false) : quickOpen(h, 'totality');
       case 'admin':
         if (h.launch) return quickLaunch(h, true);
         await call('run_item_as_admin', { location: h.location, path: dir, name: h.name }); return hide();
@@ -258,7 +263,7 @@ if (QUICK) {
   const focusSearch = q => { const s = $('#search'); if (q) { s.value = q; onSearchInput(); } s.focus(); s.select(); };
   // shown again: start from the results, not from an action list left open last time
   T.event.listen('quick:shown', e => { if (QP) closePanel(); focusSearch(e.payload && e.payload.query); });
-  T.event.listen('sidebar:changed', async () => { S.quick = await call('quick_access').catch(() => S.quick); }); // for "Add to / Remove from Block's sidebar"
+  T.event.listen('sidebar:changed', async () => { S.quick = await call('quick_access').catch(() => S.quick); }); // for "Add to / Remove from Totality's sidebar"
   const current = () => S.results && S.results[S.rs.size ? Math.min(...S.rs) : 0];
   /* capture phase: these keys belong to the quick window, not to the page's own handlers. What each one does is decided
      by quickactions.js (keyEffect); this only carries it out. */
@@ -457,7 +462,7 @@ async function loadAbout() {
   });
 }
 $('#abAdmin').onclick = () => call('relaunch_admin').catch(fail);
-$('#abOpen').onclick = async () => { // Block's own folder, shown in Block
+$('#abOpen').onclick = async () => { // Totality's own folder, shown in Totality
   try { const hit = pcPlace(await call('data_folder')); if (!hit) return; $('#ovSettings').classList.remove('show'); await reveal(hit); } catch (e) { fail(e); }
 };
 $('#abCopy').onclick = async () => {

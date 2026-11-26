@@ -1,0 +1,22 @@
+[package]
+name = "totality-vera"
+version = "0.1.0"
+edition = "2021"
+description = "Reads and writes VeraCrypt volumes (container files, partitions) from the published format description"
+
+[dependencies]
+aes = "0.8"
+serpent = "0.5"
+twofish = "0.7"
+camellia = "0.1"
+kuznyechik = "0.8"
+sha2 = "0.10"
+whirlpool = "0.10"
+streebog = "0.10"
+blake2 = "0.10"
+hmac = "0.12"
+pbkdf2 = "0.12"
+crc32fast = "1"
+zeroize = "1"
+getrandom = "0.2"
+ripemd = "0.1"
