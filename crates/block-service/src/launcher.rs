@@ -132,13 +132,14 @@ const CATALOG: &[Row] = &[
     (T, "Calculator", "calc", "calc.exe", ""),
     (T, "Paint", "mspaint draw image editor", "mspaint.exe", ""),
     // Folders
-    (F, "This PC", "computer drives my computer", "shell:MyComputerFolder", ""),
-    (F, "Recycle Bin", "trash deleted files", "shell:RecycleBinFolder", ""),
-    (F, "Startup folder", "autostart shell:startup run at login", "shell:startup", ""),
-    (F, "AppData folder", "roaming appdata application data", "shell:appdata", ""),
-    (F, "Downloads folder", "downloads", "shell:Downloads", ""),
-    (F, "Documents folder", "documents my documents", "shell:Personal", ""),
-    (F, "Desktop folder", "desktop", "shell:Desktop", ""),
+    // shown with their plain names (the row already says "Folder"); "… folder" still finds them
+    (F, "This PC", "computer drives my computer folder", "shell:MyComputerFolder", ""),
+    (F, "Recycle Bin", "trash deleted files folder", "shell:RecycleBinFolder", ""),
+    (F, "Startup", "startup folder autostart shell:startup run at login", "shell:startup", ""),
+    (F, "AppData", "appdata folder roaming application data", "shell:appdata", ""),
+    (F, "Downloads", "downloads folder", "shell:Downloads", ""),
+    (F, "Documents", "documents folder my documents", "shell:Personal", ""),
+    (F, "Desktop", "desktop folder", "shell:Desktop", ""),
     // Block itself (handled by the app window, not launched through the shell)
     (B, "Open Block", "block file manager main window", "open", ""),
     (B, "Block settings", "block preferences hotkey index", "settings", ""),
@@ -456,6 +457,16 @@ mod tests {
     fn a_prefix_of_the_name_beats_a_word_in_the_aliases() {
         let n = names("power");
         assert!(n[0].starts_with("Power"), "{n:?}");
+    }
+
+    #[test]
+    fn folders_have_plain_names_and_are_still_found_as_folders() {
+        assert!(CATALOG.iter().filter(|r| r.0 == F).all(|r| !r.1.ends_with(" folder")), "a folder name still ends in \" folder\"");
+        assert_eq!(names("downloads")[0], "Downloads");
+        assert!(names("downloads folder").contains(&"Downloads".to_string()));
+        assert!(names("startup folder").contains(&"Startup".to_string()));
+        // the ids come from the target, so counts of earlier use still apply
+        assert!(resolve("folder:shell:Downloads").is_some());
     }
 
     #[test]
