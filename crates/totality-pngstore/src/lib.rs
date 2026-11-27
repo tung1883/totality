@@ -352,25 +352,71 @@ impl Remote for PngStoreRemote {
 
     fn trash(&mut self, names: &[String], base: &str, trash_rel: &str) -> Result<()> {
         let (base, trash) = (clean_rel(base)?, clean_rel(trash_rel)?);
-        let trash_dir = self.store_dir.join(".totality-trash").join(&trash);
-        std::fs::create_dir_all(&trash_dir)?;
-
+        let trash_dir = self.trash_dir(&trash);
         for name in names {
-            let remote_key = join(&base, name);
-            let ek = encode_key(&remote_key);
-            let prefix = format!("{ek}__");
-
-            let dir = std::fs::read_dir(&self.store_dir)?;
-            for entry in dir.flatten() {
-                let fname = entry.file_name().to_string_lossy().into_owned();
-                if fname.starts_with(&prefix) {
-                    let dst = trash_dir.join(&fname);
-                    let _ = std::fs::rename(entry.path(), dst);
-                }
-            }
+            move_key_files(&self.store_dir, &trash_dir, &encode_key(&join(&base, name)))?;
         }
         Ok(())
     }
+}
+
+impl PngStoreRemote {
+    fn trash_dir(&self, trash_rel: &str) -> PathBuf {
+        self.store_dir.join(".totality-trash").join(trash_rel)
+    }
+
+    /// Bring the item `key` (its full path in the store) back from the trash folder it went to.
+    pub fn restore(&self, key: &str, trash_rel: &str) -> Result<()> {
+        let (ek, from) = (encode_key(&clean_rel(key)?), self.trash_dir(&clean_rel(trash_rel)?));
+        if !key_files(&self.store_dir, &ek)?.is_empty() {
+            return Err(Error::apfs("an item with that name is there again; move or rename it first"));
+        }
+        if move_key_files(&from, &self.store_dir, &ek)? == 0 {
+            return Err(Error::apfs("it is no longer in the trash"));
+        }
+        let _ = std::fs::remove_dir(from); // only when empty
+        Ok(())
+    }
+
+    /// Delete the item `key` from the trash folder it went to, for good.
+    pub fn erase(&self, key: &str, trash_rel: &str) -> Result<()> {
+        let (ek, from) = (encode_key(&clean_rel(key)?), self.trash_dir(&clean_rel(trash_rel)?));
+        for f in key_files(&from, &ek)? {
+            std::fs::remove_file(from.join(f))?;
+        }
+        let _ = std::fs::remove_dir(from);
+        Ok(())
+    }
+}
+
+/// The files in `dir` that hold the item with this encoded key: its own chunks, and for a folder those of everything in it.
+fn key_files(dir: &Path, encoded_key: &str) -> Result<Vec<String>> {
+    if encoded_key.is_empty() {
+        return Err(Error::apfs("no item named"));
+    }
+    let (own, below) = (format!("{encoded_key}__"), format!("{encoded_key}%2F"));
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in rd {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&own) || name.starts_with(&below) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
+fn move_key_files(from: &Path, to: &Path, encoded_key: &str) -> Result<usize> {
+    let files = key_files(from, encoded_key)?;
+    std::fs::create_dir_all(to)?;
+    for f in &files {
+        std::fs::rename(from.join(f), to.join(f))?;
+    }
+    Ok(files.len())
 }
 
 /// One level listing — used by the service's `list_dir` handler.
@@ -489,4 +535,33 @@ pub fn build_cloud_remote(
     };
 
     Ok(CloudPngStoreRemote::new(db, provider))
+}
+
+#[cfg(test)]
+mod trash_tests {
+    use super::*;
+
+    #[test]
+    fn files_and_folders_go_to_the_trash_and_come_back() {
+        let dir = std::env::temp_dir().join(format!("totality-png-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |key: &str| std::fs::write(dir.join(format!("{}__0.png", encode_key(key))), key).unwrap();
+        let has = |key: &str| dir.join(format!("{}__0.png", encode_key(key))).exists();
+        for k in ["a/file", "a/folder/x", "a/folder/y/z", "a/folder2/keep", "a/file2"] {
+            put(k);
+        }
+        let mut store = PngStoreRemote::new(dir.clone());
+        store.trash(&["file".into(), "folder".into()], "a", ".totality-trash/s1").unwrap();
+        assert!(!has("a/file") && !has("a/folder/x") && !has("a/folder/y/z"));
+        assert!(has("a/folder2/keep") && has("a/file2"), "names that only start the same stay");
+        put("a/file");
+        assert!(store.restore("a/file", ".totality-trash/s1").is_err(), "never over a newer item");
+        std::fs::remove_file(dir.join(format!("{}__0.png", encode_key("a/file")))).unwrap();
+        store.restore("a/folder", ".totality-trash/s1").unwrap();
+        assert!(has("a/folder/x") && has("a/folder/y/z") && !has("a/file"));
+        store.erase("a/file", ".totality-trash/s1").unwrap();
+        assert!(store.restore("a/file", ".totality-trash/s1").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
