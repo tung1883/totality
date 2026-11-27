@@ -64,11 +64,13 @@ impl VolLock {
     }
 
     /// Open an APFS volume on `dev`, with its read-only view. Also returns the number of blocks rolled back.
-    pub fn apfs<D: BlockDevice + Send + 'static>(dev: D, journal: impl Into<PathBuf>, writable: bool, trash: PathBuf) -> Result<(VolLock, usize)> {
+    /// `vault`: deletions stay inside the volume.
+    pub fn apfs<D: BlockDevice + Send + 'static>(dev: D, journal: impl Into<PathBuf>, writable: bool, trash: PathBuf, vault: bool) -> Result<(VolLock, usize)> {
         let journal = journal.into();
         let dev = SharedDevice::new(dev);
         let reader = dev.read_only();
-        let (s, restored) = Session::open(dev, &journal, writable, trash.clone())?;
+        let (mut s, restored) = Session::open(dev, &journal, writable, trash.clone())?;
+        s.trash_inside = vault;
         let view = SnapshotView::new(reader, s.gate.clone(), journal, trash);
         let mut v = VolLock::new(Box::new(s));
         v.view = Some(Mutex::new(Box::new(view)));
@@ -127,12 +129,12 @@ mod tests {
     use totality_fs::FsKind;
     use totality_sync::Remote;
 
-    fn vault(kind: FsKind, dir: &std::path::Path) -> Arc<VolLock> {
+    fn vault(kind: FsKind) -> Arc<VolLock> {
         let mut mem = std::io::Cursor::new(vec![0u8; 32 << 20]);
         totality_fs::format(&mut mem, kind, 32 << 20, "T").unwrap();
         mem.set_position(0);
         let fs = totality_fs::open(Box::new(mem), true).unwrap();
-        Arc::new(VolLock::new(Box::new(FsVol::new(fs, true, dir.join("trash"), "t".into()))))
+        Arc::new(VolLock::new(Box::new(FsVol::new(fs, true, "t".into()))))
     }
 
     /// A copy into a vault hands the volume to a waiting reader between files, and between chunks on the way out.
@@ -147,7 +149,7 @@ mod tests {
             for (n, _) in &names {
                 std::fs::write(dir.join("src").join(n), &data).unwrap();
             }
-            let vol = vault(kind, &dir);
+            let vol = vault(kind);
 
             let reader = std::cell::RefCell::new(None);
             let progress = |p: &ProgressInfo| {

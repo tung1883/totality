@@ -132,14 +132,17 @@ fn transfers_in_every_direction() {
     assert_eq!(r["phase"], "done", "{r}");
     assert_eq!(std::fs::read(env.dir.join("pcpc/proj/a.txt")).unwrap(), b"alpha");
 
-    // delete on APFS keeps a copy on the PC, then removes it
+    // delete on a Mac disk moves into the disk's own trash: no copy on the PC, listed, and can come back
     env.svc.delete(&id1, "in", &["proj".into(), "single.txt".into()]).unwrap();
     assert_eq!(names(&env, &dst), ["proj (2)"]);
-    let kept: Vec<_> = std::fs::read_dir(env.dir.join("app/disk-trash")).unwrap().collect();
-    assert_eq!(kept.len(), 1);
-    let stamp = kept[0].as_ref().unwrap().path();
-    assert_eq!(std::fs::read(stamp.join("proj/sub/b.bin")).unwrap().len(), 300_000);
-    assert_eq!(std::fs::read(stamp.join("single.txt")).unwrap(), b"single");
+    assert!(!env.dir.join("app/disk-trash").exists());
+    let listed = env.svc.app_trash();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    for item in listed {
+        env.svc.app_trash_restore(item["app_id"].as_u64().unwrap()).unwrap();
+    }
+    assert_eq!(env.svc.read_bytes(&id1, "in/proj/sub/b.bin", 1 << 20).unwrap().len(), 300_000);
+    assert_eq!(env.svc.read_bytes(&id1, "in/single.txt", 100).unwrap(), b"single");
 
     // new folder on both kinds
     env.svc.new_folder(&id1, "in", "fresh").unwrap();

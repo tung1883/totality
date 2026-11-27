@@ -433,6 +433,21 @@ fn recycle_bin_delete(s: St, name: String, original: String, deleted: Option<i64
 }
 
 #[tauri::command(async)]
+fn trash_restore(s: St, id: u64) -> SResult<()> {
+    s.svc.app_trash_restore(id)
+}
+
+#[tauri::command(async)]
+fn trash_erase(s: St, id: u64) -> SResult<()> {
+    s.svc.app_trash_erase(id)
+}
+
+#[tauri::command(async)]
+fn delete_note(s: St, location: String) -> String {
+    s.svc.delete_note(&location)
+}
+
+#[tauri::command(async)]
 fn recycle_item_thumbnail(s: St, name: String, original: String, deleted: Option<i64>) -> SResult<tauri::ipc::Response> {
     s.svc.recycle_item_thumbnail(&name, &original, deleted).map(tauri::ipc::Response::new)
 }
@@ -686,6 +701,9 @@ fn main() {
             recycle_bin_restore,
             recycle_bin_delete,
             recycle_item_thumbnail,
+            trash_restore,
+            trash_erase,
+            delete_note,
             shell_menu_items,
             shell_menu_expand,
             file_users,

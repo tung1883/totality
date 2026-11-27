@@ -8,6 +8,7 @@ pub mod cmdline;
 mod content;
 mod fsvol;
 mod vollock;
+mod trash;
 use vollock::VolLock;
 pub mod launcher;
 pub mod veraops;
@@ -206,6 +207,13 @@ pub trait Vol: Send {
     fn as_fs(&mut self) -> Option<&mut fsvol::FsVol> {
         None
     }
+    /// Move items to free paths inside the volume, creating the folders on the way. A Mac volume does it all or
+    /// nothing; a plain filesystem one item after another.
+    fn relocate(&mut self, moves: &[(String, String)]) -> totality_core::Result<()>;
+    /// The folder a Mac volume keeps deleted items in (made when missing), for the owner of `item`.
+    fn mac_trash(&mut self, _item: &str) -> totality_core::Result<String> {
+        Err(Error::unsupported("this volume has no Mac trash"))
+    }
     /// Rename or move inside the volume; `None` when this kind of volume cannot.
     fn rename(&mut self, _from: &str, _to: &str) -> Option<totality_core::Result<()>> {
         None
@@ -241,6 +249,12 @@ impl<D: BlockDevice + Send + 'static> Vol for Session<D> {
     }
     fn read_bytes(&mut self, rel: &str, max: u64) -> totality_core::Result<Vec<u8>> {
         Session::read_bytes(self, rel, max)
+    }
+    fn relocate(&mut self, moves: &[(String, String)]) -> totality_core::Result<()> {
+        Session::move_many(self, moves)
+    }
+    fn mac_trash(&mut self, item: &str) -> totality_core::Result<String> {
+        Session::trash_folder(self, item)
     }
 }
 
@@ -663,6 +677,8 @@ struct Inner {
     cloud_auth: Mutex<Option<CancelToken>>,
     /// `rclone config providers`, read once
     cloud_providers: Mutex<Option<Value>>,
+    /// one change of the list of deleted items at a time (see `trash.rs`)
+    trash_list: Mutex<()>,
     /// accounts shown as disks: (remote name, label, provider type); cleared whenever accounts change
     cloud_disks: Mutex<Option<Vec<(String, String, String)>>>,
     /// a background `rclone config dump` is running to refresh `cloud_disks`
@@ -712,6 +728,7 @@ impl Service {
                 dir_roots: Mutex::new(HashMap::new()),
                 next_job: AtomicU64::new(1),
                 cloud_auth: Mutex::new(None),
+                trash_list: Mutex::new(()),
                 cloud_providers: Mutex::new(None),
                 cloud_disks: Mutex::new(None),
                 cloud_loading: std::sync::atomic::AtomicBool::new(false),
@@ -1447,13 +1464,13 @@ impl Service {
             Loc::Vera => return Err(ServiceError::new("NeedsPassword", "This vault needs its password to open.")),
             Loc::Image(p) => {
                 let dev = FileDevice::open(&p, writable)?;
-                VolLock::apfs(dev, format!("{p}.undo"), writable, trash)?
+                VolLock::apfs(dev, format!("{p}.undo"), writable, trash, false)?
             }
             #[cfg(windows)]
             Loc::Disk(d, p) => {
                 let dev = totality_win::RawDevice::open(d, p, writable)?;
                 let _ = std::fs::create_dir_all(totality_win::app_dir());
-                VolLock::apfs(dev, totality_win::disk_journal(d), writable, trash)?
+                VolLock::apfs(dev, totality_win::disk_journal(d), writable, trash, false)?
             }
             #[cfg(not(windows))]
             Loc::Disk(..) => return Err(ServiceError::new("Apfs", "disk access is Windows-only")),
@@ -1526,13 +1543,13 @@ impl Service {
             let dev = VeraDev { vol, bs: 4096 };
             let journal = self.inner.dir.join("vera").join(format!("{ident}.undo"));
             let _ = std::fs::create_dir_all(self.inner.dir.join("vera"));
-            let (v, _) = VolLock::apfs(dev, journal, writable, self.trash_dir())?;
+            let (v, _) = VolLock::apfs(dev, journal, writable, self.trash_dir(), true)?;
             (v, "APFS".into())
         } else {
             let fs = totality_fs::open(Box::new(totality_vera::VolStream::new(vol)), writable).map_err(|e| ServiceError::new("Unsupported", format!("The volume unlocked, but {e}")))?;
             let kind = fs.kind().to_string();
             let writable = writable && fs.writable();
-            (VolLock::new(Box::new(fsvol::FsVol::new(fs, writable, self.trash_dir(), ident))), kind)
+            (VolLock::new(Box::new(fsvol::FsVol::new(fs, writable, ident))), kind)
         };
         self.vera_add(path)?;
         self.inner.vols.lock().unwrap().insert(id.clone(), Arc::new(inner));
@@ -2173,7 +2190,11 @@ impl Service {
     pub fn recycle_bin_status(&self) -> SResult<Value> {
         #[cfg(windows)]
         {
-            let (count, size) = totality_win::shell::recycle_bin_status().unwrap_or((0, 0));
+            let (mut count, mut size) = totality_win::shell::recycle_bin_status().unwrap_or((0, 0));
+            for i in self.app_trash() {
+                count += 1;
+                size += i["size"].as_u64().unwrap_or(0);
+            }
             Ok(json!({"count": count, "size": size}))
         }
         #[cfg(not(windows))]
@@ -2188,7 +2209,10 @@ impl Service {
         #[cfg(windows)]
         {
             let items = totality_win::shell::list_recycle_bin().map_err(|m| ServiceError::new("Io", m))?;
-            Ok(json!(items.into_iter().map(|i| json!({"name": i.name, "original": i.original, "deleted": i.deleted, "is_dir": i.is_dir})).collect::<Vec<_>>()))
+            let mut all: Vec<Value> = items.into_iter().map(|i| json!({"name": i.name, "original": i.original, "deleted": i.deleted, "is_dir": i.is_dir})).collect();
+            all.extend(self.app_trash()); // what was deleted from disks, vaults, accounts and stores
+            all.sort_by_key(|i| std::cmp::Reverse(i["deleted"].as_i64().unwrap_or(0)));
+            Ok(json!(all))
         }
         #[cfg(not(windows))]
         {
@@ -2267,21 +2291,7 @@ impl Service {
             }
             Loc::Swarm => {
                 let base = clean_rel(path)?;
-                self.swarm_remote(location)?.tree("").map_err(ServiceError::from)?; // validate accessible
-                let db_path = {
-                    let name = location.strip_prefix(totality_swarm::PREFIX).unwrap_or("");
-                    let cfg = self.get_settings();
-                    let db = cfg.pointer("/swarm/accounts")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(name)))
-                        .and_then(|o| o.get("db_path").and_then(Value::as_str))
-                        .unwrap_or("swarm/default.db")
-                        .to_string();
-                    db
-                };
-                let db = totality_swarm::ManifestDb::open(&self.inner.dir.join(&db_path))?;
-                db.move_prefix(&join(&base, old), &join(&base, new))?;
-                Ok(())
+                self.swarm_move(location, &join(&base, old), &join(&base, new))
             }
             _ => {
                 let base = clean_rel(path)?;
@@ -2297,6 +2307,21 @@ impl Service {
                 }
             }
         }
+    }
+
+    fn swarm_move(&self, location: &str, from: &str, to: &str) -> SResult<()> {
+        self.swarm_remote(location)?.tree("").map_err(ServiceError::from)?; // validate accessible
+        let name = location.strip_prefix(totality_swarm::PREFIX).unwrap_or("");
+        let cfg = self.get_settings();
+        let db_path = cfg
+            .pointer("/swarm/accounts")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(name)))
+            .and_then(|o| o.get("db_path").and_then(Value::as_str))
+            .unwrap_or("swarm/default.db");
+        let db = totality_swarm::ManifestDb::open(&self.inner.dir.join(db_path))?;
+        db.move_prefix(from, to)?;
+        Ok(())
     }
 
     /// File count and total bytes of the given items (folders counted recursively).
@@ -2532,7 +2557,7 @@ impl Service {
         }
     }
 
-    /// Delete. PC: to the Recycle Bin. APFS: a copy of every file is kept in the disk-trash folder first.
+    /// Delete: into the trash of the place the items are in (see `trash.rs` for what that is).
     pub fn delete(&self, location: &str, path: &str, names: &[String]) -> SResult<()> {
         match parse_loc(location)? {
             Loc::Pc(drive) => {
@@ -2555,53 +2580,7 @@ impl Service {
                     Ok(())
                 }
             }
-            Loc::Cloud => {
-                // kept in a dated folder of the same account, so a mistaken delete can be undone from the cloud
-                let rc = self.cloud_remote(location)?;
-                let r = rc.move_to_trash(&clean_rel(path)?, names, &format!(".totality-trash/{}", totality_sync::stamp_now()));
-                self.cloud_refresh(location);
-                Ok(r?)
-            }
-            Loc::PngStore => {
-                let mut store = self.pngstore_remote(location)?;
-                let base = clean_rel(path)?;
-                let r = store.trash(names, &base, &format!(".totality-trash/{}", totality_sync::stamp_now()));
-                self.pngstore_refresh(location);
-                Ok(r?)
-            }
-            Loc::Swarm => {
-                let mut remote = self.swarm_remote(location)?;
-                let base = clean_rel(path)?;
-                let r = remote.trash(names, &base, &format!(".totality-trash/{}", totality_sync::stamp_now()));
-                self.swarm_refresh(location);
-                Ok(r?)
-            }
-            _ => {
-                let vol = self.vol(location)?;
-                let writing = vol.write_turn();
-                let mut vol = vol.lock().unwrap();
-                if !vol.writable() {
-                    return Err(Error::ReadOnly.into());
-                }
-                let base = clean_rel(path)?;
-                // expand folders to the files inside, so the PC keeps a copy of everything
-                let mut keep: Vec<String> = Vec::new();
-                for n in names {
-                    keep.push(n.clone());
-                    if is_dir_in(vol.as_mut(), &base, n)? {
-                        let sub = vol.tree(&join(&base, n))?;
-                        keep.extend(sub.values().map(|e| join(n, &e.name)));
-                    }
-                }
-                let stamp = totality_sync::stamp_now();
-                let keep_dir = self.trash_dir().join(&stamp);
-                vol.remote().pull(&keep, &keep_dir, &base, &BTreeMap::new(), &NoProgress, &CancelToken::new())?;
-                vol.remote().delete(names, &base)?;
-                drop(vol);
-                drop(writing);
-                self.index_refresh(location, names.iter().map(|n| join(&base, n)).collect());
-                Ok(())
-            }
+            _ => self.delete_elsewhere(location, path, names),
         }
     }
 
@@ -2618,6 +2597,11 @@ impl Service {
     }
 
     // -- transfers -----------------------------------------------------------------------------------
+    /// Is the job with this number still working?
+    pub fn is_running(&self, job: u64) -> bool {
+        self.inner.jobs.lock().unwrap().contains_key(&job)
+    }
+
     pub fn cancel(&self, job: u64) {
         if let Some(t) = self.inner.jobs.lock().unwrap().get(&job) {
             t.cancel();

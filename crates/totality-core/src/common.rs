@@ -11,6 +11,7 @@ pub const IGNORE_NAMES: &[&str] = &[
     ".Spotlight-V100",
     ".fseventsd",
     ".Trashes",
+    ".totality-trash",
     ".TemporaryItems",
     ".totality-sync-trash",
     "System Volume Information",

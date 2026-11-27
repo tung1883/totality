@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 pub struct FsVol {
     fs: Box<dyn Fs>,
     writable: bool,
-    trash: PathBuf,
     ident: String,
     inos: HashMap<u64, String>,
     next: u64,
@@ -28,10 +27,10 @@ fn entry(e: &FsEntry, path: &str) -> Entry {
 }
 
 impl FsVol {
-    pub fn new(fs: Box<dyn Fs>, writable: bool, trash: PathBuf, ident: String) -> FsVol {
+    pub fn new(fs: Box<dyn Fs>, writable: bool, ident: String) -> FsVol {
         let mut inos = HashMap::new();
         inos.insert(totality_core::ROOT_INO, String::new());
-        FsVol { fs, writable, trash, ident, inos, next: totality_core::ROOT_INO + 1 }
+        FsVol { fs, writable, ident, inos, next: totality_core::ROOT_INO + 1 }
     }
 
     #[allow(dead_code)]
@@ -59,6 +58,38 @@ impl FsVol {
             }
         }
         Ok(())
+    }
+
+    /// Move a file or folder to a path that is free, creating the folders on the way.
+    pub fn move_to(&mut self, from: &str, to: &str) -> Result<()> {
+        self.need_write()?;
+        let (from, to) = (clean_rel(from)?, clean_rel(to)?);
+        if from.is_empty() || to.is_empty() || key(&to).to_lowercase().starts_with(&format!("{}/", key(&from).to_lowercase())) {
+            return Err(Error::apfs("a folder cannot be moved into itself"));
+        }
+        let Some(e) = io(self.fs.stat(&from))? else { return Err(Error::apfs(format!("{from} not found"))) };
+        if io(self.fs.stat(&to))?.is_some() {
+            return Err(Error::apfs(format!("{to} already exists")));
+        }
+        self.ensure_dirs(to.rsplit_once('/').map_or("", |x| x.0))?;
+        // FAT: moving a folder to another parent would leave its ".." entry pointing at the old one, so there the
+        // folder is made anew and its files are moved one by one
+        let r = if e.is_dir && self.fs.kind().starts_with("FAT") { self.move_tree(&from, &to) } else { io(self.fs.rename(&from, &to)) };
+        let flushed = io(self.fs.flush());
+        r.and(flushed)
+    }
+
+    fn move_tree(&mut self, from: &str, to: &str) -> Result<()> {
+        io(self.fs.mkdir(to))?;
+        for k in io(self.fs.list(from))? {
+            let (a, b) = (join(from, &k.name), join(to, &k.name));
+            if k.is_dir {
+                self.move_tree(&a, &b)?;
+            } else {
+                io(self.fs.rename(&a, &b))?;
+            }
+        }
+        io(self.fs.remove(from))
     }
 
     fn remove_all(&mut self, path: &str) -> Result<()> {
@@ -127,6 +158,10 @@ impl Vol for FsVol {
 
     fn identity(&mut self) -> (String, u64) {
         (self.ident.clone(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_secs().max(1)))
+    }
+
+    fn relocate(&mut self, moves: &[(String, String)]) -> Result<()> {
+        moves.iter().try_for_each(|(from, to)| self.move_to(from, to))
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Option<Result<()>> {
@@ -229,24 +264,13 @@ impl Remote for FsVol {
         last
     }
 
+    /// Deleted items stay inside the vault, in `trash_rel`.
     fn trash(&mut self, names: &[String], base: &str, trash_rel: &str) -> Result<()> {
-        let base = clean_rel(base)?;
-        let keep = clean_rel(trash_rel)?.split('/').fold(self.trash.clone(), |p, c| p.join(c));
-        let tree = Remote::tree(self, &base)?;
-        let mut files = Vec::new();
+        let (base, to) = (clean_rel(base)?, clean_rel(trash_rel)?);
         for n in names {
-            let k = key(n);
-            match tree.get(&k) {
-                Some(e) if e.is_dir() => {
-                    let pre = format!("{k}/");
-                    files.extend(tree.iter().filter(|(p, e)| p.starts_with(&pre) && !e.is_dir()).map(|(_, e)| e.name.clone()));
-                }
-                Some(_) => files.push(n.clone()),
-                None => {}
-            }
+            self.move_to(&join(&base, n), &join(&to, n))?;
         }
-        Remote::pull(self, &files, &keep, &base, &BTreeMap::new(), &totality_core::session::NoProgress, &CancelToken::new())?;
-        Remote::delete(self, names, &base)
+        Ok(())
     }
 }
 

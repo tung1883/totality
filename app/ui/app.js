@@ -231,14 +231,25 @@ async function openRecycleBin() {
 async function recycleAction(item, verb) {
   const run = async () => {
     try {
-      await call(verb === 'undelete' ? 'recycle_bin_restore' : 'recycle_bin_delete', { name: item.name, original: item.original, deleted: item.deleted });
+      await binCall(item, verb);
     } catch (e) { fail(e); }
     S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin);
     renderTree();
     if (S.recycleView) openRecycleBin();
   };
   if (verb === 'undelete') return run();
-  confirmDlg('Delete "' + item.name + '" forever?', 'This item is already in the Recycle Bin - deleting it here cannot be undone.', 'Delete forever', run);
+  confirmDlg(binRemoveTitle([item]), binRemoveText([item]), item.provider ? 'Remove from list' : 'Delete forever', run);
+}
+/* an item is either Windows' own, or one Totality put in a disk's, vault's or account's trash (it has an app_id) */
+function binCall(item, verb) {
+  if (item.app_id != null) return call(verb === 'undelete' ? 'trash_restore' : 'trash_erase', { id: item.app_id });
+  return call(verb === 'undelete' ? 'recycle_bin_restore' : 'recycle_bin_delete', { name: item.name, original: item.original, deleted: item.deleted });
+}
+const binRemoveTitle = items => items.every(i => i.provider) ? 'Remove from this list?' : items.length === 1 ? 'Delete "' + items[0].name + '" forever?' : 'Delete ' + items.length + ' items forever?';
+function binRemoveText(items) {
+  const theirs = items.filter(i => i.provider).length;
+  if (theirs === items.length) return 'This only removes it from this list. It stays in the trash of the cloud service until you empty that on its website or app.';
+  return 'Deleting here cannot be undone.' + (theirs ? ' Items in a cloud service’s own trash are only removed from this list.' : '');
 }
 /* The column header is its own strip above the scroller, so a row can never slide underneath it. Both tables use
    fixed layout and the same <colgroup> (0 = take the remaining width), which keeps header and rows aligned. */
@@ -259,7 +270,8 @@ function renderRecycleList() {
   let empty = '';
   if (!items) empty = `<div class="msg">${esc(S.recycleErr || 'Could not read the Recycle Bin.')}</div>`;
   else if (!items.length) empty = `<div class="empty">The Recycle Bin is empty.</div>`;
-  const actions = i => `<button class="btn sm" data-act="undelete" data-ri="${i}">Restore</button> <button class="btn sm danger" data-act="delete" data-ri="${i}">Delete forever</button>`;
+  const actions = i => items[i].provider ? `<span class="m" title="Restore it on the service's website or app">In the service's trash</span> <button class="btn sm" data-act="delete" data-ri="${i}">Remove from list</button>`
+    : `<button class="btn sm" data-act="undelete" data-ri="${i}">Restore</button> <button class="btn sm danger" data-act="delete" data-ri="${i}">Delete forever</button>`;
   if (S.grid) {
     const tiles = (items || []).map((it, i) => `<div class="row tile" data-ri="${i}" title="${esc(it.name)}">
       <span class="th ri-pic pic" data-ri="${i}">${it.is_dir ? folderIc() : fileIc()}</span><span class="cap">${esc(it.name)}</span></div>`).join('');
@@ -313,7 +325,7 @@ function watchRecycleThumbs(items) {
       if (!e.isIntersecting) return;
       obs.unobserve(e.target);
       const it = items[+e.target.dataset.ri];
-      if (!it) return;
+      if (!it || it.app_id != null) return;
       try {
         const blob = await rgbaBlob(await call('recycle_item_thumbnail', { name: it.name, original: it.original, deleted: it.deleted }));
         e.target.innerHTML = icoImg(URL.createObjectURL(blob));
@@ -1290,7 +1302,7 @@ $('#list').oncontextmenu = e => {
 };
 function recycleCtxMenu(x, y, item) {
   const m = $('#ctx');
-  m.innerHTML = `<div data-a="undelete"><span>Restore</span></div><div data-a="delete"><span>Delete forever</span></div>`;
+  m.innerHTML = item.provider ? `<div data-a="delete"><span>Remove from list</span></div>` : `<div data-a="undelete"><span>Restore</span></div><div data-a="delete"><span>Delete forever</span></div>`;
   m.style.display = 'block'; m.style.left = Math.min(x, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(y, innerHeight - m.offsetHeight - 6)) + 'px';
   m.onclick = e => {
     const d = e.target.closest('div[data-a]'); if (!d) return;
@@ -1821,24 +1833,25 @@ function confirmDlg(title, body, yes, cb) {
 function recycleDeleteSelected() {
   const items = [...(S.recSel || [])].sort((a, b) => a - b).map(i => S.recycleItems?.[i]).filter(Boolean);
   if (!items.length) { toast('Select something first'); return; }
-  confirmDlg(items.length === 1 ? 'Delete "' + items[0].name + '" forever?' : 'Delete ' + items.length + ' items forever?', 'These items are already in the Recycle Bin - deleting them here cannot be undone.', 'Delete forever', async () => {
+  confirmDlg(binRemoveTitle(items), binRemoveText(items), items.every(i => i.provider) ? 'Remove from list' : 'Delete forever', async () => {
     for (const it of items) {
-      try { await call('recycle_bin_delete', { name: it.name, original: it.original, deleted: it.deleted }); } catch (e) { fail(e); break; }
+      try { await binCall(it, 'delete'); } catch (e) { fail(e); break; }
     }
     S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin);
     renderTree();
     if (S.recycleView) openRecycleBin();
   });
 }
-function askDelete() {
+async function askDelete() {
   if (S.recycleView) return recycleDeleteSelected();
   if (!S.sel.size) { toast('Select something first'); return; }
-  const apfs = isApfs(S.view.loc), cloud = isCloudLoc(S.view.loc), names = [...S.sel];
-  confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?',
-    cloud ? 'The selected items are moved to a .totality-trash folder in this cloud account, so you can still get them back from there.' : apfs ? 'A copy of every file is kept on this PC first (in the app’s disk-trash folder), then it is removed from the disk.' : 'The selected items are moved to the Recycle Bin.', 'Delete', async () => {
-      try { await call('delete', { location: S.view.loc, path: pstr(S.view.path), names }); } catch (e) { return fail(e); }
-      S.sel.clear(); await refreshAll(); toast('Deleted');
-    });
+  const names = [...S.sel], at = { location: S.view.loc, path: pstr(S.view.path) };
+  let note; try { note = await call('delete_note', { location: at.location }); } catch (e) { return fail(e); }
+  if (at.location !== S.view.loc || at.path !== pstr(S.view.path)) return; // the user went elsewhere meanwhile
+  confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?', note, 'Delete', async () => {
+    try { await call('delete', { ...at, names }); } catch (e) { await refreshAll(); return fail(e); }
+    S.sel.clear(); await refreshAll(); toast('Deleted');
+  });
 }
 $('#btnDelete').onclick = askDelete;
 
