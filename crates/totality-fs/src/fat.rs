@@ -111,7 +111,13 @@ impl Fs for FatFs {
             return Ok(Some(FsEntry { name: String::new(), is_dir: true, size: 0, mtime: 0 }));
         }
         let (dir, name) = split(path);
-        Ok(self.list(dir)?.into_iter().find(|e| e.name.eq_ignore_ascii_case(name)))
+        let listed = match self.list(dir) {
+            Ok(l) => l,
+            // the folder it would be in does not exist either
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(listed.into_iter().find(|e| e.name.eq_ignore_ascii_case(name)))
     }
 
     fn read(&mut self, path: &str, off: u64, buf: &mut [u8]) -> Result<usize> {
