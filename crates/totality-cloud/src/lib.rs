@@ -175,6 +175,14 @@ impl Rclone {
         m.into_iter().filter_map(|(k, v)| Some((format!("{k}:"), v.get("type")?.as_str()?.to_string()))).collect()
     }
 
+    /// Does deleting on `remote` (`name:`) put things in the provider's own trash? False when unsure.
+    pub fn deletes_to_trash(&self, remote: &str) -> bool {
+        let Ok(out) = self.capture("config dump", &["config".into(), "dump".into()]) else { return false };
+        let Ok(Value::Object(all)) = serde_json::from_slice::<Value>(&out) else { return false };
+        let Some(Value::Object(settings)) = all.get(remote.trim_end_matches(':')) else { return false };
+        native_trash(settings, |name| std::env::var(name).ok())
+    }
+
     /// Every backend rclone knows with its options (`rclone config providers`), as rclone prints it.
     pub fn providers(&self) -> Result<Value> {
         let out = self.capture("config providers", &["config".into(), "providers".into()])?;
@@ -488,6 +496,24 @@ pub fn install(dir: &Path) -> Result<Rclone> {
     Ok(rc)
 }
 
+/// Whether the backend described by `settings` (an entry of `rclone config dump`) keeps deleted items in a trash of
+/// its own, with these settings and rclone environment variables. Only providers whose documentation says so count.
+/// Box is not one: its trash depends on the company's settings. Neither are Dropbox (rclone's documentation does not
+/// say), S3-like stores, SFTP, FTP, WebDAV, or wrappers such as `crypt`.
+pub fn native_trash(settings: &serde_json::Map<String, Value>, env: impl Fn(&str) -> Option<String>) -> bool {
+    let kind = settings.get("type").and_then(Value::as_str).unwrap_or("");
+    let set = |key: &str| {
+        let from_env = env(&format!("RCLONE_{}_{}", kind.to_uppercase(), key.to_uppercase()));
+        from_env.or_else(|| settings.get(key).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_bool().map(|b| b.to_string())))).map(|v| v.trim().to_lowercase())
+    };
+    match kind {
+        "drive" => set("use_trash").is_none_or(|v| v == "true" || v.is_empty()),
+        "onedrive" | "mega" | "yandex" | "jottacloud" => set("hard_delete").is_none_or(|v| v == "false" || v.is_empty()),
+        "pcloud" => true,
+        _ => false,
+    }
+}
+
 /// A direct child of a cloud folder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudEntry {
@@ -608,6 +634,25 @@ impl CloudRemote {
         let _ = mk.mkdir(&trash);
         for n in names {
             self.move_item(&join(&base, n), &join(&trash, n))?;
+        }
+        Ok(())
+    }
+
+    /// Delete files and whole folders. Where [`Rclone::deletes_to_trash`] is true the provider keeps them in its
+    /// trash; elsewhere this cannot be undone.
+    pub fn delete_items(&self, base: &str, names: &[String]) -> Result<()> {
+        let base = clean_rel(base)?;
+        // every name is checked first: an empty one would stand for the whole folder (or account)
+        if names.iter().any(|n| n.is_empty() || n == "." || n == ".." || n.contains('/') || n.contains('\\')) {
+            return Err(Error::apfs("choose a file or folder inside the account"));
+        }
+        for n in names {
+            let rel = join(&base, n);
+            let Some(dir) = self.is_dir(&rel)? else { return Err(Error::apfs(format!("{n} was not found"))) };
+            let (method, cmd) = if dir { ("operations/purge", "purge") } else { ("operations/deletefile", "deletefile") };
+            if self.rc.rc(cmd, method, serde_json::json!({"fs": self.remote, "remote": rel}))?.is_none() {
+                self.rc.capture(cmd, &[os(cmd), os(self.path(&rel))])?;
+            }
         }
         Ok(())
     }
