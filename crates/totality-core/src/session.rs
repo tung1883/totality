@@ -86,6 +86,9 @@ pub struct Session<D: BlockDevice> {
     fs: Option<Fs<D>>,
     pub writable: bool,
     pub local_trash: PathBuf,
+    /// [`trash`](Self::trash) moves into a folder on this volume instead of copying to the PC (vaults: nothing
+    /// deleted from one should end up readable outside it)
+    pub trash_inside: bool,
     /// shared with read-only views of the same device (see [`crate::view`])
     pub gate: CommitGate,
 }
@@ -106,7 +109,7 @@ impl<D: BlockDevice> Session<D> {
             restored = crate::tx::recover(&mut dev, journal)?;
         }
         let fs = Fs::open(dev, journal)?;
-        Ok((Session { fs: Some(fs), writable, local_trash: local_trash.into(), gate: CommitGate::default() }, restored))
+        Ok((Session { fs: Some(fs), writable, local_trash: local_trash.into(), trash_inside: false, gate: CommitGate::default() }, restored))
     }
 
     pub fn fs(&mut self) -> &mut Fs<D> {
@@ -463,9 +466,59 @@ impl<D: BlockDevice> Session<D> {
         r
     }
 
+    /// Move items inside the volume, all in one transaction: either every one of them moves or none does. The folders
+    /// the targets are in are created when missing.
+    pub fn move_many(&mut self, moves: &[(String, String)]) -> Result<()> {
+        self.need_write()?;
+        let r = (|| {
+            for (from, to) in moves {
+                let (from, to) = (clean_rel(from)?, clean_rel(to)?);
+                self.fs().ensure_dirs(common::dirname(&to))?;
+                self.fs().rename_path(&from, &to)?;
+            }
+            self.commit()
+        })();
+        if r.is_err() {
+            self.abort();
+        }
+        r
+    }
+
+    /// The folder this Mac volume keeps deleted items in, for the user who owns `item`: `.Trashes/<user id>`,
+    /// created the way macOS lays it out when it is not there yet. Returns its path.
+    pub fn trash_folder(&mut self, item: &str) -> Result<String> {
+        self.need_write()?;
+        let ino = self.ino(&clean_rel(item)?)?;
+        let owner = self.fs().inode(ino)?.map_or(0, |i| i.uid);
+        // volumes that ignore ownership show "unknown" owners: those belong to the first user, 501
+        let uid = if (501..60_000).contains(&owner) { owner } else { 501 };
+        let path = format!(".Trashes/{uid}");
+        if self.stat(&path)?.is_some() {
+            return Ok(path);
+        }
+        let r = (|| {
+            if self.stat(".Trashes")?.is_none() {
+                let top = self.fs().ensure_dirs(".Trashes")?;
+                self.fs().set_owner(top, 0, 0, 0o1333)?;
+            }
+            let mine = self.fs().ensure_dirs(&path)?;
+            self.fs().set_owner(mine, uid, 20, 0o700)?;
+            self.commit()
+        })();
+        if r.is_err() {
+            self.abort();
+        }
+        r.map(|()| path)
+    }
+
     /// Safe delete: keep a copy of each file on this PC, then remove it from the disk.
     pub fn trash(&mut self, names: &[String], base_rel: &str, trash_rel: &str) -> Result<()> {
         let base = clean_rel(base_rel)?;
+        if self.trash_inside {
+            let to = clean_rel(trash_rel)?;
+            let moves: Vec<(String, String)> = names.iter().map(|n| (join(&base, n), join(&to, n))).collect();
+            return self.move_many(&moves);
+        }
         let keep = clean_rel(trash_rel)?.split('/').fold(self.local_trash.clone(), |p, c| p.join(c));
         let mut files = Vec::new();
         for n in names {

@@ -14,6 +14,7 @@ pub mod container;
 pub mod device;
 pub mod error;
 pub mod fs;
+pub mod fs_rename;
 pub mod fs_write;
 pub mod node;
 pub mod rd;

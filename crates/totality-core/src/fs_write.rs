@@ -74,7 +74,7 @@ pub fn inode_val(
 
 impl<D: BlockDevice> Fs<D> {
     // Each wrapper builds the right allocator from disjoint fields of `self`.
-    fn fs_insert(&mut self, key: &[u8], val: &[u8]) -> Result<()> {
+    pub(crate) fn fs_insert(&mut self, key: &[u8], val: &[u8]) -> Result<()> {
         let v = &mut self.vol;
         let mut a = VirtAlloc {
             tx: &mut self.tx,
@@ -88,7 +88,7 @@ impl<D: BlockDevice> Fs<D> {
         v.fs.insert(&mut a, key, val)
     }
 
-    fn fs_replace(&mut self, key: &[u8], val: &[u8]) -> Result<()> {
+    pub(crate) fn fs_replace(&mut self, key: &[u8], val: &[u8]) -> Result<()> {
         let v = &mut self.vol;
         let mut a = VirtAlloc {
             tx: &mut self.tx,
@@ -464,7 +464,7 @@ impl<D: BlockDevice> Fs<D> {
         Ok(())
     }
 
-    fn find_drec_key(&mut self, parent: u64, name: &str, ino: u64) -> Result<Vec<u8>> {
+    pub(crate) fn find_drec_key(&mut self, parent: u64, name: &str, ino: u64) -> Result<Vec<u8>> {
         let (lo, hi): (crate::btree::SKey, crate::btree::SKey) = if self.vol.hashed {
             let h = (rd::u32(&self.drec_key(parent, name)?, 8)? & 0xFFFF_FC00) as u64;
             ((parent, crate::R_DREC, h, Vec::new()), (parent, crate::R_DREC, h + 1024, Vec::new()))
