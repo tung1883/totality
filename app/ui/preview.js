@@ -150,8 +150,14 @@
       if (!Q || Q.tok !== tok) return; // moved on to another file while this one was loading
       const e = extOf(f.name);
       if (k === 'txt') {
-        let text = new TextDecoder().decode(raw), lines = text.split('\n'), long = lines.some(l => l.length > LONG_LINE);
-        if (long && looksJson(text)) { text = prettyJson(text); lines = text.split('\n'); long = lines.some(l => l.length > LONG_LINE); }
+        // Windows tools (PowerShell's `>` among them) write UTF-16, told apart by its first two bytes
+        const enc = raw[0] === 0xFF && raw[1] === 0xFE ? 'utf-16le' : raw[0] === 0xFE && raw[1] === 0xFF ? 'utf-16be' : 'utf-8';
+        let text = new TextDecoder(enc).decode(raw);
+        if (e === 'json') text = readableJson(text);
+        let lines = text.split('\n'), long = lines.some(l => l.length > LONG_LINE);
+        // minified JSON is set out whatever its size, and wrapped: its strings can still run far past the window
+        const oneLine = e === 'json' && lines.filter(l => l.trim()).length === 1;
+        if ((long || oneLine) && looksJson(text)) { text = prettyJson(text); lines = text.split('\n'); long = oneLine || lines.some(l => l.length > LONG_LINE); }
         const n = lines.length; Q.lines = n;
         if (long) { // wrapped, one element per line, so each number stays beside the start of its line
           body.innerHTML = `<div class="qtxt wrap" style="font-size:${fsGet()}px;--gw:${String(n).length + 1}ch"><div class="code"></div></div>`;
@@ -180,10 +186,18 @@
     }
   }
   /* One very long line (minified JSON, a one-line log...) made the viewer crawl: the browser lays out and paints it as a
-     single run, millions of pixels wide. JSON on such lines is set out one value per line, by its own characters (no
-     JSON.parse round trip, so numbers and text stay exactly as written); a line still that long is wrapped. */
+     single run, millions of pixels wide. JSON on such lines, and any .json file written on one line, is set out one
+     value per line, by its own characters (no JSON.parse round trip, so numbers and text stay exactly as written); a
+     line still that long is wrapped. */
   const LONG_LINE = 4000;
   const looksJson = s => /^\s*[[{]/.test(s) && /[\]}]\s*$/.test(s);
+  /* `â` is shown as the letter it stands for. What would not show, or would change the JSON, stays as written:
+     controls, spaces and invisible characters, half a surrogate pair, and all of ASCII (quotes, backslashes). */
+  const readableJson = s => s.replace(/\\\\|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}/g, m => {
+    if (m[1] !== 'u') return m; // an escaped backslash: what follows it is plain text
+    const c = String.fromCharCode(...m.match(/[0-9a-fA-F]{4}/g).map(h => parseInt(h, 16)));
+    return c.charCodeAt(0) < 128 || /[\p{C}\p{Z}]/u.test(c) ? m : c;
+  });
   function prettyJson(s) {
     const out = [], pad = d => '\n' + '  '.repeat(d); let d = 0;
     for (let i = 0; i < s.length; i++) {
