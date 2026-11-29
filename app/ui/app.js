@@ -1782,6 +1782,21 @@ async function refreshAll() {
   S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin); // a PC delete just filled it
   await loadDir(); renderAll();
 }
+/* Free space changes all the time, whoever writes to the disk: the app reads the PC drives every few seconds while the
+   window shows and sends their sizes here. The sidebar is redrawn only when the text on it would differ. */
+function onSpace(drives) {
+  if (QUICK || S.drag) return;
+  const shown = l => l.free == null ? '' : fmtFreeShort(l.free, l.total) + fmtDisk(l.total - l.free, l.total);
+  let changed = false;
+  for (const d of drives) {
+    const l = loc(d.id);
+    if (!l) continue; // a new drive: `locations:changed` brings it
+    const was = shown(l);
+    l.free = d.free; l.total = d.total;
+    changed ||= was !== shown(l);
+  }
+  if (changed) { renderTree(); renderStatus(); }
+}
 
 /* ---------- dialogs ---------- */
 let ct = null;
@@ -2054,6 +2069,7 @@ async function autoOpenDisks(show) {
   });
   try { (await call('index_status')).forEach(s => S.idx.set(s.location, s)); } catch (e) { }
   let t = null;
+  await T.event.listen('space:changed', e => onSpace(e.payload));
   await T.event.listen('locations:changed', () => { clearTimeout(t); t = setTimeout(async () => { try { call('sync_pc_indexes').catch(() => { }); S.locs = await call('list_locations'); await loadDir(); renderAll(); await autoOpenDisks(false); } catch (e) { } }, 200); });
   await refreshLocations();
   renderAll(); summarize();

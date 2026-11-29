@@ -601,6 +601,16 @@ fn main() {
             app.manage(App { svc });
             #[cfg(windows)]
             {
+                // free space: Windows sends no message when it changes, so it is read while the main window shows
+                let h4 = handle.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    let shows = h4.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+                    if shows {
+                        let sizes: Vec<Value> = totality_win::list_pc_drives().into_iter().map(|d| json!({"id": format!("pc:{}", d.letter), "free": d.free, "total": d.total})).collect();
+                        let _ = h4.emit("space:changed", sizes);
+                    }
+                });
                 // USB plug/unplug: window message, debounced (it fires several times per event)
                 let gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let h3 = handle.clone();
