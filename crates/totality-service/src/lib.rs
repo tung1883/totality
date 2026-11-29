@@ -26,9 +26,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
+
+/// How long to wait before each new try of a failed scan: a drive that was just plugged in is reported by Windows
+/// before it can always be read, and no further notification follows.
+const SCAN_RETRY_SECS: [u64; 3] = [1, 3, 10];
 
 /// How often a live (watched) drive index is written back to disk while it changes. Each save rewrites the whole
 /// file, and drives are rescanned at start, so this is rare on purpose (see `live_loop`).
@@ -188,6 +192,8 @@ struct Slot {
     scan_method: Mutex<String>,
     scan_note: Mutex<String>,
     live: std::sync::atomic::AtomicBool,
+    /// failed scans in a row (see `SCAN_RETRY_SECS`)
+    retries: AtomicUsize,
 }
 
 // -- volumes ------------------------------------------------------------------------------------------
@@ -670,6 +676,8 @@ struct Inner {
     veras: Mutex<Vec<String>>,
     jobs: Mutex<HashMap<u64, CancelToken>>,
     indexes: Mutex<HashMap<String, Arc<Slot>>>,
+    /// held by `sync_pc_indexes`, so two calls at once do not start the same drive twice
+    index_sync: Mutex<()>,
     /// folders registered as extra index locations (`dir:<name>`), used by tests
     dir_roots: Mutex<HashMap<String, PathBuf>>,
     next_job: AtomicU64,
@@ -725,6 +733,7 @@ impl Service {
                 veras: Mutex::new(veras.into_iter().filter(|p| Path::new(p).exists()).collect()),
                 jobs: Mutex::new(HashMap::new()),
                 indexes: Mutex::new(HashMap::new()),
+                index_sync: Mutex::new(()),
                 dir_roots: Mutex::new(HashMap::new()),
                 next_job: AtomicU64::new(1),
                 cloud_auth: Mutex::new(None),
@@ -3372,7 +3381,7 @@ impl Service {
         }
         self.dlog(&format!("start_index {loc} force={force}"));
         let first = IndexStatus { location: loc.into(), state: "building".into(), ..Default::default() };
-        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0), scan_ms: AtomicU64::new(0), scanned_at: AtomicU64::new(0), last_error: Mutex::new(String::new()), scan_method: Mutex::new(String::new()), scan_note: Mutex::new(String::new()), live: std::sync::atomic::AtomicBool::new(false) });
+        let slot = Arc::new(Slot { idx: RwLock::new(None), status: Mutex::new(first), cancel: CancelToken::new(), epoch: AtomicU64::new(0), scan_ms: AtomicU64::new(0), scanned_at: AtomicU64::new(0), last_error: Mutex::new(String::new()), scan_method: Mutex::new(String::new()), scan_note: Mutex::new(String::new()), live: std::sync::atomic::AtomicBool::new(false), retries: AtomicUsize::new(0) });
         if let Some(old) = self.inner.indexes.lock().unwrap().insert(loc.to_string(), slot.clone()) {
             old.cancel.cancel();
         }
@@ -3405,7 +3414,13 @@ impl Service {
     fn run_index(&self, loc: &str, slot: &Arc<Slot>, force: bool) {
         let epoch = slot.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.dlog(&format!("run_index {loc} force={force} epoch={epoch}"));
-        let Some(mut src) = self.index_source(loc) else { return };
+        let Some(mut src) = self.index_source(loc) else {
+            // a PC drive with no source is one that cannot be read (yet)
+            if loc.starts_with("pc:") && !slot.cancel.is_cancelled() {
+                self.scan_failed(loc, slot, epoch, force, "The drive cannot be read.");
+            }
+            return;
+        };
         let (uuid, xid) = src.identity();
         let file = self.index_file(&uuid);
         // follow changes from now on: those that arrive during the scan are applied once its index is installed
@@ -3432,6 +3447,7 @@ impl Service {
                     let n = c.count();
                     *slot.idx.write().unwrap() = Some(c);
                     if fresh {
+                        slot.retries.store(0, Ordering::SeqCst);
                         self.set_index_status(slot, "ready", n, "", loc);
                         return;
                     }
@@ -3483,6 +3499,7 @@ impl Service {
                 slot.scan_ms.store(scan_started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 slot.scanned_at.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), Ordering::Relaxed);
                 slot.last_error.lock().unwrap().clear();
+                slot.retries.store(0, Ordering::SeqCst);
                 #[cfg(windows)]
                 self.dlog(&format!("scan done {loc}: {} items, {} ms, {}, index {} MB, process working set {} MB", n, slot.scan_ms.load(Ordering::Relaxed), src.scan_method(), slot.idx.read().unwrap().as_ref().map_or(0, |i| i.memory_bytes()) >> 20, totality_win::working_set_bytes() >> 20));
                 #[cfg(not(windows))]
@@ -3498,11 +3515,34 @@ impl Service {
             }
             Err(Error::Cancelled) => {}
             Err(e) => {
-                let n = slot.idx.read().unwrap().as_ref().map_or(0, Index::count);
-                *slot.last_error.lock().unwrap() = e.to_string();
-                self.set_index_status(slot, "error", n, &e.to_string(), loc);
+                if !slot.cancel.is_cancelled() {
+                    self.scan_failed(loc, slot, epoch, force, &e.to_string());
+                }
             }
         }
+    }
+
+    /// Show and log a failed scan, then try it again after a while, unless the slot was replaced, dropped or
+    /// rescanned meanwhile.
+    fn scan_failed(&self, loc: &str, slot: &Arc<Slot>, epoch: u64, force: bool, message: &str) {
+        let n = slot.idx.read().unwrap().as_ref().map_or(0, Index::count);
+        let tried = slot.retries.fetch_add(1, Ordering::SeqCst);
+        let wait = SCAN_RETRY_SECS.get(tried).copied();
+        let next = wait.map_or_else(|| "giving up".to_string(), |s| format!("retrying in {s} s"));
+        self.dlog(&format!("scan failed {loc} epoch={epoch}: {message} ({next})"));
+        *slot.last_error.lock().unwrap() = message.to_string();
+        self.set_index_status(slot, "error", n, message, loc);
+        let Some(wait) = wait else {
+            slot.retries.store(0, Ordering::SeqCst); // a later rescan gets its own tries
+            return;
+        };
+        let (svc, loc, slot) = (self.clone(), loc.to_string(), slot.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            if !slot.cancel.is_cancelled() && slot.epoch.load(Ordering::SeqCst) == epoch {
+                svc.run_index(&loc, &slot, force);
+            }
+        });
     }
 
     /// Keep a walked index current: apply file-system changes as they arrive (batched about every 150 ms), compact
@@ -3729,6 +3769,7 @@ impl Service {
     /// Make the running PC indexes match the settings: start the wanted drives that have none yet, drop the
     /// ones that are switched off or unplugged. Safe to call often (startup, plug/unplug, settings change).
     pub fn sync_pc_indexes(&self) {
+        let _one_at_a_time = self.inner.index_sync.lock().unwrap();
         let want: Vec<String> = if self.index_enabled() { self.index_drives().into_iter().map(|l| format!("pc:{l}")).collect() } else { Vec::new() };
         let running: Vec<String> = self.inner.indexes.lock().unwrap().keys().filter(|k| k.starts_with("pc:")).cloned().collect();
         for loc in &running {
