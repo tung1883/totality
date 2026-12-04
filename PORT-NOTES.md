@@ -181,3 +181,17 @@ No Python bug was found during the port; nothing has been changed in `legacy-pyt
    of `RawDevice`.
 2. Do you want a bundled WinFsp MSI + real mounting (M11), or is browse/copy enough?
 3. Signed installer or the portable zip?
+
+## Preparing the libraries for publication (December 2026)
+
+* Hostile input: damaged-disk tests for APFS, exFAT, FAT and NTFS; the crashes they found were fixed.
+* Undo journal: new format with checksums and the identity of its volume; the old format is still read. A failed flush
+  is now an error. **Not yet retried on a real disk after this change.**
+* NTFS and exFAT now refuse structures that cannot be true. **Not yet retried against volumes made by Windows**
+  (`tests/ntfs_vhd.rs`, `tools/ntfs-vhd-check.ps1`).
+* Transfers, trash and ignore rules moved to `totality-transfer`.
+* Origins: `crates/totality-fs/src/upcase.bin` matches the up-case table of the exFAT specification (checksum
+  `0xE619D30D`). A search of the sources found no mention of GPL filesystem code being used; the author should confirm
+  that nothing was copied from such projects before publishing.
+* Still open before the repository can be public: choose the application's licence; decide about the personal e-mail
+  address in older commits; keep `PLAN.md`, `.cargo/` and `mockups/` out.

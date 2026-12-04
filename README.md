@@ -22,11 +22,10 @@ snapshotted, Fusion, very large containers) is detected and refused with a plain
 | `crates/totality-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection, the PC drive walk and change watcher, the named pipe, autostart. No shell is ever spawned |
 | `crates/totality-service` | Framework-independent app logic (locations, transfers, delete/trash, sync, settings, search indexes, the query endpoint API) |
 | `crates/totality-cli` | `disks`, `inspect`, `ls`, `get`, `put`, `rm`, `search` (also `search --pipe` against a running Totality) |
-| `app/src-tauri`, `app/ui` | Tauri 2 shell + the HTML/JS UI (design from `../apfs-reader/mockup/gui-mockup.html`) |
+| `app/src-tauri`, `app/ui` | Tauri 2 shell + the HTML/JS UI |
 | `integrations/flow-launcher` | Flow Launcher plugin (Python, standard library only) |
 | `tools/package.ps1` | Builds the portable bundle `dist\Totality` and `dist\Totality.zip` |
-| `tools/diff_py.py` | Differential test against the Python reference (byte-identical images) |
-| `../apfs-reader/legacy-python` | The Python reference implementation; kept runnable |
+| `tools/diff_py.py` | Differential test against the earlier Python implementation (byte-identical images); that code is not part of this repository |
 
 ## Build
 

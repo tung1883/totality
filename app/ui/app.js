@@ -943,7 +943,7 @@ function openAddrEdit() {
     if (e.key !== 'Enter') return;
     e.preventDefault();
     const v = i.value.trim();
-    const drive = v.match(/^([A-Za-z]):[\\/]?(.*)$/); // "C:\Users\Tung" or "C:/Users/Tung"
+    const drive = v.match(/^([A-Za-z]):[\\/]?(.*)$/); // "C:\Users\me" or "C:/Users/me"
     // go()'s own render replaces this input with fresh breadcrumbs once it's done — disarm onblur first, or the
     // input being removed from the document mid-navigation re-enters renderAddr() while go()'s own call is still
     // running, racing it
