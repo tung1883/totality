@@ -61,6 +61,16 @@ impl Space {
         let cab_count = rd::u32(&sm, SM_DEV0 + 20)?;
         let free_count = rd::u64(&sm, SM_DEV0 + 24)?;
         let addr_offset = rd::u32(&sm, SM_DEV0 + 32)?;
+        let per = bs as u64 * 8;
+        if blocks_per_chunk == 0 || blocks_per_chunk as u64 > per {
+            return Err(Error::apfs(format!("implausible chunk size of {blocks_per_chunk} blocks")));
+        }
+        if block_count > tx.dev.len_blocks() || free_count > block_count {
+            return Err(Error::apfs("the space manager counts more blocks than the disk has"));
+        }
+        if cib_count as usize > sm.len().saturating_sub(addr_offset as usize) / 8 {
+            return Err(Error::apfs(format!("implausible number of chunk-info blocks: {cib_count}")));
+        }
         if cab_count != 0 {
             return Err(Error::unsupported("containers with chunk-info address blocks (very large) are not supported"));
         }
@@ -70,6 +80,9 @@ impl Space {
             let cib_bno = rd::u64(&sm, addr_offset as usize + 8 * i)?;
             let b = tx.read(cib_bno)?;
             let n = rd::u32(&b, 36)? as usize;
+            if n > bs.saturating_sub(40) / 32 || chunks.len() as u64 + n as u64 > block_count.div_ceil(blocks_per_chunk as u64) {
+                return Err(Error::apfs(format!("chunk-info block {cib_bno} lists too many chunks")));
+            }
             for e in 0..n {
                 chunks.push((cibs.len(), e));
             }
@@ -102,14 +115,19 @@ impl Space {
         let &(ci, e) = self.chunks.get(chunk).ok_or_else(|| Error::apfs("chunk index out of range"))?;
         let (cib_bno, buf) = &self.cibs[ci];
         let off = 40 + 32 * e;
-        Ok(ChunkInfo {
+        let info = ChunkInfo {
             cib_bno: *cib_bno,
             off,
             addr: rd::u64(buf, off + 8)?,
             count: rd::u32(buf, off + 16)?,
             free: rd::u32(buf, off + 20)? & 0xF_FFFF,
             bitmap: rd::u64(buf, off + 24)?,
-        })
+        };
+        let inside = info.addr.checked_add(info.count as u64).is_some_and(|end| end <= self.block_count);
+        if !inside || info.count > self.blocks_per_chunk || info.free > info.count {
+            return Err(Error::apfs(format!("chunk {chunk} describes blocks that cannot be")));
+        }
+        Ok(info)
     }
 
     pub fn free_by_chunks(&self) -> Result<u64> {
@@ -150,10 +168,15 @@ impl Space {
         let ip_base = rd::u64(&self.sm, 176)?;
         let bm_off = rd::u32(&self.sm, 328)? as usize;
         let per = self.bs as u64 * 8;
+        let pool_inside = ip_base.checked_add(ip_blocks).is_some_and(|end| end <= self.block_count);
+        if !pool_inside || bm_size > ip_blocks.div_ceil(per) {
+            return Err(Error::apfs("the internal pool lies outside the disk"));
+        }
         for i in 0..bm_size {
             let idx = rd::u16(&self.sm, bm_off + 2 * i as usize)? as u64;
             let limit = per.min(ip_blocks.saturating_sub(i * per));
-            let bm = self.bitmap(tx, bm_base + idx)?;
+            let block = bm_base.checked_add(idx).ok_or_else(|| Error::apfs("internal pool bitmap outside the disk"))?;
+            let bm = self.bitmap(tx, block)?;
             if let Some(j) = first_clear(bm, 0, limit) {
                 set_bits(bm, j, 1);
                 return Ok(ip_base + i * per + j);
@@ -189,6 +212,7 @@ impl Space {
                 self.set_ci(chunk, None, Some(bmap));
             }
             let held: Vec<(u64, u64)> = if data { self.held.clone() } else { Vec::new() };
+            let free_before = self.free_count;
             let bm = self.bitmap(tx, bmap)?;
             let valid = (c.count as u64).min(per);
             let mut from = 0;
@@ -204,9 +228,13 @@ impl Space {
             // the run ends where the next held one begins
             let next_held = held.iter().map(|h| h.0).filter(|&s| s > c.addr + pos).min().map_or(u64::MAX, |s| s - c.addr - pos);
             let run = clear_run(bm, pos, per).min(c.count as u64 - pos).min(want).min(next_held);
+            let counted = (c.free as u64).checked_sub(run).zip(free_before.checked_sub(run));
+            let Some((free, total)) = counted.filter(|_| run > 0) else {
+                return Err(Error::apfs(format!("chunk {chunk} has more free blocks than it counts")));
+            };
             set_bits(bm, pos, run);
-            self.set_ci(chunk, Some(c.free - run as u32), None);
-            self.free_count -= run;
+            self.set_ci(chunk, Some(free as u32), None);
+            self.free_count = total;
             return Ok((c.addr + pos, run));
         }
         Err(Error::NoSpace("There is not enough free space on the disk.".into()))
@@ -222,7 +250,10 @@ impl Space {
         while count > 0 {
             let chunk = (start / bpc) as usize;
             let c = self.chunk(chunk)?;
-            let n = count.min(c.addr + c.count as u64 - start);
+            let n = count.min((c.addr + c.count as u64).saturating_sub(start));
+            if start < c.addr || n == 0 {
+                return Err(Error::apfs(format!("block {start} does not belong to chunk {chunk}")));
+            }
             if c.bitmap == 0 {
                 return Err(Error::apfs("freeing blocks in a chunk that has no bitmap"));
             }
@@ -234,8 +265,11 @@ impl Space {
             for b in at..at + n {
                 bm[(b / 8) as usize] &= !(1 << (b % 8));
             }
+            if c.free as u64 + n > c.count as u64 {
+                return Err(Error::apfs(format!("chunk {chunk} would have more free blocks than blocks")));
+            }
             self.set_ci(chunk, Some(c.free + n as u32), None);
-            self.free_count += n;
+            self.free_count = self.free_count.saturating_add(n);
             start += n;
             count -= n;
         }
@@ -253,7 +287,7 @@ impl Space {
         if c.bitmap == 0 {
             return Ok(false);
         }
-        let at = bno - c.addr;
+        let Some(at) = bno.checked_sub(c.addr).filter(|&at| at < c.count as u64) else { return Ok(false) };
         let bm = self.bitmap(tx, c.bitmap)?;
         Ok(bit(bm, at))
     }

@@ -41,6 +41,15 @@ impl FileDevice {
     pub fn size_bytes(&self) -> u64 {
         self.size
     }
+
+    /// The byte where block `bno` starts, if `len` bytes from there lie inside the device. A block number
+    /// read from a damaged disk must reach neither past the partition nor round into its start.
+    fn position(&self, bno: u64, len: usize) -> Result<u64> {
+        bno.checked_mul(self.bs as u64)
+            .filter(|at| at.checked_add(len as u64).is_some_and(|end| end <= self.size))
+            .and_then(|at| at.checked_add(self.offset))
+            .ok_or_else(|| Error::apfs(format!("block {bno} lies outside the device")))
+    }
 }
 
 impl BlockDevice for FileDevice {
@@ -58,7 +67,8 @@ impl BlockDevice for FileDevice {
     }
 
     fn read(&mut self, bno: u64, buf: &mut [u8]) -> Result<()> {
-        self.f.seek(SeekFrom::Start(self.offset + bno * self.bs as u64))?;
+        let at = self.position(bno, buf.len())?;
+        self.f.seek(SeekFrom::Start(at))?;
         self.f.read_exact(buf).map_err(|e| {
             if e.kind() == std::io::ErrorKind::UnexpectedEof {
                 Error::apfs(format!("short read at block {bno}"))
@@ -73,7 +83,8 @@ impl BlockDevice for FileDevice {
             return Err(Error::apfs("device opened read-only"));
         }
         debug_assert_eq!(buf.len() % self.bs as usize, 0);
-        self.f.seek(SeekFrom::Start(self.offset + bno * self.bs as u64))?;
+        let at = self.position(bno, buf.len())?;
+        self.f.seek(SeekFrom::Start(at))?;
         self.f.write_all(buf)?;
         Ok(())
     }

@@ -429,7 +429,7 @@ impl<D: BlockDevice> Fs<D> {
             if let Some((k, v)) = hit {
                 if rd::u64(&k, 0)? & crate::OBJ_ID_MASK == e.phys {
                     let lenkind = rd::u64(&v, 0)?;
-                    ok = (lenkind & 0x0FFF_FFFF_FFFF_FFFF) * bs == e.length && rd::u32(&v, 16)? == 1;
+                    ok = (lenkind & 0x0FFF_FFFF_FFFF_FFFF).checked_mul(bs) == Some(e.length) && rd::u32(&v, 16)? == 1;
                 }
             }
             if !ok {

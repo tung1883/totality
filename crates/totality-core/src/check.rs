@@ -16,7 +16,12 @@ pub fn walk_tree<D: BlockDevice>(
 ) -> Result<(u64, u64)> {
     let (mut nodes, mut recs) = (0u64, 0u64);
     let mut stack = vec![tree.root];
+    let mut seen = std::collections::HashSet::new();
     while let Some(bno) = stack.pop() {
+        if !seen.insert(bno) {
+            problems.push(format!("{name}: node {bno} is reached twice"));
+            continue;
+        }
         let raw = tx.read(bno)?;
         if !check_cksum(&raw) {
             problems.push(format!("{name}: node {bno} bad checksum"));

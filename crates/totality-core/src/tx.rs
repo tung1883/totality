@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 pub const JOURNAL_MAGIC: &[u8; 16] = b"APFSUNDO1\0\0\0\0\0\0\0";
 
+/// Largest structure read in one piece.
+const MAX_RANGE: u64 = 64 << 20;
+
 /// How many parsed tree nodes are kept: some tens of MB at the most, enough for the trees behind large folders.
 const NODE_CACHE: usize = 4096;
 
@@ -69,6 +72,9 @@ impl<D: BlockDevice> Tx<D> {
     }
 
     pub fn read_range(&mut self, bno: u64, count: u64) -> Result<Vec<u8>> {
+        if count > MAX_RANGE / self.bs() as u64 || bno.checked_add(count).is_none_or(|end| end > self.dev.len_blocks()) {
+            return Err(Error::apfs(format!("implausible run of {count} blocks at {bno}")));
+        }
         let mut out = Vec::with_capacity(count as usize * self.bs());
         for i in 0..count {
             out.extend_from_slice(&self.read(bno + i)?);
