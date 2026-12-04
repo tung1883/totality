@@ -4,7 +4,7 @@
 //! Set APFS_KEEP_DIR to keep the written image for an `apfsck` run.
 mod common;
 
-use totality_core::common::HashSink;
+use totality_core::hash::HashSink;
 use totality_core::device::FileDevice;
 use totality_core::fs::Fs;
 use totality_core::ROOT_INO;

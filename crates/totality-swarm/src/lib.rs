@@ -10,8 +10,8 @@ pub use providers::discord::DiscordProvider;
 pub use providers::githost::GithostProvider;
 pub use providers::telegram::TelegramProvider;
 
-use totality_core::common::{clean_rel, join, Entry};
-use totality_core::session::{CancelToken, Progress};
+use totality_transfer::common::{clean_rel, join, Entry};
+use totality_transfer::session::{CancelToken, Progress};
 use totality_core::{Error, Result};
 use totality_sync::Remote;
 use std::collections::BTreeMap;

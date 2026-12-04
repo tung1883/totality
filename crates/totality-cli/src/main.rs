@@ -144,7 +144,7 @@ fn exec<D: BlockDevice>(cmd: &str, dev: D, journal: PathBuf, rest: Vec<String>, 
         }
         "search" => {
             let query = rest.join(" ");
-            let (mut s, _) = totality_core::session::Session::open(dev, journal, false, std::env::temp_dir())?;
+            let (mut s, _) = totality_transfer::session::Session::open(dev, journal, false, std::env::temp_dir())?;
             let (uuid, xid) = s.identity();
             let idx = totality_index::Index::walk(
                 &uuid,

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
-use totality_core::common::Entry;
+use totality_transfer::common::Entry;
 use totality_core::device::BlockDevice;
-use totality_core::session::Session;
-use totality_core::view::{SharedDevice, SnapshotView};
+use totality_transfer::session::Session;
+use totality_transfer::view::{SharedDevice, SnapshotView};
 use totality_core::Result;
 
 /// What browsing and previews need from a volume.
@@ -125,7 +125,7 @@ mod tests {
     use super::*;
     use crate::fsvol::{Chunked, FsVol};
     use std::sync::Arc;
-    use totality_core::session::{CancelToken, NoProgress, ProgressInfo};
+    use totality_transfer::session::{CancelToken, NoProgress, ProgressInfo};
     use totality_fs::FsKind;
     use totality_sync::Remote;
 

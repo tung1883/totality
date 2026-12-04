@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 totality-core  = { path = "../totality-core" }
+totality-transfer = { path = "../totality-transfer" }
 totality-sync  = { path = "../totality-sync" }
 aes-gcm     = "0.10"
 rusqlite    = { version = "0.31", features = ["bundled"] }

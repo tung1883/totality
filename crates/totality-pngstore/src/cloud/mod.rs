@@ -11,8 +11,8 @@ pub use manifest::ManifestDb;
 pub use youtube::YoutubeProvider;
 
 use crate::codec::{decode_frame, encode_object, MAX_CHUNK_BYTES};
-use totality_core::common::{clean_rel, join, key, Entry};
-use totality_core::session::{CancelToken, Phase, Progress, ProgressInfo};
+use totality_transfer::common::{clean_rel, join, key, Entry};
+use totality_transfer::session::{CancelToken, Phase, Progress, ProgressInfo};
 use totality_core::{Error, Result};
 use totality_sync::Remote;
 use manifest::FileRecord;

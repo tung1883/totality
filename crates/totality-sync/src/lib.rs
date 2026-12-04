@@ -5,9 +5,9 @@
 //!   changed on both           -> newer wins, older kept as a "<name>.conflict-<ts>" copy on its side
 //!   edited vs deleted         -> the edit wins (file is restored)
 //! Deleted files go to a trash folder on each side instead of being erased.
-use totality_core::common::{self, clean_rel, join, Entry};
+use totality_transfer::common::{self, clean_rel, join, Entry};
 use totality_core::device::BlockDevice;
-use totality_core::session::{CancelToken, Progress, Session};
+use totality_transfer::session::{CancelToken, Progress, Session};
 use totality_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -330,7 +330,7 @@ fn copy_keep_time(src: &Path, dst: &Path) -> Result<u64> {
 
 impl LocalRemote {
     fn copy_all(&self, jobs: &[(PathBuf, PathBuf)], progress: &dyn Progress, cancel: &CancelToken) -> Result<()> {
-        use totality_core::session::{Phase, ProgressInfo};
+        use totality_transfer::session::{Phase, ProgressInfo};
         let total: u64 = jobs.iter().map(|(s, _)| std::fs::metadata(s).map_or(0, |m| m.len())).sum();
         let mut done = 0u64;
         for (i, (src, dst)) in jobs.iter().enumerate() {
@@ -666,7 +666,7 @@ mod tests {
         let (p, l, r) = super::plan(&mut remote, &pair, false).unwrap();
         assert_eq!(p.push.len(), 2, "{p:?}");
         let mut log = |_: &str| {};
-        super::run(&mut remote, &pair, &p, &l, &r, &mut RunOptions { progress: &totality_core::session::NoProgress, cancel: &CancelToken::new(), log: &mut log }).unwrap();
+        super::run(&mut remote, &pair, &p, &l, &r, &mut RunOptions { progress: &totality_transfer::session::NoProgress, cancel: &CancelToken::new(), log: &mut log }).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("sub").join("two.txt")).unwrap(), "world!");
         assert!(b.join("only-b.txt").exists(), "a file the user made on the other side is left alone");
         // same size and time afterwards: nothing left to do

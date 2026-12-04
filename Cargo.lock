@@ -4634,6 +4634,7 @@ dependencies = [
  "serde_json",
  "totality-core",
  "totality-index",
+ "totality-transfer",
  "totality-win",
 ]
 
@@ -4644,6 +4645,7 @@ dependencies = [
  "serde_json",
  "totality-core",
  "totality-sync",
+ "totality-transfer",
 ]
 
 [[package]]
@@ -4694,6 +4696,7 @@ dependencies = [
  "sha2",
  "totality-core",
  "totality-sync",
+ "totality-transfer",
 ]
 
 [[package]]
@@ -4711,6 +4714,7 @@ dependencies = [
  "totality-pngstore",
  "totality-swarm",
  "totality-sync",
+ "totality-transfer",
  "totality-vera",
  "totality-win",
 ]
@@ -4730,6 +4734,7 @@ dependencies = [
  "tempfile",
  "totality-core",
  "totality-sync",
+ "totality-transfer",
  "uuid",
 ]
 
@@ -4740,6 +4745,16 @@ dependencies = [
  "serde",
  "serde_json",
  "totality-core",
+ "totality-transfer",
+]
+
+[[package]]
+name = "totality-transfer"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "totality-core",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -1,10 +1,11 @@
 //! Rename, move and the Mac trash folder. Needs `d_default.img` and `d_z.img` in APFS_TEST_DIR (default D:\VM).
 //! skipped if absent. Works on copies. Set APFS_KEEP_DIR to keep the written images for an `apfsck` run.
+#[path = "../../totality-core/tests/common/mod.rs"]
 mod common;
 
-use totality_core::common::sha256_file;
+use totality_transfer::common::sha256_file;
 use totality_core::device::FileDevice;
-use totality_core::session::{expand_local, CancelToken, NoProgress, Session};
+use totality_transfer::session::{expand_local, CancelToken, NoProgress, Session};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -157,7 +158,7 @@ fn the_mac_trash_folder() {
         // hidden from listings, still there
         assert!(s.listdir("").unwrap().iter().all(|e| e.name != ".Trashes"));
         let got = s.sha256(&["doc.txt".into()], &bin).unwrap();
-        assert_eq!(got["doc.txt"], totality_core::common::hex(&want));
+        assert_eq!(got["doc.txt"], totality_transfer::common::hex(&want));
         mv(&mut s, &format!("{bin}/doc.txt"), "in/doc.txt").unwrap();
         assert!(s.stat("in/doc.txt").unwrap().is_some());
         let r = s.move_many(&[("in/doc.txt".into(), "in/doc.txt/x".into())]);

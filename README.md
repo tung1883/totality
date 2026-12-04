@@ -15,7 +15,8 @@ snapshotted, Fusion, very large containers) is detected and refused with a plain
 
 | Path | What |
 |---|---|
-| `crates/totality-core` | On-disk format: checksums, name hash, B-trees, space manager, volume, filesystem, undo journal, `Session` (progress, cancel, verify) |
+| `crates/totality-core` | On-disk format: checksums, name hash, B-trees, space manager, volume, filesystem, undo journal |
+| `crates/totality-transfer` | Copies to and from a volume with progress, cancel and verification (`Session`), trash, ignore rules, reading while a copy runs |
 | `crates/totality-index` | The file-name index and query engine (flat arrays, substring scan, sorting, live updates) |
 | `crates/totality-sync` | Two-way sync planner + executor (state file is JSON, compatible with the Python tool) |
 | `crates/totality-win` | Windows only: disk enumeration, partition info, volume lock/dismount, raw I/O, elevation, device-change events, WinFsp detection, the PC drive walk and change watcher, the named pipe, autostart. No shell is ever spawned |

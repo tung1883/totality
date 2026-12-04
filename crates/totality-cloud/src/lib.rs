@@ -5,8 +5,8 @@
 mod daemon;
 pub use daemon::{Daemon, RcError};
 
-use totality_core::common::{clean_rel, ignored, join, key, Entry};
-use totality_core::session::{CancelToken, NoProgress, Phase, Progress, ProgressInfo};
+use totality_transfer::common::{clean_rel, ignored, join, key, Entry};
+use totality_transfer::session::{CancelToken, NoProgress, Phase, Progress, ProgressInfo};
 use totality_core::{Error, Result};
 use totality_sync::Remote;
 use serde_json::Value;

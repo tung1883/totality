@@ -3,9 +3,9 @@
 //! A write session buffers all metadata until commit and puts file data only into blocks the volume on the disk
 //! does not use (see `Space::alloc_data_run`), so between commits the disk holds the last committed state, whole.
 //! The commit overwrites metadata in place; the [`CommitGate`] keeps a view from reading during it.
-use crate::device::BlockDevice;
+use totality_core::device::BlockDevice;
 use crate::session::Session;
-use crate::{Error, Result};
+use totality_core::{Error, Result};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};

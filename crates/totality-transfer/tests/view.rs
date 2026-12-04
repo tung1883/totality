@@ -1,13 +1,14 @@
 //! The read-only view used while a copy writes to the volume, and the overwrite safety it relies on.
 //! Needs `d_default.img` in APFS_TEST_DIR (default D:\VM). Works on a copy of the image.
 //! Set APFS_KEEP_DIR to keep the written images for an `apfsck` run.
+#[path = "../../totality-core/tests/common/mod.rs"]
 mod common;
 
-use totality_core::common::{sha256_file, HashSink};
+use totality_transfer::common::{sha256_file, HashSink};
 use totality_core::device::FileDevice;
-use totality_core::session::{CancelToken, NoProgress, Phase, ProgressInfo, Session};
+use totality_transfer::session::{CancelToken, NoProgress, Phase, ProgressInfo, Session};
 use totality_core::Error;
-use totality_core::view::{SharedDevice, SnapshotView};
+use totality_transfer::view::{SharedDevice, SnapshotView};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -131,7 +132,7 @@ fn the_view_holds_up_under_concurrent_writes() {
             w.source(&format!("v{i}"), i + 10, 1_500_000 + i as usize * 300_000)
         })
         .collect();
-    let put = |s: &mut Session<SharedDevice<FileDevice>>, i: usize, p: &dyn totality_core::session::Progress, c: &CancelToken| s.push(&w.dir.join("src"), &[(format!("v{i}"), "f.bin".into())], "v", p, c);
+    let put = |s: &mut Session<SharedDevice<FileDevice>>, i: usize, p: &dyn totality_transfer::session::Progress, c: &CancelToken| s.push(&w.dir.join("src"), &[(format!("v{i}"), "f.bin".into())], "v", p, c);
     put(&mut s, 0, &NoProgress, &CancelToken::new()).unwrap();
 
     let done = AtomicBool::new(false);

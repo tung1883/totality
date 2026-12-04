@@ -1,7 +1,7 @@
 //! Port of test_native_session.py: two-way sync end to end on an image copy (conflicts, trash, folder removal).
-use totality_core::common::{local_tree, sha256_file, hex};
+use totality_transfer::common::{local_tree, sha256_file, hex};
 use totality_core::device::FileDevice;
-use totality_core::session::{CancelToken, NoProgress, Session};
+use totality_transfer::session::{CancelToken, NoProgress, Session};
 use totality_sync::{plan, run, Pair, Plan, RunOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -59,7 +59,7 @@ fn two_way_sync_end_to_end() {
     sync(&mut s, &pair);
     let r = s.tree("synctest").unwrap();
     for k in ["keep.txt", "folder/big.bin", "folder/ünï 漫画.txt"] {
-        assert!(r.contains_key(&totality_core::common::key(k)), "{k} missing: {:?}", r.keys());
+        assert!(r.contains_key(&totality_transfer::common::key(k)), "{k} missing: {:?}", r.keys());
     }
 
     eprintln!("2. no-op");

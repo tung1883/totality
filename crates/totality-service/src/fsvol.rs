@@ -1,8 +1,8 @@
 //! A plain filesystem (FAT, exFAT, NTFS) inside an opened VeraCrypt volume, as a `Vol` the rest of the service can browse,
 //! copy to and from, sync and index like a Mac disk.
 use crate::{Vol, VolLock};
-use totality_core::common::{clean_rel, ignored, join, key, Entry};
-use totality_core::session::{CancelToken, Phase, Progress, ProgressInfo};
+use totality_transfer::common::{clean_rel, ignored, join, key, Entry};
+use totality_transfer::session::{CancelToken, Phase, Progress, ProgressInfo};
 use totality_core::{Error, Result};
 use totality_fs::{Fs, FsEntry};
 use totality_sync::Remote;

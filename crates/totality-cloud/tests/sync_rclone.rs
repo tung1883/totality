@@ -1,7 +1,7 @@
 //! End-to-end sync through a real rclone, using its on-the-fly `:local:` backend as the "cloud".
 //! Skipped (passes) when rclone is not installed.
 use totality_cloud::{CloudRemote, Rclone};
-use totality_core::session::{CancelToken, NoProgress};
+use totality_transfer::session::{CancelToken, NoProgress};
 use totality_sync::{plan, run, Pair, RunOptions};
 use std::fs;
 use std::path::Path;
