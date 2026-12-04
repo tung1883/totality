@@ -1,0 +1,25 @@
+name: Damaged disks
+
+on:
+  schedule:
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: ["crates/totality-core/**", "crates/totality-fs/**", "tools/make-test-images.sh", ".github/workflows/hostile.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  hostile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y apfsprogs
+      - run: sh tools/make-test-images.sh "$RUNNER_TEMP/images"
+      - name: exFAT, FAT and NTFS, with overflow checks
+        run: HOSTILE_CASES=6000 cargo test -p totality-fs
+      - name: APFS, with overflow checks
+        run: APFS_TEST_DIR="$RUNNER_TEMP/images" HOSTILE_CASES=3000 cargo test -p totality-core --test hostile --test journal
