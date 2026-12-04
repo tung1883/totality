@@ -2,6 +2,7 @@
 name = "totality-vera"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Reads and writes VeraCrypt volumes (container files, partitions) from the published format description"
 
 [dependencies]

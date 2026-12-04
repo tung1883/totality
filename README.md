@@ -172,6 +172,10 @@ inside the window is used instead). See `PORT-NOTES.md` for the full list and ve
 
 ## Licences
 
-Application code: yours to choose. Dependencies are MIT/Apache-2.0 (Tauri, windows-sys, sha2, serde, caseless,
-unicode-normalization). The WebView2 runtime is Microsoft's. If WinFsp mounting is added later: WinFsp is GPLv3
-with a FLOSS exception; distributing a closed-source product that uses it needs WinFsp's commercial licence.
+Totality is under the [MIT license](LICENSE). The two filesystem libraries, `crates/totality-core` and
+`crates/totality-fs`, are under MIT or Apache-2.0, at your choice.
+
+Dependencies are under permissive licences, mostly MIT or Apache-2.0; a few that come with Tauri are MPL-2.0
+(`cssparser`, `selectors`, `option-ext` and relatives) and `webpki-roots` is CDLA-Permissive-2.0. The fonts in
+`app/ui/fonts` (Inter, Inter Tight, Unbounded) have their own licence, the SIL Open Font License. The WebView2
+runtime is Microsoft's. If WinFsp mounting is added later: WinFsp is GPLv3 with a FLOSS exception.
