@@ -136,6 +136,8 @@ No Python bug was found during the port; nothing has been changed in `legacy-pyt
 
 ## Not verified / open
 
+* Reported by the owner (December 2026): a real APFS USB stick written with this program was then plugged into a Mac
+  and worked fine. macOS version, the operations done and a First Aid (`fsck_apfs`) result are not recorded.
 * apfsck and the Linux kernel driver were **not** run against anything the Rust code wrote (VM not started). The
   evidence is byte-identity with the Python writer (which passed apfsck) plus structural self-checks and fuzzing.
   Run `legacy-python/dev_oracle.py fsck` on images produced by the CLI before trusting it on a real disk.

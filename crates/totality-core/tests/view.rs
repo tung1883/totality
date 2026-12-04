@@ -1,13 +1,15 @@
 //! The read-only view used while a copy writes to the volume, and the overwrite safety it relies on.
-//! Needs `d_default.img` in APFS_TEST_DIR (default D:\VM); skipped if absent. Works on a copy of the image.
+//! Needs `d_default.img` in APFS_TEST_DIR (default D:\VM). Works on a copy of the image.
 //! Set APFS_KEEP_DIR to keep the written images for an `apfsck` run.
+mod common;
+
 use totality_core::common::{sha256_file, HashSink};
 use totality_core::device::FileDevice;
 use totality_core::session::{CancelToken, NoProgress, Phase, ProgressInfo, Session};
 use totality_core::Error;
 use totality_core::view::{SharedDevice, SnapshotView};
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct Work {
@@ -18,10 +20,7 @@ struct Work {
 
 impl Work {
     fn new(tag: &'static str) -> Option<Work> {
-        let base = Path::new(&std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into())).join("d_default.img");
-        if !base.exists() {
-            return None;
-        }
+        let base = common::image("d_default.img")?;
         let dir = std::env::temp_dir().join(format!("apfs-view-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let img = dir.join("t.img");
@@ -56,9 +55,7 @@ impl Work {
 
 impl Drop for Work {
     fn drop(&mut self) {
-        if let Some(keep) = std::env::var_os("APFS_KEEP_DIR") {
-            std::fs::copy(&self.img, Path::new(&keep).join(format!("{}.img", self.tag))).unwrap();
-        }
+        common::keep(&self.img, self.tag);
         std::fs::remove_dir_all(&self.dir).ok();
     }
 }

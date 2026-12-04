@@ -1,0 +1,25 @@
+name: APFS evidence
+
+# Writes to fresh images made by mkapfs and has apfsck check every image the tests wrote.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["crates/totality-core/**", "tools/*.sh", ".github/workflows/apfs-evidence.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  apfsck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y apfsprogs
+      - run: sh tools/make-test-images.sh "$RUNNER_TEMP/images"
+      - name: Tests, keeping every written image
+        run: |
+          mkdir "$RUNNER_TEMP/written"
+          APFS_TEST_DIR="$RUNNER_TEMP/images" APFS_KEEP_DIR="$RUNNER_TEMP/written" cargo test --release -p totality-core
+      - run: sh tools/check-images.sh "$RUNNER_TEMP/written"

@@ -1,5 +1,7 @@
 //! M4: simulated power loss at every device write during commit, then `recover`.
 //! Uses an in-memory overlay over a read-only image, so the source image is never touched.
+mod common;
+
 use totality_core::device::{BlockDevice, FileDevice};
 use totality_core::fs::Fs;
 use totality_core::tx::recover;
@@ -58,9 +60,7 @@ impl BlockDevice for Overlay {
 }
 
 fn image() -> Option<PathBuf> {
-    let dir = std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into());
-    let p = Path::new(&dir).join("d_default.img");
-    p.exists().then_some(p)
+    common::image("d_default.img")
 }
 
 fn overlay(p: &Path) -> Overlay {

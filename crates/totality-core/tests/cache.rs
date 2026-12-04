@@ -1,13 +1,14 @@
 //! The parsed-node cache must never answer with a node that is no longer on the disk. One `Fs` is kept open across
 //! many commits (nothing resets its cache) and compared with a freshly opened one after each.
-//! Needs `d_default.img` in APFS_TEST_DIR (default D:\VM); skipped if absent. Works on a copy of the image.
+//! Needs `d_default.img` in APFS_TEST_DIR (default D:\VM). Works on a copy of the image.
 //! Set APFS_KEEP_DIR to keep the written image for an `apfsck` run.
+mod common;
+
 use totality_core::common::HashSink;
 use totality_core::device::FileDevice;
 use totality_core::fs::Fs;
 use totality_core::ROOT_INO;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 fn contents(fs: &mut Fs<FileDevice>) -> BTreeMap<String, (u64, [u8; 32])> {
     let mut out = BTreeMap::new();
@@ -31,10 +32,7 @@ fn contents(fs: &mut Fs<FileDevice>) -> BTreeMap<String, (u64, [u8; 32])> {
 
 #[test]
 fn a_long_lived_cache_agrees_with_a_fresh_one() {
-    let base = Path::new(&std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into())).join("d_default.img");
-    if !base.exists() {
-        return;
-    }
+    let Some(base) = common::image("d_default.img") else { return };
     let dir = std::env::temp_dir().join(format!("apfs-cache-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let img = dir.join("t.img");
@@ -62,9 +60,7 @@ fn a_long_lived_cache_agrees_with_a_fresh_one() {
         }
     }
     assert!(open(false).check().unwrap().is_empty());
-    if let Some(keep) = std::env::var_os("APFS_KEEP_DIR") {
-        std::fs::copy(&img, Path::new(&keep).join("cache.img")).unwrap();
-    }
+    common::keep(&img, "cache");
     drop(fs);
     std::fs::remove_dir_all(&dir).ok();
 }

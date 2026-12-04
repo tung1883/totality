@@ -1,5 +1,7 @@
 //! M6: Session API — push/pull round trip with verification, overwrite, read-only guard, and
 //! cancel-before-commit leaving every allocated block untouched.
+mod common;
+
 use totality_core::common::sha256_file;
 use totality_core::device::{BlockDevice, FileDevice};
 use totality_core::fs::Fs;
@@ -10,9 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn base_image() -> Option<PathBuf> {
-    let dir = std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into());
-    let p = Path::new(&dir).join("d_default.img");
-    p.exists().then_some(p)
+    common::image("d_default.img")
 }
 
 struct Work {
@@ -44,6 +44,8 @@ impl Work {
 
 impl Drop for Work {
     fn drop(&mut self) {
+        let name = self.dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        common::keep(&self.img, &name);
         std::fs::remove_dir_all(&self.dir).ok();
     }
 }

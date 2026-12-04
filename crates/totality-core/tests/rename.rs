@@ -1,10 +1,12 @@
-//! Rename, move and the Mac trash folder. Needs `d_default.img` and `d_z.img` in APFS_TEST_DIR (default D:\VM);
+//! Rename, move and the Mac trash folder. Needs `d_default.img` and `d_z.img` in APFS_TEST_DIR (default D:\VM).
 //! skipped if absent. Works on copies. Set APFS_KEEP_DIR to keep the written images for an `apfsck` run.
+mod common;
+
 use totality_core::common::sha256_file;
 use totality_core::device::FileDevice;
 use totality_core::session::{expand_local, CancelToken, NoProgress, Session};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 struct Work {
     dir: PathBuf,
@@ -14,10 +16,7 @@ struct Work {
 
 impl Work {
     fn new(base: &str, tag: &str) -> Option<Work> {
-        let from = Path::new(&std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into())).join(base);
-        if !from.exists() {
-            return None;
-        }
+        let from = common::image(base)?;
         let name = format!("{tag}-{}", base.trim_end_matches(".img"));
         let dir = std::env::temp_dir().join(format!("apfs-ren-{name}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -46,9 +45,7 @@ impl Work {
 
 impl Drop for Work {
     fn drop(&mut self) {
-        if let Some(keep) = std::env::var_os("APFS_KEEP_DIR") {
-            std::fs::copy(&self.img, Path::new(&keep).join(format!("{}.img", self.name))).unwrap();
-        }
+        common::keep(&self.img, &self.name);
         std::fs::remove_dir_all(&self.dir).ok();
     }
 }
