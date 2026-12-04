@@ -16,6 +16,15 @@ pub trait BlockDevice {
     fn flush(&mut self) -> Result<()>;
 }
 
+/// Makes writes durable. Some device handles have no such operation at all; every other failure counts.
+pub fn sync(f: &File) -> Result<()> {
+    match f.sync_all() {
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+        Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(1 | 50)) => Ok(()),
+        other => Ok(other?),
+    }
+}
+
 pub struct FileDevice {
     f: File,
     offset: u64,
@@ -91,8 +100,7 @@ impl BlockDevice for FileDevice {
 
     fn flush(&mut self) -> Result<()> {
         if self.writable {
-            // fsync can fail on some device handles; the Python reference ignores that too
-            let _ = self.f.sync_all();
+            sync(&self.f)?;
         }
         Ok(())
     }
