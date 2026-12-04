@@ -17,6 +17,8 @@ fn u64le(b: &[u8], o: usize) -> u64 {
 
 const EOC: u32 = 0xFFFF_FFFF;
 const ATTR_DIR: u16 = 0x10;
+/// Largest a folder may be, from the specification.
+const MAX_FOLDER: u64 = 256 << 20;
 
 /// Days since 1970-01-01 <-> civil date (shared with the FAT driver's algorithm).
 fn days(y: i64, m: i64, d: i64) -> i64 {
@@ -104,7 +106,21 @@ impl ExFat {
         if &b[3..11] != b"EXFAT   " {
             return err("not an exFAT volume");
         }
-        let (bps, spc) = (1u64 << b[108], 1u64 << b[109]);
+        // the sizes are powers of two given as exponents: 512 to 4096 bytes a sector, at most 32 MiB a cluster
+        let (sector_shift, cluster_shift) = (u32::from(b[108]), u32::from(b[109]));
+        if !(9..=12).contains(&sector_shift) || sector_shift + cluster_shift > 25 {
+            return err("exFAT: implausible sector or cluster size");
+        }
+        let (bps, spc) = (1u64 << sector_shift, 1u64 << cluster_shift);
+        let size = s.seek(SeekFrom::End(0))?;
+        let (clusters, fat_at, heap_at) = (u32le(&b, 92) as u64, u32le(&b, 80) as u64 * bps, u32le(&b, 88) as u64 * bps);
+        let fits = |start: u64, len: u64| start.checked_add(len).is_some_and(|end| end <= size);
+        if clusters == 0 || clusters > 0xFFFF_FFF5 || !fits(fat_at, (clusters + 2) * 4) || !fits(heap_at, clusters * bps * spc) {
+            return err("exFAT: the volume describes more than there is");
+        }
+        if !(2..clusters + 2).contains(&(u32le(&b, 96) as u64)) {
+            return err("exFAT: the root folder lies outside the volume");
+        }
         let mut f = ExFat {
             s,
             writable,
@@ -136,8 +152,16 @@ impl ExFat {
             }
         }
         let Some((bc, blen)) = bm else { return err("exFAT: no allocation bitmap") };
+        let needed = u64::from(f.clusters).div_ceil(8);
+        if blen < needed || blen > needed + f.cs {
+            return err("exFAT: the allocation bitmap has the wrong size");
+        }
         f.bitmap = f.chain_n(bc, blen.div_ceil(f.cs) as usize)?;
         if let Some((uc, ulen)) = up {
+            // 65536 characters of two bytes each at most
+            if ulen > 128 * 1024 {
+                return err("exFAT: the up-case table is too large");
+            }
             let mut raw = vec![0u8; ulen as usize];
             let ucl = f.chain_n(uc, ulen.div_ceil(f.cs) as usize)?;
             f.read_clusters(&ucl, 0, &mut raw)?;
@@ -205,6 +229,20 @@ impl ExFat {
         self.wr(self.fat_off + c as u64 * 4, &v.to_le_bytes())
     }
 
+    /// True for a cluster number the volume has.
+    fn inside(&self, c: u32) -> bool {
+        c >= 2 && u64::from(c) < u64::from(self.clusters) + 2
+    }
+
+    /// The `n` clusters from `first`, for data kept in one piece.
+    fn contiguous(&self, first: u32, n: u64) -> Result<Vec<u32>> {
+        let end = u64::from(first).checked_add(n);
+        if first < 2 || end.is_none_or(|end| end > u64::from(self.clusters) + 2) {
+            return err("exFAT: data lies outside the volume");
+        }
+        Ok((0..n as u32).map(|i| first + i).collect())
+    }
+
     /// The whole FAT chain starting at `first`.
     fn chain(&mut self, first: u32) -> Result<Vec<u32>> {
         if let Some((f, v)) = &self.chain_cache {
@@ -214,7 +252,7 @@ impl ExFat {
         }
         let mut v = Vec::new();
         let mut c = first;
-        while c >= 2 && c < self.clusters + 2 {
+        while self.inside(c) {
             v.push(c);
             if v.len() > self.clusters as usize {
                 return err("exFAT: loop in a cluster chain");
@@ -231,7 +269,7 @@ impl ExFat {
         if v.len() >= n {
             Ok(v[..n].to_vec())
         } else {
-            Ok((0..n as u32).map(|i| first + i).collect()) // a contiguous file (bitmap / up-case / NoFatChain)
+            self.contiguous(first, n as u64) // a contiguous file (bitmap / up-case / NoFatChain)
         }
     }
 
@@ -239,9 +277,13 @@ impl ExFat {
         if first < 2 || len == 0 {
             return Ok(Vec::new());
         }
-        let n = len.div_ceil(self.cs) as usize;
+        let wanted = len.div_ceil(self.cs);
+        if wanted > u64::from(self.clusters) {
+            return err("exFAT: a file is larger than the volume");
+        }
+        let n = wanted as usize;
         if nofat {
-            Ok((0..n as u32).map(|i| first + i).collect())
+            self.contiguous(first, wanted)
         } else {
             let mut v = self.chain(first)?;
             v.truncate(n.max(v.len().min(n)));
@@ -254,7 +296,7 @@ impl ExFat {
         while done < buf.len() {
             let pos = off + done as u64;
             let (ci, within) = ((pos / self.cs) as usize, pos % self.cs);
-            let Some(&c) = cl.get(ci) else { return err("exFAT: read past the end of a chain") };
+            let Some(&c) = cl.get(ci).filter(|&&c| self.inside(c)) else { return err("exFAT: read past the end of a chain") };
             // merge consecutive clusters into one read
             let mut run = 1usize;
             while cl.get(ci + run).is_some_and(|&n| n == cl[ci + run - 1] + 1) && (run as u64 * self.cs) < (buf.len() - done) as u64 + within {
@@ -270,11 +312,11 @@ impl ExFat {
 
     // -- directories -------------------------------------------------------------------------------
     fn dir_clusters(&mut self, d: Dir) -> Result<Vec<u32>> {
-        if d.nofat {
-            Ok((0..d.len.div_ceil(self.cs) as u32).map(|i| d.first + i).collect())
-        } else {
-            self.chain(d.first)
+        let cl = if d.nofat { self.contiguous(d.first, d.len.div_ceil(self.cs))? } else { self.chain(d.first)? };
+        if cl.len() as u64 > MAX_FOLDER / self.cs {
+            return err("exFAT: a folder is larger than exFAT allows");
         }
+        Ok(cl)
     }
 
     /// Byte offsets of every 32-byte entry slot of a directory.
@@ -306,6 +348,11 @@ impl ExFat {
                     let n = e[1] as usize;
                     if i + n >= pos.len() {
                         break;
+                    }
+                    // a file entry is followed by its stream entry and at least one name entry
+                    if n < 2 {
+                        i += 1;
+                        continue;
                     }
                     let attr = u16le(e, 4);
                     let mtime = from_dos(u32le(e, 12));
@@ -365,24 +412,29 @@ impl ExFat {
     }
 
     // -- allocation --------------------------------------------------------------------------------
+    /// The byte of the allocation bitmap that holds cluster `c`, and the bit in it.
+    fn bit_place(&self, c: u32) -> Result<(u64, u8)> {
+        if !self.inside(c) {
+            return err("exFAT: no such cluster");
+        }
+        let i = u64::from(c - 2);
+        let Some(&holder) = self.bitmap.get((i / 8 / self.cs) as usize) else { return err("exFAT: the allocation bitmap is too short") };
+        Ok((self.coff(holder) + i / 8 % self.cs, 1 << (i % 8)))
+    }
     fn bit(&mut self, c: u32) -> Result<bool> {
-        let i = (c - 2) as u64;
-        let (ci, off) = ((i / 8 / self.cs) as usize, i / 8 % self.cs);
+        let (o, mask) = self.bit_place(c)?;
         let mut b = [0u8; 1];
-        let o = self.coff(self.bitmap[ci]) + off;
         self.rd(o, &mut b)?;
-        Ok(b[0] & (1 << (i % 8)) != 0)
+        Ok(b[0] & mask != 0)
     }
     fn set_bit(&mut self, c: u32, v: bool) -> Result<()> {
-        let i = (c - 2) as u64;
-        let (ci, off) = ((i / 8 / self.cs) as usize, i / 8 % self.cs);
-        let o = self.coff(self.bitmap[ci]) + off;
+        let (o, mask) = self.bit_place(c)?;
         let mut b = [0u8; 1];
         self.rd(o, &mut b)?;
         if v {
-            b[0] |= 1 << (i % 8)
+            b[0] |= mask
         } else {
-            b[0] &= !(1 << (i % 8))
+            b[0] &= !mask
         }
         self.wr(o, &b)
     }
@@ -392,14 +444,14 @@ impl ExFat {
         if self.free == 0 {
             return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "the volume is full"));
         }
-        let start = near.map_or(self.next_hint, |n| n + 1);
+        let start = near.map_or(self.next_hint, |n| n.saturating_add(1)).max(2);
         let total = self.clusters;
         for k in 0..total {
-            let c = 2 + (start - 2 + k) % total;
+            let c = 2 + ((u64::from(start - 2) + u64::from(k)) % u64::from(total)) as u32;
             if !self.bit(c)? {
                 self.set_bit(c, true)?;
-                self.free -= 1;
-                self.next_hint = c + 1;
+                self.free = self.free.saturating_sub(1);
+                self.next_hint = c.saturating_add(1);
                 return Ok(c);
             }
         }
@@ -568,7 +620,7 @@ impl ExFat {
             self.root.len = cl.len() as u64 * self.cs;
         }
         let pos = self.entry_positions(Dir { first: d.first, len: cl.len() as u64 * self.cs, nofat: false })?;
-        let start = pos.len() - (self.cs / 32) as usize - tail;
+        let Some(start) = pos.len().checked_sub((self.cs / 32) as usize + tail) else { return err("exFAT: the folder did not grow as expected") };
         if start + set.len() > pos.len() {
             return err("exFAT: the entry set does not fit in one new cluster");
         }
@@ -623,6 +675,9 @@ fn decode_upcase(t: &[u16]) -> Vec<u16> {
             let base = out.len();
             out.extend((0..n).map(|k| (base + k) as u16));
             i += 2;
+            if out.len() > 0x1_0000 {
+                break;
+            }
         } else {
             out.push(t[i]);
             i += 1;
@@ -709,6 +764,9 @@ impl Fs for ExFat {
     fn mkdir(&mut self, path: &str) -> Result<()> {
         self.deny()?;
         let (dir, owner, name) = self.parent(path)?;
+        if name.encode_utf16().count() > 255 || name.is_empty() {
+            return err("invalid file name");
+        }
         if self.sets(dir)?.iter().any(|s| self.same(&s.name, &name)) {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already exists"));
         }
@@ -736,6 +794,9 @@ impl Fs for ExFat {
         self.deny()?;
         let Some((_, Some(s))) = self.find(from)? else { return err("not found") };
         let (ndir, owner, name) = self.parent(to)?;
+        if name.encode_utf16().count() > 255 || name.is_empty() {
+            return err("invalid file name");
+        }
         if self.sets(ndir)?.iter().any(|x| self.same(&x.name, &name)) {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the target exists"));
         }
