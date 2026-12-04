@@ -45,8 +45,10 @@ collects `Totality.exe`, `WebView2Loader.dll`, `totality-cli.exe`, `integrations
 
 ## Tests
 
-Image-based tests read `*.img` files from `APFS_TEST_DIR` (default `D:\VM`) and skip when it is missing. They only
-ever write to temp copies. Generate images with `legacy-python/dev_oracle.py mk` (needs the dev VM).
+Image-based tests read `*.img` files from `APFS_TEST_DIR` (default `D:\VM`) and **fail** when they are missing
+(`APFS_SKIP_IMAGES=1` skips them). They only ever write to temp copies. On Linux, `tools/make-test-images.sh` makes the
+images (needs `apfsprogs`); with `APFS_KEEP_DIR` set, the written images are kept for `tools/check-images.sh`,
+which runs `apfsck` on them.
 
 * `cargo test --release` : unit, node round-trip on every image, crash/recovery at every commit write, session
   (verify, cancel), sync (ported planner tests + end-to-end), service (all transfer directions), edge cases, fuzz.

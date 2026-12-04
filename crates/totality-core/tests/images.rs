@@ -1,4 +1,6 @@
-//! Image-based tests. Point APFS_TEST_DIR at a folder of *.img files (default D:\VM); skipped if absent.
+//! Image-based tests, over every *.img in APFS_TEST_DIR (default D:\VM).
+mod common;
+
 use totality_core::device::FileDevice;
 use totality_core::fs::Fs;
 use totality_core::node::{build_node, parse_node};
@@ -6,9 +8,12 @@ use totality_core::{rd, Result};
 use std::path::PathBuf;
 
 fn images() -> Vec<PathBuf> {
-    let dir = std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into());
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
-    let mut v: Vec<PathBuf> = rd
+    // the two named images make an empty or missing folder fail instead of passing with nothing checked
+    if common::image("d_default.img").is_none() || common::image("d_z.img").is_none() {
+        return vec![];
+    }
+    let mut v: Vec<PathBuf> = std::fs::read_dir(common::folder())
+        .unwrap()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "img"))
@@ -26,10 +31,6 @@ fn open(p: &PathBuf) -> Result<Fs<FileDevice>> {
 #[test]
 fn node_roundtrip_all_images() {
     let imgs = images();
-    if imgs.is_empty() {
-        eprintln!("no test images; skipped");
-        return;
-    }
     for p in &imgs {
         let mut fs = open(p).unwrap();
         let bs = fs.bs;

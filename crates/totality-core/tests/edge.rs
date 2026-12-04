@@ -1,15 +1,13 @@
 //! Plan §8.2.7 edge cases and §8.2.8 fuzz. Self-consistency only: structure check + content read-back
 //! after every batch (apfsck from the dev VM is the independent oracle and is run separately).
+mod common;
+
 use totality_core::common::{hex, HashSink};
 use totality_core::device::FileDevice;
 use totality_core::fs::Fs;
 use totality_core::ROOT_INO;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
-fn dir() -> String {
-    std::env::var("APFS_TEST_DIR").unwrap_or_else(|_| r"D:\VM".into())
-}
+use std::path::PathBuf;
 
 struct W {
     tmp: PathBuf,
@@ -18,10 +16,7 @@ struct W {
 
 impl W {
     fn new(tag: &str, base: &str) -> Option<W> {
-        let b = Path::new(&dir()).join(base);
-        if !b.exists() {
-            return None;
-        }
+        let b = common::image(base)?;
         let tmp = std::env::temp_dir().join(format!("apfs-edge-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let img = tmp.join("t.img");
@@ -41,6 +36,8 @@ impl W {
 
 impl Drop for W {
     fn drop(&mut self) {
+        let name = self.tmp.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        common::keep(&self.img, &name);
         std::fs::remove_dir_all(&self.tmp).ok();
     }
 }
