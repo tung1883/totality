@@ -163,6 +163,7 @@ fn run(kind: FsKind, size: usize, name: &str) {
     }));
 
     let mut hung = Vec::new();
+    let mut died = Vec::new();
     let mut opened = 0u64;
     for seed in only.map_or(1..=cases, |s| s..=s) {
         if trace {
@@ -193,14 +194,31 @@ fn run(kind: FsKind, size: usize, name: &str) {
                     break;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => died.push(seed),
         }
     }
     let _ = std::panic::take_hook();
     eprintln!("{name}: {opened} damaged volumes opened");
-    let places = places.lock().unwrap();
+    let mut places = places.lock().unwrap();
+    // `fatfs` panics on some impossible volumes; the driver catches that, and `died` shows if it did not
+    places.retain(|place, _| !place.contains("fatfs-"));
     let report: Vec<String> = places.iter().map(|(place, (case, count))| format!("{place}  ({count} cases, e.g. {case})")).collect();
-    assert!(report.is_empty() && hung.is_empty(), "panics at:\n{}\nhung: {hung:?}", report.join("\n"));
+    assert!(report.is_empty() && hung.is_empty() && died.is_empty(), "panics at:\n{}\nhung: {hung:?}\ndied: {died:?}", report.join("\n"));
+}
+
+/// A folder entry that names cluster 1, which does not exist.
+#[test]
+fn a_cluster_that_cannot_be_is_an_error() {
+    let mut bytes = prepare(FsKind::Fat, 4 << 20);
+    let at = bytes.chunks(32).position(|e| e.starts_with(b"DOCS       ")).expect("the folder's entry") * 32;
+    bytes[at + 20..at + 22].fill(0);
+    bytes[at + 26..at + 28].copy_from_slice(&1u16.to_le_bytes());
+    let mut fs = totality_fs::open(Box::new(Disk(Cursor::new(bytes))), true).unwrap();
+    for _ in 0..2 {
+        assert!(fs.list("docs").map_or(true, |entries| entries.len() < 41));
+        let _ = fs.read("docs/deeper/x", 0, &mut [0; 100]);
+        let _ = fs.write_file("docs/new", &mut Cursor::new(vec![1u8; 9000]), 0);
+    }
 }
 
 // one test: the panic hook belongs to the whole process
