@@ -20,7 +20,7 @@ New-Item -ItemType Directory -Force "$out\licenses" | Out-Null
 Copy-Item "$root\app\ui\fonts\OFL-*.txt" "$out\licenses" -Force
 if (Test-Path "$out\integrations") { Remove-Item "$out\integrations" -Recurse -Force }
 Copy-Item "$root\integrations" "$out\integrations" -Recurse -Force
-Get-ChildItem "$out\integrations" -Recurse -Include '__pycache__' -Directory | Remove-Item -Recurse -Force
+Get-ChildItem "$out\integrations" -Recurse -Include '__pycache__', '.pytest_cache' -Directory -Force | Remove-Item -Recurse -Force
 
 $zip = "$root\dist\Totality.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }

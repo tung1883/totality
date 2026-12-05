@@ -4612,7 +4612,7 @@ checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "totality-app"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4629,7 +4629,7 @@ dependencies = [
 
 [[package]]
 name = "totality-cli"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "serde_json",
  "totality-core",
@@ -4701,7 +4701,7 @@ dependencies = [
 
 [[package]]
 name = "totality-service"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "md-5",
  "serde",
