@@ -4,7 +4,7 @@ name: APFS evidence
 on:
   workflow_dispatch:
   pull_request:
-    paths: ["crates/totality-core/**", "tools/*.sh", "tools/damage-image.py", ".github/workflows/apfs-evidence.yml"]
+    paths: ["crates/totality-core/**", "crates/totality-transfer/**", "tools/*.sh", "tools/damage-image.py", ".github/workflows/apfs-evidence.yml"]
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
       - name: Tests, keeping every written image
         run: |
           mkdir "$RUNNER_TEMP/written"
-          APFS_TEST_DIR="$RUNNER_TEMP/images" APFS_KEEP_DIR="$RUNNER_TEMP/written" cargo test --release -p totality-core
+          APFS_TEST_DIR="$RUNNER_TEMP/images" APFS_KEEP_DIR="$RUNNER_TEMP/written" cargo test --release -p totality-core -p totality-transfer
       - run: sh tools/check-images.sh "$RUNNER_TEMP/written"
       - name: The checker rejects a damaged image
         run: |

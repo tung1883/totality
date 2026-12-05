@@ -1,11 +1,12 @@
 //! M6: Session API — push/pull round trip with verification, overwrite, read-only guard, and
 //! cancel-before-commit leaving every allocated block untouched.
+#[path = "../../totality-core/tests/common/mod.rs"]
 mod common;
 
-use totality_core::common::sha256_file;
+use totality_transfer::common::sha256_file;
 use totality_core::device::{BlockDevice, FileDevice};
 use totality_core::fs::Fs;
-use totality_core::session::{expand_local, CancelToken, NoProgress, Phase, ProgressInfo, Session};
+use totality_transfer::session::{expand_local, CancelToken, NoProgress, Phase, ProgressInfo, Session};
 use totality_core::Error;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

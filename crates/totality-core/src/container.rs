@@ -7,6 +7,7 @@ use crate::{rd, Error, Result, T_CPMAP, T_NXSB};
 use std::collections::HashMap;
 
 const NXSB_MAGIC: u32 = 0x4253_584E;
+const MAX_CHECKPOINT_BLOCKS: u32 = 1 << 16;
 
 pub struct Container {
     pub bs: u32,
@@ -51,6 +52,9 @@ impl Container {
             return Err(Error::unsupported("non-contiguous checkpoint area"));
         }
         let desc_base = desc_base as u64;
+        if desc_blocks > MAX_CHECKPOINT_BLOCKS || desc_base.checked_add(desc_blocks as u64).is_none_or(|end| end > tx.dev.len_blocks()) {
+            return Err(Error::apfs(format!("implausible checkpoint area: {desc_blocks} blocks at {desc_base}")));
+        }
         let mut best: Option<(u64, u64, Vec<u8>)> = None;
         let mut maps: Vec<(u64, Vec<u8>)> = Vec::new();
         for i in 0..desc_blocks as u64 {
@@ -118,7 +122,8 @@ impl Container {
 
     pub fn next_oid(&mut self, count: u64) -> Result<u64> {
         let v = rd::u64(&self.sb, 88)?;
-        rd::put_u64(&mut self.sb, 88, v + count);
+        let next = v.checked_add(count).ok_or_else(|| Error::apfs("object numbers are exhausted"))?;
+        rd::put_u64(&mut self.sb, 88, next);
         Ok(v)
     }
 

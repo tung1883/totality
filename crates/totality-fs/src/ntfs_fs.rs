@@ -159,10 +159,10 @@ fn parse_runs(b: &[u8], start_vcn: u64) -> Result<Vec<Run>> {
                 d |= -1i64 << (8 * on);
             }
             p += on;
-            lcn += d;
+            lcn = lcn.checked_add(d).filter(|&l| l >= 0).ok_or_else(|| bad("bad run list: a run starts before the volume"))?;
             runs.push(Run { vcn, lcn: lcn as u64, len });
         }
-        vcn += len;
+        vcn = vcn.checked_add(len).ok_or_else(|| bad("bad run list: too long"))?;
     }
     Ok(runs)
 }
@@ -295,6 +295,46 @@ fn nr_info(a: &[u8]) -> Result<(Vec<Run>, u64, u64, u64)> {
 
 // ---- file records ----------------------------------------------------------------------------------------------------
 
+/// Refuses an attribute whose name, value or run list would lie outside it, or whose value is too short
+/// for its type: the accessors above rely on this.
+fn check_attr(a: &[u8]) -> Result<()> {
+    let short = || bad("bad attribute in a file record");
+    if a.len() < 24 {
+        return Err(short());
+    }
+    let name_end = r16(a, 10) as usize + a[9] as usize * 2;
+    if a[9] != 0 && name_end > a.len() {
+        return Err(short());
+    }
+    if a_nonres(a) {
+        if a.len() < 64 || r16(a, 32) as usize > a.len() {
+            return Err(short());
+        }
+        return Ok(());
+    }
+    let (length, offset) = (r32(a, 16) as usize, r16(a, 20) as usize);
+    if offset.checked_add(length).is_none_or(|end| end > a.len()) {
+        return Err(short());
+    }
+    let value = &a[offset..offset + length];
+    let whole = match a_ty(a) {
+        SI => length >= 48,
+        FNAME => file_name_ok(value),
+        ROOT => length >= 32,
+        VOLINFO => length >= 12,
+        _ => true,
+    };
+    if !whole {
+        return Err(short());
+    }
+    Ok(())
+}
+
+/// A $FILE_NAME value, which is also the key of a folder's index: the fixed part and the whole name.
+fn file_name_ok(value: &[u8]) -> bool {
+    value.len() >= 66 && value.len() >= 66 + value[64] as usize * 2
+}
+
 #[derive(Clone)]
 struct Rec {
     head: Vec<u8>,
@@ -322,6 +362,7 @@ impl Rec {
             if len < 16 || len % 8 != 0 || o + len > used {
                 return Err(bad("bad attribute in a file record"));
             }
+            check_attr(&b[o..o + len])?;
             attrs.push(b[o..o + len].to_vec());
             o += len;
         }
@@ -420,6 +461,9 @@ fn parse_entries(b: &[u8], start: usize, end: usize) -> Result<Vec<Raw>> {
         let last = fl & 2 != 0;
         let child = if fl & 1 != 0 && elen >= 24 { Some(r64(b, o + elen - 8)) } else { None };
         let key = if last { Vec::new() } else { b[o + 16..o + 16 + klen].to_vec() };
+        if !last && !file_name_ok(&key) {
+            return Err(bad("bad name in a folder index"));
+        }
         out.push(Raw { fref: r64(b, o), key, child, last });
         if last {
             break;
@@ -487,18 +531,26 @@ fn si_value(t: [u64; 4], flags: u32, secid: u32) -> Vec<u8> {
 
 // ---- nonresident data on the stream ----------------------------------------------------------------------------------
 
+/// The byte `into` clusters starting at cluster `lcn`.
+fn cluster_at(lcn: u64, cs: u64, into: u64) -> Result<u64> {
+    lcn.checked_mul(cs).and_then(|at| at.checked_add(into)).ok_or_else(|| bad("a cluster number outside the volume"))
+}
+
 fn nr_read(s: &mut Box<dyn Stream>, cs: u64, runs: &[Run], off: u64, buf: &mut [u8]) -> Result<()> {
     let mut pos = off;
     let mut done = 0usize;
     while done < buf.len() {
         let vc = pos / cs;
-        let Some(r) = runs.iter().find(|r| vc >= r.vcn && vc < r.vcn + r.len) else { return Err(bad("read outside the allocated clusters")) };
-        let into = pos - r.vcn * cs;
-        let n = ((r.len * cs - into) as usize).min(buf.len() - done);
+        let Some(r) = runs.iter().find(|r| vc >= r.vcn && vc - r.vcn < r.len) else { return Err(bad("read outside the allocated clusters")) };
+        let into = pos - r.vcn.saturating_mul(cs);
+        let n = (r.len.saturating_mul(cs).saturating_sub(into) as usize).min(buf.len() - done);
+        if n == 0 {
+            return Err(bad("read outside the allocated clusters"));
+        }
         if r.lcn == SPARSE {
             buf[done..done + n].fill(0);
         } else {
-            s.seek(SeekFrom::Start(r.lcn * cs + into))?;
+            s.seek(SeekFrom::Start(cluster_at(r.lcn, cs, into)?))?;
             s.read_exact(&mut buf[done..done + n])?;
         }
         done += n;
@@ -512,13 +564,16 @@ fn nr_write(s: &mut Box<dyn Stream>, cs: u64, runs: &[Run], off: u64, data: &[u8
     let mut done = 0usize;
     while done < data.len() {
         let vc = pos / cs;
-        let Some(r) = runs.iter().find(|r| vc >= r.vcn && vc < r.vcn + r.len) else { return Err(bad("write outside the allocated clusters")) };
+        let Some(r) = runs.iter().find(|r| vc >= r.vcn && vc - r.vcn < r.len) else { return Err(bad("write outside the allocated clusters")) };
         if r.lcn == SPARSE {
             return Err(unsupported("writing into a sparse region"));
         }
-        let into = pos - r.vcn * cs;
-        let n = ((r.len * cs - into) as usize).min(data.len() - done);
-        s.seek(SeekFrom::Start(r.lcn * cs + into))?;
+        let into = pos - r.vcn.saturating_mul(cs);
+        let n = (r.len.saturating_mul(cs).saturating_sub(into) as usize).min(data.len() - done);
+        if n == 0 {
+            return Err(bad("write outside the allocated clusters"));
+        }
+        s.seek(SeekFrom::Start(cluster_at(r.lcn, cs, into)?))?;
         s.write_all(&data[done..done + n])?;
         done += n;
         pos += n as u64;
@@ -575,11 +630,23 @@ impl NtfsFs {
             return Err(bad("unusual NTFS geometry"));
         }
         let cs = bps * spc;
-        let size_of = |v: i8| if v > 0 { v as u64 * cs } else { 1u64 << (-(v as i32)) };
+        let size_of = |v: i8| match v {
+            1.. => v as u64 * cs,
+            -31..=0 => 1u64 << (-(v as i32)),
+            _ => 0,
+        };
         let rec_size = size_of(b[64] as i8) as usize;
         let idx_size = size_of(b[68] as i8) as usize;
         if !(512..=65536).contains(&rec_size) || !(512..=65536).contains(&idx_size) {
             return Err(bad("unusual NTFS record sizes"));
+        }
+        let size = s.seek(SeekFrom::End(0))?;
+        let total_clusters = r64(&b, 40) / spc;
+        if total_clusters == 0 || total_clusters.checked_mul(cs).is_none_or(|end| end > size) {
+            return Err(bad("the NTFS volume describes more than there is"));
+        }
+        if r64(&b, 48) >= total_clusters || r64(&b, 56) >= total_clusters {
+            return Err(bad("the MFT lies outside the volume"));
         }
         let mut fs = NtfsFs {
             s,
@@ -589,7 +656,7 @@ impl NtfsFs {
             cs,
             rec_size,
             idx_size,
-            total_clusters: r64(&b, 40) / spc,
+            total_clusters,
             mirr_lcn: r64(&b, 56),
             serial: r64(&b, 72),
             mft_runs: Vec::new(),
@@ -608,19 +675,20 @@ impl NtfsFs {
         let rec0 = Rec::parse(first)?;
         let i = rec0.find(DATA, &[]).ok_or_else(|| bad("$MFT has no data"))?;
         let (runs, _, size, _) = nr_info(&rec0.attrs[i])?;
-        fs.mft_runs = runs;
-        fs.mft_len = size;
+        fs.mft_runs = fs.inside(runs)?;
+        fs.mft_len = fs.sized(size, u64::MAX)? as u64;
         if rec0.has(ATTR_LIST) {
             // a very fragmented MFT: the rest of its runs are in extension records, which the first runs can reach
             if let Some(Data::Nr { runs, size, .. }) = fs.attr_data(&rec0, 0, DATA, &[])? {
                 fs.mft_runs = runs;
-                fs.mft_len = size;
+                fs.mft_len = fs.sized(size, u64::MAX)? as u64;
             }
         }
         let r10 = fs.read_rec(10)?;
         match fs.attr_data(&r10, 10, DATA, &[])? {
             Some(Data::Nr { runs, size, .. }) => {
-                let mut raw = vec![0u8; size as usize];
+                // 65536 characters of two bytes each
+                let mut raw = vec![0u8; fs.sized(size, 128 << 10)?];
                 nr_read(&mut fs.s, cs, &runs, 0, &mut raw)?;
                 fs.upcase = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             }
@@ -638,6 +706,24 @@ impl NtfsFs {
     }
 
     // -- raw access --
+
+    /// A length read from the disk, as something safe to allocate: no more than the volume holds, nor
+    /// than `limit`.
+    fn sized(&self, size: u64, limit: u64) -> Result<usize> {
+        if size > limit.min(self.total_clusters * self.cs) {
+            return Err(bad("implausible size of a structure"));
+        }
+        Ok(size as usize)
+    }
+
+    /// A run list, if every run lies inside the volume.
+    fn inside(&self, runs: Vec<Run>) -> Result<Vec<Run>> {
+        let outside = |r: &Run| r.lcn != SPARSE && r.lcn.checked_add(r.len).is_none_or(|end| end > self.total_clusters);
+        if runs.iter().any(outside) {
+            return Err(bad("a file points outside the volume"));
+        }
+        Ok(runs)
+    }
 
     fn read_rec(&mut self, no: u64) -> Result<Rec> {
         let off = no * self.rec_size as u64;
@@ -667,7 +753,8 @@ impl NtfsFs {
             let la = &rec.attrs[li];
             let list = if a_nonres(la) {
                 let (runs, _, size, _) = nr_info(la)?;
-                let mut v = vec![0u8; size as usize];
+                let mut v = vec![0u8; self.sized(size, 1 << 20)?];
+                let runs = self.inside(runs)?;
                 nr_read(&mut self.s, self.cs, &runs, 0, &mut v)?;
                 v
             } else {
@@ -680,6 +767,9 @@ impl NtfsFs {
                     break;
                 }
                 let (nl, no_) = (list[o + 6] as usize, list[o + 7] as usize);
+                if no_ + nl * 2 > elen {
+                    break;
+                }
                 let ename: Vec<u16> = (0..nl).map(|i| r16(&list, o + no_ + i * 2)).collect();
                 if ety == ty && ename == name {
                     let (svcn, holder) = (r64(&list, o + 8), r64(&list, o + 16) & MASK48);
@@ -703,9 +793,13 @@ impl NtfsFs {
         }
         let (mut runs, alloc, size, init) = (Vec::new(), r64(first, 40), r64(first, 48), r64(first, 56));
         for (_, a) in &pieces {
+            if !a_nonres(a) || runs.len() > 1 << 20 {
+                return Err(bad("an attribute whose pieces do not belong together"));
+            }
             runs.extend(nr_info(a)?.0);
         }
-        Ok(Some(Data::Nr { runs, alloc, size, init, flags: a_flags(first) }))
+        let flags = a_flags(first);
+        Ok(Some(Data::Nr { runs: self.inside(runs)?, alloc, size, init, flags }))
     }
 
     fn read_all(&mut self, rec: &Rec, no: u64, ty: u32, name: &[u16]) -> Result<Option<Vec<u8>>> {
@@ -713,7 +807,7 @@ impl NtfsFs {
             None => None,
             Some(Data::Res(v)) => Some(v),
             Some(Data::Nr { runs, size, init, .. }) => {
-                let mut v = vec![0u8; size as usize];
+                let mut v = vec![0u8; self.sized(size, 64 << 20)?];
                 let n = init.min(size) as usize;
                 nr_read(&mut self.s, self.cs, &runs, 0, &mut v[..n])?;
                 Some(v)
@@ -748,7 +842,7 @@ impl NtfsFs {
 
     fn read_block(&mut self, runs: &[Run], vcn: u64) -> Result<Vec<u8>> {
         let mut b = vec![0u8; self.idx_size];
-        let off = vcn * self.unit();
+        let off = vcn.checked_mul(self.unit()).ok_or_else(|| bad("bad directory block number"))?;
         nr_read(&mut self.s, self.cs, runs, off, &mut b)?;
         if &b[0..4] != b"INDX" {
             return Err(bad("bad directory block"));
@@ -772,15 +866,19 @@ impl NtfsFs {
         Ok((entries, runs))
     }
 
-    fn walk(&mut self, runs: &[Run], nodes: Vec<Raw>, out: &mut Vec<E>, depth: usize) -> Result<()> {
+    fn walk(&mut self, runs: &[Run], nodes: Vec<Raw>, out: &mut Vec<E>, seen: &mut std::collections::HashSet<u64>, depth: usize) -> Result<()> {
         if depth > 40 {
             return Err(bad("folder index is too deep"));
         }
         for r in nodes {
             if let Some(c) = r.child {
+                // a block has one parent: meeting it again means the index is damaged, and could go on for ever
+                if !seen.insert(c) {
+                    return Err(bad("a folder block is used twice"));
+                }
                 let b = self.read_block(runs, c)?;
                 let sub = parse_entries(&b, 24 + r32(&b, 24) as usize, 24 + r32(&b, 28) as usize)?;
-                self.walk(runs, sub, out, depth + 1)?;
+                self.walk(runs, sub, out, seen, depth + 1)?;
             }
             if !r.last {
                 out.push(E { fref: r.fref, key: r.key, child: None });
@@ -793,7 +891,7 @@ impl NtfsFs {
     fn load_dir(&mut self, rec: &Rec, no: u64) -> Result<Vec<E>> {
         let (root, runs) = self.dir_parts(rec, no)?;
         let mut out = Vec::new();
-        self.walk(&runs, root, &mut out, 0)?;
+        self.walk(&runs, root, &mut out, &mut Default::default(), 0)?;
         Ok(out)
     }
 
@@ -856,7 +954,10 @@ impl NtfsFs {
         }
         let rec = self.read_rec(6)?;
         let Some(Data::Nr { runs, size, .. }) = self.attr_data(&rec, 6, DATA, &[])? else { return Err(bad("$Bitmap is missing")) };
-        let mut v = vec![0u8; size as usize];
+        if size < self.total_clusters.div_ceil(8) {
+            return Err(bad("$Bitmap is shorter than the volume"));
+        }
+        let mut v = vec![0u8; self.sized(size, self.total_clusters.div_ceil(8) + 64 * 1024)?];
         nr_read(&mut self.s, self.cs, &runs, 0, &mut v)?;
         self.bmp = Some(v);
         self.bmp_runs = runs;
@@ -963,7 +1064,8 @@ impl NtfsFs {
 
     fn free_runs(&mut self, runs: &[Run]) -> Result<()> {
         self.load_bmp()?;
-        for r in runs.iter().filter(|r| r.lcn != SPARSE) {
+        let runs = self.inside(runs.to_vec())?;
+        for r in runs.iter().filter(|r| r.lcn != SPARSE && r.len > 0) {
             self.set_bits(r.lcn, r.len, false);
         }
         Ok(())
@@ -971,6 +1073,7 @@ impl NtfsFs {
 
     fn sync_bitmaps(&mut self) -> Result<()> {
         if let (Some((a, b)), Some(v)) = (self.bmp_dirty.take(), self.bmp.as_ref()) {
+            let b = b.min(v.len() - 1);
             let (cs, runs) = (self.cs, self.bmp_runs.clone());
             nr_write(&mut self.s, cs, &runs, a as u64, &v[a..=b])?;
         }
@@ -1046,7 +1149,7 @@ impl NtfsFs {
     fn free_record(&mut self, no: u64) -> Result<()> {
         self.load_mbmp()?;
         let v = self.mbmp.as_mut().unwrap();
-        v[(no / 8) as usize] &= !(1 << (no % 8));
+        *v.get_mut((no / 8) as usize).ok_or_else(|| bad("a record outside the MFT bitmap"))? &= !(1 << (no % 8));
         Self::touch(&mut self.mbmp_dirty, (no / 8) as usize, (no / 8) as usize);
         Ok(())
     }
@@ -1074,7 +1177,8 @@ impl NtfsFs {
             self.s.seek(SeekFrom::Start(l * self.cs))?;
             self.s.write_all(&zero)?;
         }
-        let (new_alloc, new_size) = (alloc + add_clusters * self.cs, size + add_clusters * self.cs);
+        let grown = |v: u64| v.checked_add(add_clusters * self.cs).ok_or_else(|| bad("$MFT has an implausible size"));
+        let (new_alloc, new_size) = (grown(alloc)?, grown(size)?);
         let id = a_id(&rec0.attrs[di]);
         let fl = a_flags(&rec0.attrs[di]);
         rec0.attrs[di] = build_nr(DATA, &[], id, fl, &runs, new_alloc, new_size, new_size);
@@ -1088,6 +1192,7 @@ impl NtfsFs {
             if need > balloc {
                 return Err(unsupported("the MFT bitmap cannot grow any further"));
             }
+            self.sized(need, 64 << 20)?;
             let (bid, bfl) = (a_id(&rec0.attrs[bi]), a_flags(&rec0.attrs[bi]));
             rec0.attrs[bi] = build_nr(BITMAP, &[], bid, bfl, &bruns, balloc, need, need.max(binit));
             let v = self.mbmp.as_mut().unwrap();
@@ -1122,6 +1227,10 @@ impl NtfsFs {
             Some(Data::Nr { runs, alloc, .. }) => Some((runs, alloc)),
             _ => None,
         };
+        if let Some((_, alloc)) = &old {
+            // folders are never sparse: their blocks are all on the volume
+            self.sized(*alloc, u64::MAX)?;
+        }
 
         let flat: usize = entries.iter().map(|e| al8(16 + e.key.len())).sum::<usize>() + 16;
         // a block's number in a pointer is counted in clusters, or in 512-byte sectors when a cluster is bigger than a block
@@ -1742,3 +1851,7 @@ impl Fs for NtfsFs {
         self.s.flush()
     }
 }
+
+#[cfg(test)]
+#[path = "ntfs_hostile.rs"]
+mod hostile;

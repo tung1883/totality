@@ -11,8 +11,8 @@ use crate::{clean_rel, join, parse_loc, unique_name, Loc, SResult, Service, Serv
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
-use totality_core::common::key;
-use totality_core::session::{CancelToken, NoProgress};
+use totality_transfer::common::key;
+use totality_transfer::session::{CancelToken, NoProgress};
 use totality_core::Error;
 use totality_sync::Remote;
 

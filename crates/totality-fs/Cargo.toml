@@ -2,7 +2,14 @@
 name = "totality-fs"
 version = "0.1.0"
 edition = "2021"
-description = "Plain filesystems (FAT, exFAT, NTFS) read and written on top of a byte stream"
+description = "Reads and writes FAT, exFAT and NTFS on any byte stream"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tung1883/totality"
+readme = "README.md"
+keywords = ["exfat", "ntfs", "fat", "filesystem"]
+categories = ["filesystem"]
+# not published before the API has been reviewed
+publish = false
 
 [dependencies]
 fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }

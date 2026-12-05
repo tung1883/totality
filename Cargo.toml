@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/totality-index", "crates/totality-sync", "crates/totality-cloud", "crates/totality-vera", "crates/totality-fs", "crates/totality-service", "crates/totality-win", "crates/totality-core", "crates/totality-cli", "crates/totality-pngstore", "crates/totality-swarm", "app/src-tauri"]
+members = ["crates/totality-index", "crates/totality-sync", "crates/totality-cloud", "crates/totality-vera", "crates/totality-fs", "crates/totality-service", "crates/totality-win", "crates/totality-core", "crates/totality-transfer", "crates/totality-cli", "crates/totality-pngstore", "crates/totality-swarm", "app/src-tauri"]
 
 [profile.release]
 debug = 0

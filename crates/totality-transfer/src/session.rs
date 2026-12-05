@@ -4,10 +4,10 @@
 //! journal protects the commit itself. After writing, new files are read back and hashed against their
 //! sources. Cancelling before the commit leaves every allocated block untouched.
 use crate::common::{self, clean_rel, ignored, join, key, HashSink};
-use crate::device::BlockDevice;
-use crate::fs::Fs;
+use totality_core::device::BlockDevice;
+use totality_core::fs::Fs;
 use crate::view::CommitGate;
-use crate::{Error, Result};
+use totality_core::{Error, Result};
 use common::Entry;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -106,7 +106,7 @@ impl<D: BlockDevice> Session<D> {
                     "an interrupted write was found; reconnect with writing enabled to roll it back",
                 ));
             }
-            restored = crate::tx::recover(&mut dev, journal)?;
+            restored = totality_core::tx::recover(&mut dev, journal)?;
         }
         let fs = Fs::open(dev, journal)?;
         Ok((Session { fs: Some(fs), writable, local_trash: local_trash.into(), trash_inside: false, gate: CommitGate::default() }, restored))

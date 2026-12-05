@@ -2,7 +2,7 @@
 //! after every batch (apfsck from the dev VM is the independent oracle and is run separately).
 mod common;
 
-use totality_core::common::{hex, HashSink};
+use totality_core::hash::{hex, HashSink};
 use totality_core::device::FileDevice;
 use totality_core::fs::Fs;
 use totality_core::ROOT_INO;

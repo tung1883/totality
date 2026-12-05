@@ -400,7 +400,7 @@ impl BlockDevice for RawDevice {
 
     fn flush(&mut self) -> Result<()> {
         if self.writable {
-            let _ = self.f.sync_all();
+            totality_core::device::sync(&self.f)?;
         }
         Ok(())
     }

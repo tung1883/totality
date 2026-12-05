@@ -16,6 +16,11 @@ pub trait NodeAlloc<D: BlockDevice> {
 
 type Path = Vec<(Node, usize)>;
 
+/// The tree's own counts of keys and nodes come from the disk and can be anything.
+fn counted(count: u64, change: i64) -> Result<u64> {
+    count.checked_add_signed(change).ok_or_else(|| Error::apfs("a tree's count of keys or nodes cannot be true"))
+}
+
 impl BTree {
     fn find_path<D: BlockDevice>(&self, tx: &mut Tx<D>, skey: &SKey) -> Result<Path> {
         let mut bno = self.root;
@@ -41,11 +46,12 @@ impl BTree {
         }
     }
 
-    fn note(&mut self, key: &[u8], val: &[u8]) {
-        self.info.key_count += 1;
+    fn note(&mut self, key: &[u8], val: &[u8]) -> Result<()> {
+        self.info.key_count = counted(self.info.key_count, 1)?;
         self.info.longest_key = self.info.longest_key.max(key.len() as u32);
         self.info.longest_val = self.info.longest_val.max(val.len() as u32);
         self.info_dirty = true;
+        Ok(())
     }
 
     pub fn insert<D: BlockDevice>(&mut self, a: &mut dyn NodeAlloc<D>, key: &[u8], val: &[u8]) -> Result<()> {
@@ -60,7 +66,7 @@ impl BTree {
             return Err(Error::apfs(format!("duplicate key in tree: {skey:?}")));
         }
         leaf.recs.insert(pos, (key.to_vec(), val.to_vec()));
-        self.note(key, val);
+        self.note(key, val)?;
         self.store(a, &mut path)
     }
 
@@ -94,7 +100,7 @@ impl BTree {
             return Err(Error::apfs(format!("key not found for delete: {skey:?}")));
         };
         leaf.recs.remove(i);
-        self.info.key_count -= 1;
+        self.info.key_count = counted(self.info.key_count, -1)?;
         self.info_dirty = true;
         let mut i = path.len() as isize - 1;
         while i >= 0 {
@@ -103,7 +109,7 @@ impl BTree {
                 // empty children must not exist: unlink and free
                 let node = path[iu].0.clone();
                 a.free(&node)?;
-                self.info.node_count -= 1;
+                self.info.node_count = counted(self.info.node_count, -1)?;
                 let pidx = path[iu - 1].1;
                 path[iu - 1].0.recs.remove(pidx);
                 i -= 1;
@@ -164,7 +170,7 @@ impl BTree {
             level,
             recs,
         };
-        self.info.node_count += 1;
+        self.info.node_count = counted(self.info.node_count, 1)?;
         self.info_dirty = true;
         Ok((node, child_id))
     }
@@ -265,4 +271,15 @@ fn split_point(node: &Node) -> usize {
         }
     }
     (sizes.len() / 2).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::counted;
+
+    #[test]
+    fn a_count_that_cannot_change_is_an_error() {
+        assert_eq!((counted(5, 1).unwrap(), counted(1, -1).unwrap()), (6, 0));
+        assert!(counted(0, -1).is_err() && counted(u64::MAX, 1).is_err());
+    }
 }

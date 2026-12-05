@@ -1,0 +1,11 @@
+[package]
+name = "totality-transfer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+totality-core = { path = "../totality-core" }
+sha2 = "0.10"
+unicode-normalization = "0.1"

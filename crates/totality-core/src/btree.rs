@@ -61,6 +61,17 @@ pub fn omap_lookup<D: BlockDevice>(
     }
 }
 
+/// Most nodes one walk may visit, however large the disk.
+const MAX_VISITS: u64 = 4 << 20;
+
+/// A child sits exactly one level below its parent, so no walk can go round in circles.
+fn check_level(node: &Node, expected: Option<u16>) -> Result<()> {
+    if expected.is_some_and(|level| node.level != level) {
+        return Err(Error::apfs(format!("node {}: level {} where {} belongs", node.bno, node.level, expected.unwrap_or(0))));
+    }
+    Ok(())
+}
+
 pub struct BTree {
     pub root: u64,
     pub kind: KeyKind,
@@ -116,18 +127,23 @@ impl BTree {
         hi: Option<&SKey>,
         f: &mut dyn FnMut(&[u8], &[u8]) -> Result<bool>,
     ) -> Result<()> {
-        self.scan_node(tx, self.root, lo, hi, f).map(|_| ())
+        let mut budget = tx.dev.len_blocks().min(MAX_VISITS);
+        self.scan_node(tx, self.root, None, lo, hi, &mut budget, f).map(|_| ())
     }
 
     fn scan_node<D: BlockDevice>(
         &self,
         tx: &mut Tx<D>,
         bno: u64,
+        level: Option<u16>,
         lo: Option<&SKey>,
         hi: Option<&SKey>,
+        budget: &mut u64,
         f: &mut dyn FnMut(&[u8], &[u8]) -> Result<bool>,
     ) -> Result<bool> {
+        *budget = budget.checked_sub(1).ok_or_else(|| Error::apfs("tree walk does not end: the tree is damaged"))?;
         let node = self.load(tx, bno)?;
+        check_level(&node, level)?;
         if node.leaf() {
             for (k, v) in &node.recs {
                 let sk = self.keyfn(k)?;
@@ -152,7 +168,7 @@ impl BTree {
                 continue;
             }
             let child = self.resolve_child(tx, rd::u64(v, 0)?)?;
-            if !self.scan_node(tx, child, lo, hi, f)? {
+            if !self.scan_node(tx, child, Some(node.level - 1), lo, hi, budget, f)? {
                 return Ok(false);
             }
         }
@@ -171,8 +187,10 @@ impl BTree {
     /// The leaf that would hold `skey`.
     pub fn find_leaf<D: BlockDevice>(&self, tx: &mut Tx<D>, skey: &SKey) -> Result<Arc<Node>> {
         let mut bno = self.root;
+        let mut level = None;
         loop {
             let node = self.load(tx, bno)?;
+            check_level(&node, level)?;
             if node.leaf() {
                 return Ok(node);
             }
@@ -185,6 +203,7 @@ impl BTree {
                 }
             }
             let child = node.recs.get(idx).ok_or_else(|| Error::apfs("empty index node"))?;
+            level = Some(node.level - 1);
             bno = self.resolve_child(tx, rd::u64(&child.1, 0)?)?;
         }
     }

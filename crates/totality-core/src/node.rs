@@ -4,6 +4,8 @@ use crate::{rd, Error, Result, BT_FIXED, BT_LEAF, BT_ROOT};
 
 pub const FOOTER: usize = 40;
 pub const HDR: usize = 56;
+/// Deeper than any tree on a real volume; bounds what a damaged one can make us walk.
+pub const MAX_LEVEL: u16 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeInfo {
@@ -82,9 +84,19 @@ pub fn parse_node(bno: u64, b: &[u8], info: &TreeInfo) -> Result<Node> {
     let nkeys = rd::u32(b, 36)? as usize;
     let toc_off = rd::u16(b, 40)? as usize;
     let toc_len = rd::u16(b, 42)? as usize;
-    let end = b.len() - if flags & BT_ROOT != 0 { FOOTER } else { 0 };
+    let end = b
+        .len()
+        .checked_sub(if flags & BT_ROOT != 0 { FOOTER } else { 0 })
+        .ok_or_else(|| Error::apfs(format!("node {bno}: block too small")))?;
     let toc = HDR + toc_off;
     let kstart = toc + toc_len;
+    let entry = if flags & BT_FIXED != 0 { 4 } else { 8 };
+    if nkeys > b.len().saturating_sub(toc) / entry {
+        return Err(Error::apfs(format!("node {bno}: {nkeys} records cannot fit in a block")));
+    }
+    if level > MAX_LEVEL || (level == 0) != (flags & BT_LEAF != 0) {
+        return Err(Error::apfs(format!("node {bno}: level {level} does not match its flags")));
+    }
     let mut recs = Vec::with_capacity(nkeys);
     for i in 0..nkeys {
         let (ko, kl, vo, vl);

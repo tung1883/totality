@@ -13,9 +13,9 @@ use vollock::VolLock;
 pub mod launcher;
 pub mod veraops;
 
-use totality_core::common::{self, clean_rel, join, Entry};
+use totality_transfer::common::{self, clean_rel, join, Entry};
 use totality_core::device::{BlockDevice, FileDevice};
-use totality_core::session::{expand_local, CancelToken, NoProgress, Phase, Progress, ProgressInfo, Session};
+use totality_transfer::session::{expand_local, CancelToken, NoProgress, Phase, Progress, ProgressInfo, Session};
 use totality_core::Error;
 use totality_index::{Child, Index, Query, SortSpec};
 pub use content::decode_text;

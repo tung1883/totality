@@ -6,8 +6,7 @@
 
 pub mod btree;
 pub mod check;
-pub mod common;
-pub mod session;
+pub mod hash;
 pub mod btree_mut;
 pub mod checksum;
 pub mod container;
@@ -20,7 +19,6 @@ pub mod node;
 pub mod rd;
 pub mod space;
 pub mod tx;
-pub mod view;
 pub mod volume;
 
 pub use error::{Error, Result};

@@ -1,8 +1,8 @@
 use crate::manifest_db::{FileManifest, ManifestDb};
 use crate::providers::ChunkRef;
 use crate::providers::SwarmProvider;
-use totality_core::common::{key, Entry};
-use totality_core::session::{CancelToken, Phase, Progress, ProgressInfo};
+use totality_transfer::common::{key, Entry};
+use totality_transfer::session::{CancelToken, Phase, Progress, ProgressInfo};
 use totality_core::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
