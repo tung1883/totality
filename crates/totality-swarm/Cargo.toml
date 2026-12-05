@@ -9,14 +9,18 @@ totality-core  = { path = "../totality-core" }
 totality-transfer = { path = "../totality-transfer" }
 totality-sync  = { path = "../totality-sync" }
 aes-gcm     = "0.10"
+base64      = "0.22"
+scrypt      = { version = "0.11", default-features = false }
 rusqlite    = { version = "0.31", features = ["bundled"] }
 reqwest     = { version = "0.12", features = ["blocking", "json", "multipart", "rustls-tls"], default-features = false }
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
-uuid        = { version = "1", features = ["v4"] }
 sha2        = "0.10"
 rand        = "0.8"
-base64      = "0.22"
 
 [dev-dependencies]
+base64 = "0.22"
 tempfile = "3"
+serde_json = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
+sha2 = "0.10"

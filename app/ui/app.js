@@ -1982,6 +1982,24 @@ $$('.overlay').forEach(o => o.addEventListener('mousedown', e => { if (e.target 
 const syncIdle = () => { document.documentElement.dataset.idle = document.hidden || !document.hasFocus() ? '1' : '0'; };
 ['focus', 'blur', 'visibilitychange'].forEach(e => addEventListener(e, syncIdle)); syncIdle();
 /* Quick access options live in the settings file (all on by default) */
+/* the window background: kept in the settings file; localStorage lets the other window follow at once */
+const BACKGROUNDS = ['orbits', 'planet', 'plain'];
+function showBackground(name) {
+  const bg = BACKGROUNDS.includes(name) ? name : 'orbits';
+  document.documentElement.dataset.bg = bg;
+  localStorage.setItem('background', bg);
+  $('#bgSel').value = bg;
+}
+addEventListener('storage', e => {
+  if (e.key !== 'background' || !e.newValue) return;
+  S.settings = { ...S.settings, background: e.newValue }; // or this window would save its older choice back
+  showBackground(e.newValue);
+});
+$('#bgSel').onchange = () => {
+  S.settings = { ...S.settings, background: $('#bgSel').value };
+  showBackground(S.settings.background);
+  call('set_settings', { settings: S.settings }).catch(fail);
+};
 const quickOpts = () => ({ on: true, cloud: true, folders: true, ...(S.settings.quick || {}) });
 function syncQuickSwitches() { const q = quickOpts(); $('#swQuick').classList.toggle('on', q.on); $('#swQCloud').classList.toggle('on', q.cloud); $('#swQFolders').classList.toggle('on', q.folders); }
 [['#swQuick', 'on'], ['#swQCloud', 'cloud'], ['#swQFolders', 'folders']].forEach(([sel, k]) => $(sel).onclick = () => {
@@ -2033,6 +2051,7 @@ async function autoOpenDisks(show) {
 /* ---------- boot ---------- */
 (async function boot() {
   try { S.settings = await call('get_settings'); } catch (e) { }
+  showBackground(S.settings.background);
   syncQuickSwitches();
   if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; }
   try { S.info = await call('app_info'); } catch (e) { }

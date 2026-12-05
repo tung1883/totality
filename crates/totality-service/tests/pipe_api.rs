@@ -159,6 +159,30 @@ fn parallel_clients_an_idle_client_and_shutdown() {
     drop(again);
 }
 
+/// With every place taken, the next client waits for one; it is not connected and then thrown out.
+#[test]
+fn a_client_beyond_the_limit_waits_for_a_place() {
+    let env = setup("full");
+    let path = format!(r"\\.\pipe\{}", env.name);
+    let connect = || loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) => break f,
+            // the server is making the next place
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    // seven clients that say nothing hold every place
+    let mut idle: Vec<std::fs::File> = (0..7).map(|_| connect()).collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let leaving = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        idle.pop();
+        idle
+    });
+    assert_eq!(ask(&env, r#"{"op":"status"}"#)["ok"], true);
+    drop(leaving.join().unwrap());
+}
+
 /// A client that reads its answer late (a .NET or Python client, a busy machine) must still get all of it: the server
 /// may not drop the answer by disconnecting before the client has read it.
 #[test]

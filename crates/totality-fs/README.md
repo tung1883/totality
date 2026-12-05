@@ -25,4 +25,4 @@ For NTFS, the library does not change files that are compressed, encrypted, link
 
 ## License
 
-MIT or Apache-2.0. You can select the license.
+[MIT](LICENSE-MIT).

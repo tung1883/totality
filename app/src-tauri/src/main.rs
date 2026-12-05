@@ -235,8 +235,23 @@ fn swarm_accounts(s: St) -> SResult<serde_json::Value> {
 }
 
 #[tauri::command(async)]
-fn swarm_add(s: St, name: String, label: String, archive_access: String, archive_secret: String, archive_bucket: String, archive_enc_key: String) -> SResult<()> {
-    s.svc.swarm_add(&name, &label, &archive_access, &archive_secret, &archive_bucket, &archive_enc_key)
+fn swarm_add(s: St, name: String, label: String, services: Value) -> SResult<()> {
+    s.svc.swarm_add(&name, &label, &services)
+}
+
+#[tauri::command(async)]
+fn swarm_fetch_list(s: St, name: String) -> SResult<String> {
+    s.svc.swarm_fetch_list(&name)
+}
+
+#[tauri::command(async)]
+fn swarm_repair(s: St, name: String) -> SResult<String> {
+    s.svc.swarm_repair(&name)
+}
+
+#[tauri::command(async)]
+fn swarm_import(s: St, name: String, store: String) -> SResult<String> {
+    s.svc.swarm_import(&name, &store)
 }
 
 #[tauri::command(async)]
@@ -690,6 +705,9 @@ fn main() {
             pngstore_set_label,
             swarm_accounts,
             swarm_add,
+            swarm_fetch_list,
+            swarm_repair,
+            swarm_import,
             swarm_remove,
             swarm_set_label,
             search,

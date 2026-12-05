@@ -32,4 +32,4 @@ This library is not published. The API will change.
 
 ## License
 
-MIT or Apache-2.0. You can select the license.
+[MIT](LICENSE-MIT).

@@ -197,6 +197,16 @@ pub fn serve(name: &str, handler: Handler) -> io::Result<PipeServer> {
         let active = Arc::new(AtomicUsize::new(0));
         let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         'accept: loop {
+            // With every place taken no further one is offered: a client then finds the pipe busy and tries again.
+            // Accepting it only to disconnect it would fail its request.
+            while active.load(Ordering::SeqCst) >= MAX_CLIENTS - 1 {
+                if unsafe { WaitForSingleObject(stop.0, 5) } == WAIT_OBJECT_0 {
+                    if let Some(unused) = next.take() {
+                        unsafe { CloseHandle(unused.0) };
+                    }
+                    break 'accept;
+                }
+            }
             let pipe = match next.take() {
                 Some(p) => p,
                 None => match create(false) {
@@ -231,13 +241,6 @@ pub fn serve(name: &str, handler: Handler) -> io::Result<PipeServer> {
                     break 'accept;
                 }
             }
-            if active.load(Ordering::SeqCst) >= MAX_CLIENTS - 1 {
-                unsafe {
-                    DisconnectNamedPipe(pipe.0);
-                    CloseHandle(pipe.0);
-                }
-                continue;
-            }
             active.fetch_add(1, Ordering::SeqCst);
             let (h, a) = (handler.clone(), active.clone());
             std::thread::spawn(move || {
@@ -256,14 +259,14 @@ pub fn serve(name: &str, handler: Handler) -> io::Result<PipeServer> {
 /// Send one request line to `\\.\pipe\<name>` and return the answer line. `NotFound` when nobody listens.
 pub fn request(name: &str, line: &str) -> io::Result<String> {
     let path = format!(r"\\.\pipe\{name}");
+    // a place frees up within the server's own time limit for a client
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(IO_TIMEOUT_MS) + 1000);
     let mut f = {
-        let mut tries = 0;
         loop {
             match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
                 Ok(f) => break f,
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && tries < 20 => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 Err(e) => return Err(e),
             }

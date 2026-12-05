@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Totality</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
+<script>document.documentElement.dataset.bg = localStorage.getItem('background') || 'orbits'</script>
 <style>
 @font-face{font-family:"Inter V";src:url(fonts/inter.woff2) format("woff2");font-weight:100 900;font-display:block}
 :root{
@@ -481,7 +482,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 </defs></svg>
 
 <div class="app">
-  <div class="sky" aria-hidden="true"><i class="flare"></i><i class="corona"></i></div>
+  <div class="sky" aria-hidden="true"></div>
   <div class="titlebar"><img class="logo" src="logo.svg" alt=""><b>Totality</b>
     <span class="pill" id="adminPill" style="display:none"><span class="dot"></span>Admin</span><span class="spacer"></span>
     <button class="btn flat icon" id="btnAppear" title="Settings" data-i="gear"></button>
@@ -519,6 +520,8 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   </div><button class="btn primary" id="apDone">Done</button></div>
   <div class="dbody setbody">
     <section data-p="general" class="on">
+      <h4>Appearance</h4>
+      <div class="arow"><label>Window background</label><select class="text" id="bgSel"><option value="orbits">Orbit lines</option><option value="planet">Planet edge</option><option value="plain">Plain</option></select></div>
       <h4>Search</h4>
       <div class="arow"><label>Hotkey<br><span class="val" id="hkStatus" style="width:auto;font-size:11.5px"></span></label><button class="btn" id="hkBtn" title="Click, then press the keys you want">Ctrl+Alt+Space</button></div>
       <h4>Drives to index</h4>
@@ -549,7 +552,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <div style="font-size:12px;opacity:.7;margin-bottom:8px">Store files as PNG images in any synced folder (iCloud Drive, OneDrive, Dropbox…). No rclone needed.</div>
       <div id="pngBody"></div>
       <h4 style="margin-top:20px">Swarm</h4>
-      <div style="font-size:12px;opacity:.7;margin-bottom:8px">Distribute files across Archive.org with AES-256 encryption. Free unlimited storage.</div>
+      <div style="font-size:12px;opacity:.7;margin-bottom:8px">Store encrypted files on Telegram, Discord, GitHub and Archive.org.</div>
       <div id="swBody"></div>
     </section>
     <section data-p="about">

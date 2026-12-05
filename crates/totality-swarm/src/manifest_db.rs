@@ -1,22 +1,48 @@
+//! The list of stored files, on this PC. A copy goes to the services, see [`crate::catalog`].
+
 use crate::providers::ChunkRef;
-use totality_core::{Error, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
+use totality_core::{Error, Result};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Part {
+    pub size: u64,
+    /// where the piece is kept; at most one copy for each service
+    pub copies: Vec<ChunkRef>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileManifest {
     pub key: String,
     pub bytes: u64,
     pub sha256: String,
-    pub chunks: Vec<Vec<ChunkRef>>,
+    pub part_size: u64,
+    pub parts: Vec<Part>,
+    /// some piece has no copy anywhere yet
     pub partial: bool,
-    pub warnings: String,
+    /// `false` for files taken over from fileswarm, which stored them as they were
+    pub sealed: bool,
+    /// when this entry last changed, in milliseconds; the newer of two entries wins
+    #[serde(default)]
+    pub updated: i64,
+    /// a removed file stays as a mark, so that removing it also reaches other PCs
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 pub struct ManifestDb {
     conn: Mutex<Connection>,
+}
+
+fn db_error(e: impl std::fmt::Display) -> Error {
+    Error::apfs(format!("swarm file list: {e}"))
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 impl ManifestDb {
@@ -24,137 +50,115 @@ impl ManifestDb {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)
-            .map_err(|e| Error::apfs(format!("swarm db open: {e}")))?;
+        let conn = Connection::open(path).map_err(db_error)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(db_error)?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS files (
-                id            TEXT PRIMARY KEY,
-                key           TEXT NOT NULL,
-                bytes         INTEGER NOT NULL,
-                sha256        TEXT NOT NULL,
-                manifest_json TEXT NOT NULL,
-                partial       INTEGER NOT NULL DEFAULT 0,
-                warnings      TEXT NOT NULL DEFAULT ''
-            );
-            CREATE INDEX IF NOT EXISTS idx_files_key ON files(key);",
+            "CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )
-        .map_err(|e| Error::apfs(format!("swarm db init: {e}")))?;
+        .map_err(db_error)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    pub fn upsert(&self, manifest: &FileManifest) -> Result<()> {
-        let json = serde_json::to_string(manifest)
-            .map_err(|e| Error::apfs(format!("swarm manifest serialize: {e}")))?;
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO files (id, key, bytes, sha256, manifest_json, partial, warnings)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-               key=excluded.key, bytes=excluded.bytes, sha256=excluded.sha256,
-               manifest_json=excluded.manifest_json, partial=excluded.partial,
-               warnings=excluded.warnings",
-            params![
-                &manifest.key,
-                &manifest.key,
-                manifest.bytes as i64,
-                &manifest.sha256,
-                &json,
-                manifest.partial as i32,
-                &manifest.warnings,
-            ],
-        )
-        .map_err(|e| Error::apfs(format!("swarm db upsert: {e}")))?;
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write(conn: &Connection, m: &FileManifest) -> Result<()> {
+        let json = serde_json::to_string(m).map_err(db_error)?;
+        conn.execute("INSERT INTO entries (key, json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET json = excluded.json", params![m.key, json])
+            .map_err(db_error)?;
         Ok(())
     }
 
+    fn read(conn: &Connection, key: &str) -> Result<Option<FileManifest>> {
+        let json: Option<String> = conn.query_row("SELECT json FROM entries WHERE key = ?1", params![key], |r| r.get(0)).optional().map_err(db_error)?;
+        json.map(|j| serde_json::from_str(&j).map_err(db_error)).transpose()
+    }
+
+    /// Saves an entry as changed now.
+    pub fn put(&self, m: &FileManifest) -> Result<()> {
+        let conn = self.conn();
+        let mut m = m.clone();
+        let before = Self::read(&conn, &m.key)?.map_or(0, |old| old.updated);
+        m.updated = now_ms().max(before + 1);
+        Self::write(&conn, &m)
+    }
+
+    /// A stored file; `None` also for a removed one.
     pub fn get(&self, key: &str) -> Result<Option<FileManifest>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT manifest_json FROM files WHERE key = ?1 LIMIT 1")
-            .map_err(|e| Error::apfs(format!("swarm db prepare: {e}")))?;
-        let mut rows = stmt
-            .query(params![key])
-            .map_err(|e| Error::apfs(format!("swarm db query: {e}")))?;
-        if let Some(row) = rows.next().map_err(|e| Error::apfs(e.to_string()))? {
-            let json: String = row.get(0).map_err(|e| Error::apfs(e.to_string()))?;
-            let m: FileManifest = serde_json::from_str(&json)
-                .map_err(|e| Error::apfs(format!("swarm manifest parse: {e}")))?;
-            Ok(Some(m))
-        } else {
-            Ok(None)
-        }
+        Ok(Self::read(&self.conn(), key)?.filter(|m| !m.deleted))
     }
 
-    pub fn list_prefix(&self, prefix: &str) -> Result<Vec<FileManifest>> {
-        let conn = self.conn.lock().unwrap();
-        let pattern = if prefix.is_empty() {
-            "%".to_string()
-        } else {
-            format!("{}/%", prefix.replace('%', "\\%").replace('_', "\\_"))
-        };
-        let exact = if prefix.is_empty() { None } else { Some(prefix) };
-
-        let sql = if exact.is_some() {
-            "SELECT manifest_json FROM files WHERE key = ?1 OR key LIKE ?2 ESCAPE '\\'"
-        } else {
-            "SELECT manifest_json FROM files WHERE key LIKE ?2 ESCAPE '\\'"
-        };
-
-        let mut stmt = conn.prepare(sql)
-            .map_err(|e| Error::apfs(format!("swarm db prepare: {e}")))?;
-
-        let rows = if let Some(e) = exact {
-            stmt.query(params![e, pattern])
-        } else {
-            stmt.query(params!["", pattern])
-        }
-        .map_err(|e| Error::apfs(format!("swarm db query: {e}")))?;
-
-        self.collect_manifests(rows)
-    }
-
-    fn collect_manifests<'a>(
-        &self,
-        mut rows: rusqlite::Rows<'a>,
-    ) -> Result<Vec<FileManifest>> {
+    /// Every entry, the marks of removed files included.
+    pub fn all(&self) -> Result<Vec<FileManifest>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare("SELECT json FROM entries ORDER BY key").map_err(db_error)?;
+        let rows = statement.query_map([], |r| r.get::<_, String>(0)).map_err(db_error)?;
         let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| Error::apfs(e.to_string()))? {
-            let json: String = row.get(0).map_err(|e| Error::apfs(e.to_string()))?;
-            if let Ok(m) = serde_json::from_str::<FileManifest>(&json) {
-                out.push(m);
-            }
+        for json in rows {
+            out.push(serde_json::from_str(&json.map_err(db_error)?).map_err(db_error)?);
         }
         Ok(out)
     }
 
-    pub fn delete(&self, key: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM files WHERE key = ?1", params![key])
-            .map_err(|e| Error::apfs(format!("swarm db delete: {e}")))?;
+    /// The files at `prefix` and below it.
+    pub fn list_prefix(&self, prefix: &str) -> Result<Vec<FileManifest>> {
+        let below = format!("{prefix}/");
+        Ok(self.all()?.into_iter().filter(|m| !m.deleted && (prefix.is_empty() || m.key == prefix || m.key.starts_with(&below))).collect())
+    }
+
+    pub fn remove(&self, key: &str) -> Result<()> {
+        if let Some(mut m) = self.get(key)? {
+            m.deleted = true;
+            m.parts.clear();
+            self.put(&m)?;
+        }
         Ok(())
     }
 
-    /// Rename all keys under old_prefix to new_prefix (DB only, no network calls).
-    pub fn move_prefix(&self, old_prefix: &str, new_prefix: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let old_len = old_prefix.len() as i32;
-        let like_pattern = format!(
-            "{}/%",
-            old_prefix.replace('%', "\\%").replace('_', "\\_")
-        );
-        // Rename exact match
-        conn.execute(
-            "UPDATE files SET id = ?1, key = ?1 WHERE key = ?2",
-            params![new_prefix, old_prefix],
-        )
-        .map_err(|e| Error::apfs(format!("swarm db move exact: {e}")))?;
-        // Rename all children: new_prefix + substr(old_key, old_len+1)
-        conn.execute(
-            "UPDATE files SET id = ?1 || substr(key, ?2+1), key = ?1 || substr(key, ?2+1)
-             WHERE key LIKE ?3 ESCAPE '\\'",
-            params![new_prefix, old_len, like_pattern],
-        )
-        .map_err(|e| Error::apfs(format!("swarm db move children: {e}")))?;
+    /// Renames a file, or everything below a folder.
+    pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+        let moved = self.list_prefix(from)?;
+        if moved.is_empty() {
+            return Err(Error::apfs(format!("swarm: not found: {from}")));
+        }
+        for m in &moved {
+            let key = format!("{to}{}", &m.key[from.len()..]);
+            if self.get(&key)?.is_some() {
+                return Err(Error::apfs(format!("swarm: {key} already exists")));
+            }
+        }
+        for m in moved {
+            let mut next = m.clone();
+            next.key = format!("{to}{}", &m.key[from.len()..]);
+            self.put(&next)?;
+            self.remove(&m.key)?;
+        }
+        Ok(())
+    }
+
+    /// Takes over entries from another PC: for each file the newer entry wins. Returns how many changed here.
+    pub fn merge(&self, theirs: &[FileManifest]) -> Result<usize> {
+        let conn = self.conn();
+        let mut changed = 0;
+        for m in theirs {
+            if Self::read(&conn, &m.key)?.is_none_or(|mine| m.updated > mine.updated) {
+                Self::write(&conn, m)?;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub fn meta(&self, name: &str) -> Result<Option<String>> {
+        self.conn().query_row("SELECT value FROM meta WHERE name = ?1", params![name], |r| r.get(0)).optional().map_err(db_error)
+    }
+
+    pub fn set_meta(&self, name: &str, value: &str) -> Result<()> {
+        self.conn()
+            .execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![name, value])
+            .map_err(db_error)?;
         Ok(())
     }
 }
@@ -162,53 +166,39 @@ impl ManifestDb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
 
-    fn sample(key: &str) -> FileManifest {
-        use crate::providers::ChunkRef;
-        FileManifest {
-            key: key.to_string(),
-            bytes: 42,
-            sha256: "abc".to_string(),
-            chunks: vec![vec![ChunkRef::Archive {
-                item: "bucket1".to_string(),
-                file: "chunk0".to_string(),
-            }]],
-            partial: false,
-            warnings: String::new(),
+    fn file(key: &str) -> FileManifest {
+        FileManifest { key: key.into(), bytes: 1, sha256: "x".into(), part_size: 8, parts: vec![], partial: false, sealed: true, updated: 0, deleted: false }
+    }
+
+    fn open() -> (tempfile::TempDir, ManifestDb) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = ManifestDb::open(&dir.path().join("m.db")).unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn folders_list_and_rename() {
+        let (_d, db) = open();
+        for key in ["a_b/x", "a_b/sub/y", "axb/z", "other"] {
+            db.put(&file(key)).unwrap();
         }
+        // `_` is not a wildcard
+        assert_eq!(db.list_prefix("a_b").unwrap().len(), 2);
+        db.rename("a_b", "new").unwrap();
+        assert!(db.get("a_b/x").unwrap().is_none() && db.get("new/sub/y").unwrap().is_some());
+        assert!(db.rename("missing", "m").is_err() && db.rename("other", "axb/z").is_err());
     }
 
     #[test]
-    fn upsert_and_get() {
-        let dir = tempdir().unwrap();
-        let db = ManifestDb::open(&dir.path().join("test.db")).unwrap();
-        db.upsert(&sample("docs/file.txt")).unwrap();
-        let m = db.get("docs/file.txt").unwrap().unwrap();
-        assert_eq!(m.key, "docs/file.txt");
-        assert_eq!(m.bytes, 42);
-    }
-
-    #[test]
-    fn list_prefix() {
-        let dir = tempdir().unwrap();
-        let db = ManifestDb::open(&dir.path().join("test.db")).unwrap();
-        db.upsert(&sample("docs/a.txt")).unwrap();
-        db.upsert(&sample("docs/b.txt")).unwrap();
-        db.upsert(&sample("images/c.png")).unwrap();
-        let items = db.list_prefix("docs").unwrap();
-        assert_eq!(items.len(), 2);
-    }
-
-    #[test]
-    fn move_prefix() {
-        let dir = tempdir().unwrap();
-        let db = ManifestDb::open(&dir.path().join("test.db")).unwrap();
-        db.upsert(&sample("old/x.txt")).unwrap();
-        db.upsert(&sample("old/sub/y.txt")).unwrap();
-        db.move_prefix("old", "new").unwrap();
-        assert!(db.get("old/x.txt").unwrap().is_none());
-        assert!(db.get("new/x.txt").unwrap().is_some());
-        assert!(db.get("new/sub/y.txt").unwrap().is_some());
+    fn the_newer_entry_wins_and_removal_travels() {
+        let (_a, here) = open();
+        let (_b, there) = open();
+        here.put(&file("f")).unwrap();
+        assert_eq!(there.merge(&here.all().unwrap()).unwrap(), 1);
+        there.remove("f").unwrap();
+        assert_eq!(here.merge(&there.all().unwrap()).unwrap(), 1);
+        assert!(here.get("f").unwrap().is_none());
+        assert_eq!(there.merge(&here.all().unwrap()).unwrap(), 0);
     }
 }

@@ -326,7 +326,7 @@ function pngFormAdd(sh) {
     if (!path) { PNG.err = 'Folder path is required'; pngSheet(); return; }
     PNG.busy = true; PNG.err = ''; pngSheet();
     try {
-      await call('pngstore_add', { name, label: label || name, path, provider_kind: 'local' });
+      await call('pngstore_add', { name, label: label || name, path, providerKind: 'local' });
       PNG.busy = false; PNG.sheet = null; pngSheet(); toast(`Added PNG store "${label || name}"`);
       await loadPng();
     } catch (e) { PNG.busy = false; PNG.err = errText(e); pngSheet(); }
@@ -369,7 +369,7 @@ function swDraw() {
   const tiles = SW.accounts.map(a => `<div class="itile cl-tile" data-swacct="${esc(a.name)}" role="button" tabindex="0">
     <div class="ihead"><span class="clogo" style="--h:30"><i>${esc((a.label||a.name).slice(0,2).toUpperCase())}</i></span>
     <b class="inm" title="${esc(a.label)}">${esc(a.label)}</b></div>
-    <div class="cl-sub">Archive.org · encrypted</div>
+    <div class="cl-sub">${esc((a.services || []).join(', ') || 'No service')} · encrypted</div>
   </div>`).join('');
   el.innerHTML = `<div class="itiles">${tiles}<div class="itile cl-add" id="swAdd" role="button" tabindex="0">${ic('plus')}<span>Add swarm</span></div></div>`;
   $('#swAdd').onclick = () => { SW.sheet = { mode: 'add' }; SW.err = ''; swSheet(); };
@@ -387,32 +387,40 @@ function swSheet() {
 const swClose = () => { SW.sheet = null; swSheet(); };
 
 function swFormAdd(sh) {
+  const field = (id, label, secret, hint) => `<label>${label}</label>` + (secret
+    ? `<div class="pw"><input class="text" id="${id}" type="password" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>`
+    : `<input class="text" id="${id}" autocomplete="off" spellcheck="false" placeholder="${hint || ''}">`);
+  const part = (title, note, body) => `<h5 style="margin-top:14px">${title}</h5><div class="note" style="font-size:12px;opacity:.8;margin-bottom:8px">${note}</div>${body}`;
   sh.innerHTML = `<div class="cl-head"><b>Add swarm account</b><button class="btn flat icon" id="swX">${ic('x')}</button></div>
     <div class="cl-body">
-      <label>Name <i>(internal ID, no spaces)</i></label><input class="text" id="swName" placeholder="my-swarm" autocomplete="off" spellcheck="false">
-      <label>Label</label><input class="text" id="swLabel" placeholder="My Swarm" autocomplete="off">
-      <h5 style="margin-top:12px">Archive.org credentials</h5>
-      <div class="note" style="font-size:12px;opacity:.8;margin-bottom:8px">Get free S3-like keys at <b>archive.org/account/s3.php</b>. Files are stored encrypted.</div>
-      <label>Access key</label><input class="text" id="swAccess" autocomplete="off" spellcheck="false">
-      <label>Secret key</label><div class="pw"><input class="text" id="swSecret" type="password" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>
-      <label>Bucket (item) name</label><input class="text" id="swBucket" placeholder="my-block-storage" autocomplete="off" spellcheck="false">
-      <label>Encryption key</label><div class="pw"><input class="text" id="swEnc" type="password" autocomplete="off"><button class="btn flat" data-eye>${ic('eye')}</button></div>
+      ${field('swName', 'Name <i>(internal ID, no spaces)</i>', false, 'my-swarm')}
+      ${field('swLabel', 'Label', false, 'My Swarm')}
+      ${field('swEnc', 'Encryption passphrase <i>(12 characters or more; keep it, files cannot be read without it)</i>', true)}
+      <div class="note" style="font-size:12px;opacity:.8;margin-top:10px">Fill in one service or more. Each file is stored on every service you fill in. These services have their own rules: they can remove files or close accounts.</div>
+      ${part('Telegram', 'Make a bot with <b>@BotFather</b> and make it an administrator of a private channel of yours, allowed to post and pin. Several bots work faster: separate their tokens with commas.', field('swTgToken', 'Bot tokens', true) + field('swTgChat', 'Chat ID', false, '-1001234567890'))}
+      ${part('Discord', 'Make bots at <b>discord.com/developers</b> and invite them to a server of yours, allowed to send, attach files and manage messages in one channel.', field('swDcToken', 'Bot tokens', true) + field('swDcChannel', 'Channel ID', false))}
+      ${part('GitHub', 'A repository of yours that has at least one commit, and an access token that may write to it. Keep it private. GitHub limits how large a repository may grow, and removed files stay in its history.', field('swGhToken', 'Access tokens', true) + field('swGhRepo', 'Repository', false, 'you/your-store'))}
+      ${part('Archive.org', 'Get free keys at <b>archive.org/account/s3.php</b>. Everything there is public: Totality only sends it encrypted pieces.', field('swArKey', 'Access key') + field('swArSecret', 'Secret key', true) + field('swArItem', 'Item name', false, 'my-block-storage'))}
       ${SW.err ? `<div class="note warn">${esc(SW.err)}</div>` : ''}
     </div>
     <div class="cl-foot2"><button class="btn" id="swCancel">Cancel</button><button class="btn primary" id="swGo" ${SW.busy?'disabled':''}>Add</button></div>`;
   $('#swX').onclick = $('#swCancel').onclick = swClose;
   sh.querySelectorAll('[data-eye]').forEach(b => b.onclick = () => { const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; });
+  const ids = ['swName', 'swLabel', 'swEnc', 'swTgToken', 'swTgChat', 'swDcToken', 'swDcChannel', 'swGhToken', 'swGhRepo', 'swArKey', 'swArSecret', 'swArItem'];
+  // what was typed stays when the form is drawn again to show a message
+  ids.forEach(id => { const i = $('#' + id); i.value = (SW.form || {})[id] || ''; });
   $('#swGo').onclick = async () => {
-    const name = $('#swName').value.trim(), label = $('#swLabel').value.trim(),
-      access = $('#swAccess').value.trim(), secret = $('#swSecret').value.trim(),
-      bucket = $('#swBucket').value.trim(), enc = $('#swEnc').value.trim();
-    if (!name) { SW.err = 'Name is required'; swSheet(); return; }
-    if (!/^[a-z0-9_-]+$/i.test(name)) { SW.err = 'Name must be letters, numbers, hyphens and underscores only'; swSheet(); return; }
-    if (!access || !secret || !bucket || !enc) { SW.err = 'All Archive.org fields are required'; swSheet(); return; }
-    SW.busy = true; SW.err = ''; swSheet();
+    const v = Object.fromEntries(ids.map(id => [id, $('#' + id).value.trim()]));
+    SW.form = v; SW.busy = true; SW.err = ''; swSheet();
     try {
-      await call('swarm_add', { name, label: label || name, archive_access: access, archive_secret: secret, archive_bucket: bucket, archive_enc_key: enc });
-      SW.busy = false; SW.sheet = null; swSheet(); toast(`Added swarm "${label || name}"`);
+      await call('swarm_add', { name: v.swName, label: v.swLabel || v.swName, services: {
+        passphrase: v.swEnc,
+        telegram: { bot_tokens: v.swTgToken, chat_id: v.swTgChat },
+        discord: { bot_tokens: v.swDcToken, channel_id: v.swDcChannel },
+        github: { tokens: v.swGhToken, repo: v.swGhRepo },
+        archive: { access_key: v.swArKey, secret_key: v.swArSecret, item: v.swArItem },
+      } });
+      SW.busy = false; SW.form = null; SW.sheet = null; swSheet(); toast(`Added swarm "${v.swLabel || v.swName}"`);
       await loadSwarm();
     } catch (e) { SW.busy = false; SW.err = errText(e); swSheet(); }
   };
@@ -422,12 +430,21 @@ function swFormAcct(sh) {
   const a = SW.accounts.find(x => x.name === SW.sheet.name); if (!a) { swClose(); return; }
   sh.innerHTML = `<div class="cl-head"><a class="cl-back" id="swX">${ic('left', 'xs')} Swarm accounts</a></div>
     <div class="cl-who"><span class="clogo" style="--h:30"><i>${esc((a.label||a.name).slice(0,2).toUpperCase())}</i></span>
-    <div><b>${esc(a.label)}</b><div class="cl-sub">Archive.org · encrypted</div></div></div>
+    <div><b>${esc(a.label)}</b><div class="cl-sub">${esc((a.services || []).join(', '))} · encrypted</div></div></div>
     <div class="cl-body">
       <label>Label</label><input class="text" id="swLabel" value="${esc(a.label)}">
       ${SW.err ? `<div class="note warn">${esc(SW.err)}</div>` : ''}${SW.ok ? `<div class="note ok">${esc(SW.ok)}</div>` : ''}
+      <h5>Files</h5>
+      <button class="btn" id="swFetch">Get file list from the services</button>
+      <div class="cl-hint">For a new PC, or after changes made on another one. Use the same bots, chat and passphrase.</div>
+      <button class="btn" id="swFix">Check and repair copies</button>
+      <div class="cl-hint">Asks the services about every piece. This takes long for many files.</div>
+      <label>Import from fileswarm: path of its <i>store.db</i></label>
+      <input class="text" id="swStore" autocomplete="off" spellcheck="false" placeholder="C:\\...\\fileswarm\\data\\store.db">
+      <button class="btn" id="swImp">Import</button>
+      <div class="cl-hint">Use the bots fileswarm used, in the same order. Only its Telegram and Discord copies are taken over. Its files stay unencrypted.</div>
       <h5>Remove</h5><button class="btn danger" id="swRm">Remove account</button>
-      <div class="cl-hint">Only removes from Totality. Files on Archive.org stay untouched.</div>
+      <div class="cl-hint">Only removes from Totality. Files on the services stay untouched.</div>
     </div>
     <div class="cl-foot2"><button class="btn" id="swClose2">Close</button><button class="btn primary" id="swSave">Save</button></div>`;
   $('#swX').onclick = $('#swClose2').onclick = swClose;
@@ -435,6 +452,18 @@ function swFormAcct(sh) {
     const label = $('#swLabel').value.trim();
     try { await call('swarm_set_label', { name: a.name, label: label || a.name }); SW.ok = 'Saved.'; SW.err = ''; await loadSwarm(); swSheet(); } catch (e) { SW.err = errText(e); swSheet(); }
   };
+  const run = (id, busy, command, args) => {
+    $(id).onclick = async () => {
+      const given = args();
+      if (!given) return;
+      SW.ok = busy; SW.err = ''; swSheet();
+      try { SW.ok = await call(command, given); } catch (e) { SW.ok = ''; SW.err = errText(e); }
+      if (SW.sheet && SW.sheet.name === a.name) swSheet();
+    };
+  };
+  run('#swFetch', 'Reading the list...', 'swarm_fetch_list', () => ({ name: a.name }));
+  run('#swFix', 'Checking...', 'swarm_repair', () => ({ name: a.name }));
+  run('#swImp', 'Importing...', 'swarm_import', () => { const store = $('#swStore').value.trim(); return store && { name: a.name, store }; });
   const rm = $('#swRm'); rm.onclick = async () => {
     if (!rm.dataset.sure) { rm.dataset.sure = 1; rm.textContent = 'Click again to remove'; return; }
     try { await call('swarm_remove', { name: a.name }); SW.sheet = null; swSheet(); toast('Removed'); await loadSwarm(); } catch (e) { SW.err = errText(e); swSheet(); }

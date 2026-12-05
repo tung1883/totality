@@ -1132,15 +1132,7 @@ impl Service {
         };
         let _ = accounts.iter().find(|(n, _, _)| n == name)
             .ok_or_else(|| ServiceError::new("Apfs", format!("swarm account not found: {name}")))?;
-        let cfg = totality_swarm::SwarmAccountConfig {
-            name: name.to_string(),
-            label: acc_obj.as_ref().and_then(|o| o.get("label")).and_then(Value::as_str).unwrap_or(name).to_string(),
-            db_path: acc_obj.as_ref().and_then(|o| o.get("db_path")).and_then(Value::as_str).unwrap_or("swarm/default.db").to_string(),
-            archive_access: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/access_key")).and_then(Value::as_str).map(String::from),
-            archive_secret: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/secret_key")).and_then(Value::as_str).map(String::from),
-            archive_bucket: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/bucket")).and_then(Value::as_str).map(String::from),
-            archive_enc_key: acc_obj.as_ref().and_then(|o| o.pointer("/providers/archive/encryption_key")).and_then(Value::as_str).map(String::from),
-        };
+        let cfg = swarm_config(name, acc_obj.as_ref().unwrap_or(&Value::Null));
         Ok(totality_swarm::build_remote(&cfg, &self.inner.dir)?)
     }
 
@@ -1184,31 +1176,76 @@ impl Service {
     /// Return swarm accounts as JSON for the UI.
     pub fn swarm_accounts_json(&self) -> SResult<Value> {
         let accs = self.swarm_accounts_list();
+        let saved = self.get_settings();
         let arr: Vec<Value> = accs.iter().map(|(name, label, _db)| {
-            json!({"name": name, "label": label})
+            let account = saved.pointer("/swarm/accounts").and_then(Value::as_array)
+                .and_then(|a| a.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(name)));
+            let cfg = swarm_config(name, account.unwrap_or(&Value::Null));
+            let services: Vec<&str> = [(!cfg.telegram_tokens.is_empty(), "Telegram"), (!cfg.discord_tokens.is_empty(), "Discord"),
+                (!cfg.github_tokens.is_empty(), "GitHub"), (!cfg.archive_access.is_empty(), "Archive.org")]
+                .into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
+            json!({"name": name, "label": label, "services": services})
         }).collect();
         Ok(Value::Array(arr))
     }
 
-    /// Add or replace a swarm account.
-    pub fn swarm_add(&self, name: &str, label: &str, archive_access: &str, archive_secret: &str, archive_bucket: &str, archive_enc_key: &str) -> SResult<()> {
+    /// Add or replace a swarm account. `services` holds `telegram`, `discord`, `github` and `archive`
+    /// objects, each optional, and `passphrase`.
+    pub fn swarm_add(&self, name: &str, label: &str, services: &Value) -> SResult<()> {
         let name = name.trim();
-        if name.is_empty() { return Err(ServiceError::new("Apfs", "name is required")); }
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(ServiceError::new("Apfs", "The name must be letters, numbers, hyphens and underscores."));
+        }
+        let (providers, passphrase) = swarm_services(services).map_err(|m| ServiceError::new("Apfs", m))?;
         let mut cfg = self.get_settings();
         if !cfg.is_object() { cfg = json!({}); }
         if !cfg["swarm"].is_object() { cfg["swarm"] = json!({}); }
         if !cfg["swarm"]["accounts"].is_array() { cfg["swarm"]["accounts"] = json!([]); }
         let db_path = format!("swarm/{name}.db");
+        std::fs::create_dir_all(self.inner.dir.join("swarm"))?;
         let accs = cfg["swarm"]["accounts"].as_array_mut().unwrap();
         accs.retain(|o| o.get("name").and_then(Value::as_str) != Some(name));
-        accs.push(json!({
-            "name": name, "label": label, "db_path": db_path,
-            "archive_access": archive_access, "archive_secret": archive_secret,
-            "archive_bucket": archive_bucket, "archive_enc_key": archive_enc_key
-        }));
+        accs.push(json!({"name": name, "label": label, "db_path": db_path, "providers": providers, "passphrase": passphrase}));
         self.set_settings(cfg)?;
         self.swarm_changed();
         Ok(())
+    }
+
+    /// Takes over the newer entries of the file list that is pinned on the services.
+    pub fn swarm_fetch_list(&self, name: &str) -> SResult<String> {
+        let remote = self.swarm_remote(&format!("{}{name}", totality_swarm::PREFIX))?;
+        let changed = remote.orchestrator.fetch_list()?;
+        self.swarm_changed();
+        Ok(format!("{changed} entries updated from the services."))
+    }
+
+    /// Checks every stored piece and makes lost copies again.
+    pub fn swarm_repair(&self, name: &str) -> SResult<String> {
+        let remote = self.swarm_remote(&format!("{}{name}", totality_swarm::PREFIX))?;
+        let r = remote.orchestrator.repair("", &NoProgress, &CancelToken::new())?;
+        if r.lost > 0 || r.restored > 0 {
+            remote.orchestrator.publish_list()?;
+        }
+        self.swarm_changed();
+        let mut out = format!("{} files checked. {} copies were lost, {} made again.", r.files, r.lost, r.restored);
+        if r.gone > 0 {
+            out.push_str(&format!(" {} pieces are on no service any more.", r.gone));
+        }
+        if let Some(first) = r.problems.first() {
+            out.push_str(&format!(" {} problems, the first: {first}", r.problems.len()));
+        }
+        Ok(out)
+    }
+
+    /// Lists the files fileswarm stored, from its `store.db`.
+    pub fn swarm_import(&self, name: &str, store: &str) -> SResult<String> {
+        let remote = self.swarm_remote(&format!("{}{name}", totality_swarm::PREFIX))?;
+        let r = remote.orchestrator.import_fileswarm(Path::new(store.trim().trim_matches('"')))?;
+        if r.added > 0 {
+            remote.orchestrator.publish_list()?;
+        }
+        self.swarm_changed();
+        Ok(format!("{} files added, {} already listed, {} skipped (not on Telegram or Discord).", r.added, r.known, r.skipped))
     }
 
     /// Remove a swarm account by name.
@@ -2319,18 +2356,7 @@ impl Service {
     }
 
     fn swarm_move(&self, location: &str, from: &str, to: &str) -> SResult<()> {
-        self.swarm_remote(location)?.tree("").map_err(ServiceError::from)?; // validate accessible
-        let name = location.strip_prefix(totality_swarm::PREFIX).unwrap_or("");
-        let cfg = self.get_settings();
-        let db_path = cfg
-            .pointer("/swarm/accounts")
-            .and_then(Value::as_array)
-            .and_then(|a| a.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(name)))
-            .and_then(|o| o.get("db_path").and_then(Value::as_str))
-            .unwrap_or("swarm/default.db");
-        let db = totality_swarm::ManifestDb::open(&self.inner.dir.join(db_path))?;
-        db.move_prefix(from, to)?;
-        Ok(())
+        Ok(self.swarm_remote(location)?.rename(from, to)?)
     }
 
     /// File count and total bytes of the given items (folders counted recursively).
@@ -4191,6 +4217,115 @@ fn junk_excludes() -> Vec<String> {
         }
     }
     v
+}
+
+/// Bot tokens typed one after another, separated by commas, spaces or new lines.
+fn tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()).map(String::from).collect()
+}
+
+/// What the Swarm screen sends, checked: the services to save and the passphrase.
+fn swarm_services(input: &Value) -> Result<(Value, String), &'static str> {
+    let text = |path: &str| input.pointer(path).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    let passphrase = text("/passphrase");
+    if passphrase.chars().count() < 12 {
+        return Err("Give an encryption passphrase of at least 12 characters. Without it nobody can read the files again.");
+    }
+    let mut out = serde_json::Map::new();
+    let (bots, chat) = (tokens(&text("/telegram/bot_tokens")), text("/telegram/chat_id"));
+    if !(bots.is_empty() && chat.is_empty()) {
+        let (Ok(chat), false) = (chat.parse::<i64>(), bots.is_empty()) else { return Err("Telegram needs a bot token and the chat ID, which is a number.") };
+        out.insert("telegram".into(), json!({"bot_tokens": bots, "chat_id": chat}));
+    }
+    let (bots, channel) = (tokens(&text("/discord/bot_tokens")), text("/discord/channel_id"));
+    if !(bots.is_empty() && channel.is_empty()) {
+        if bots.is_empty() || channel.is_empty() || !channel.chars().all(|c| c.is_ascii_digit()) {
+            return Err("Discord needs a bot token and the channel ID, which is a number.");
+        }
+        out.insert("discord".into(), json!({"bot_tokens": bots, "channel_id": channel}));
+    }
+    let (keys, repo) = (tokens(&text("/github/tokens")), text("/github/repo"));
+    if !(keys.is_empty() && repo.is_empty()) {
+        let repo = repo.trim_start_matches("https://github.com/").trim_end_matches('/').trim_end_matches(".git").to_string();
+        let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        if keys.is_empty() || repo.split_once('/').is_none_or(|(owner, name)| !plain(owner) || !plain(name)) {
+            return Err("GitHub needs an access token and the repository as owner/name.");
+        }
+        out.insert("github".into(), json!({"tokens": keys, "repo": repo}));
+    }
+    let (access, secret, item) = (text("/archive/access_key"), text("/archive/secret_key"), text("/archive/item"));
+    if !(access.is_empty() && secret.is_empty() && item.is_empty()) {
+        if access.is_empty() || secret.is_empty() || item.is_empty() || !item.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+            return Err("Archive.org needs the access key, the secret key and an item name (letters, numbers, - _ .).");
+        }
+        out.insert("archive".into(), json!({"access_key": access, "secret_key": secret, "item": item}));
+    }
+    if out.is_empty() {
+        return Err("Fill in at least one service.");
+    }
+    Ok((Value::Object(out), passphrase))
+}
+
+/// A saved account as the swarm library wants it.
+fn swarm_config(name: &str, saved: &Value) -> totality_swarm::SwarmAccountConfig {
+    let list = |path: &str| -> Vec<String> {
+        saved.pointer(path).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+    };
+    let text = |path: &str| saved.pointer(path).and_then(Value::as_str).unwrap_or("").to_string();
+    totality_swarm::SwarmAccountConfig {
+        name: name.to_string(),
+        label: saved.get("label").and_then(Value::as_str).unwrap_or(name).to_string(),
+        db_path: saved.get("db_path").and_then(Value::as_str).unwrap_or("swarm/default.db").to_string(),
+        telegram_tokens: list("/providers/telegram/bot_tokens"),
+        telegram_chat: saved.pointer("/providers/telegram/chat_id").and_then(Value::as_i64).unwrap_or(0),
+        discord_tokens: list("/providers/discord/bot_tokens"),
+        discord_channel: text("/providers/discord/channel_id"),
+        github_tokens: list("/providers/github/tokens"),
+        github_repo: text("/providers/github/repo"),
+        archive_access: text("/providers/archive/access_key"),
+        archive_secret: text("/providers/archive/secret_key"),
+        archive_item: text("/providers/archive/item"),
+        passphrase: text("/passphrase"),
+    }
+}
+
+#[cfg(test)]
+mod swarm_tests {
+    use super::*;
+
+    #[test]
+    fn what_is_saved_is_what_is_read() {
+        let input = json!({"passphrase": "correct horse battery",
+            "telegram": {"bot_tokens": "1:abc, 2:def\n3:ghi", "chat_id": "-100123"}, "discord": {"bot_tokens": "xyz", "channel_id": "42"}});
+        let (providers, passphrase) = swarm_services(&input).unwrap();
+        let cfg = swarm_config("n", &json!({"name": "n", "providers": providers, "passphrase": passphrase}));
+        assert_eq!((cfg.telegram_tokens, cfg.telegram_chat), (vec!["1:abc".to_string(), "2:def".into(), "3:ghi".into()], -100123));
+        assert_eq!((cfg.discord_tokens, cfg.discord_channel.as_str()), (vec!["xyz".to_string()], "42"));
+        assert_eq!(cfg.passphrase, "correct horse battery");
+    }
+
+    #[test]
+    fn github_and_archive_are_saved_and_read() {
+        let input = json!({"passphrase": "correct horse battery", "github": {"tokens": "a b", "repo": "https://github.com/me/store.git"},
+            "archive": {"access_key": "k", "secret_key": "s", "item": "my-store"}});
+        let (providers, passphrase) = swarm_services(&input).unwrap();
+        let cfg = swarm_config("n", &json!({"providers": providers, "passphrase": passphrase}));
+        assert_eq!((cfg.github_tokens.len(), cfg.github_repo.as_str()), (2, "me/store"));
+        assert_eq!((cfg.archive_access.as_str(), cfg.archive_item.as_str()), ("k", "my-store"));
+        for repo in ["me", "me/a/b", "me/..", "/x"] {
+            assert!(swarm_services(&json!({"passphrase": "correct horse battery", "github": {"tokens": "a", "repo": repo}})).is_err(), "{repo}");
+        }
+    }
+
+    #[test]
+    fn half_filled_services_are_refused() {
+        let good = "correct horse battery";
+        for input in [json!({"passphrase": "short", "telegram": {"bot_tokens": "t", "chat_id": "1"}}), json!({"passphrase": good}),
+            json!({"passphrase": good, "telegram": {"bot_tokens": "t", "chat_id": "me"}}), json!({"passphrase": good, "telegram": {"chat_id": "5"}}),
+            json!({"passphrase": good, "discord": {"channel_id": "1"}}), json!({"passphrase": good, "discord": {"bot_tokens": "t", "channel_id": "x"}})] {
+            assert!(swarm_services(&input).is_err(), "{input}");
+        }
+    }
 }
 
 #[cfg(test)]
