@@ -1,29 +1,35 @@
 # totality-core
 
-Reads and writes unencrypted, snapshot-free APFS volumes without macOS. It is the filesystem library of Totality.
+A library that reads and writes APFS volumes without macOS. The volumes must not be encrypted and must not have snapshots. Totality uses this library for APFS.
 
-**Back up first.** Writing to a filesystem can lose data. This library has been checked on a limited set of volumes.
+CAUTION: Make a backup before you write to a volume. A write can cause loss of data. Tests of this library used only a small number of volumes.
 
-## What it does
+## Functions
 
-- Lists, reads, creates, renames, moves and deletes files and folders.
-- Writes through an undo journal: an interrupted commit is rolled back the next time the volume is opened for writing. The journal carries checksums and the identity of its volume.
-- `check()` walks the trees and counters.
+- It lists, reads, makes, renames, moves and deletes files and folders.
+- It writes through an undo journal. If an interruption stops a commit, the library reverses the commit when you next open the volume for write operations. The journal contains checksums and the identity of its volume.
+- `check()` examines the trees and the counters.
 
-## What it refuses
+## What the library refuses
 
-Encrypted, sealed, snapshotted and Fusion volumes, very large containers with chunk-info address blocks, deleting files with hard links, clones or separate attribute streams, and reading files compressed by macOS. Only the first volume of a container is opened.
+- Volumes that are encrypted or sealed, or that have snapshots.
+- Fusion volumes.
+- Very large containers with chunk-info address blocks.
+- Deletion of files that have hard links, clones or separate attribute streams.
+- Reads of files that macOS compressed.
 
-## How it is checked
+The library opens only the first volume of a container.
 
-- Unit and image tests, among them power loss at every write of a commit.
-- Written images are checked with `apfsck` (see `tools/` in the repository).
-- Damaged metadata is thrown at every reader and writer: `cargo test -p totality-core --test hostile`.
+## Tests
+
+- There are unit tests and tests on disk images. Some tests stop the power at each write of a commit.
+- `apfsck` examines the images that the library writes. Refer to `tools/` in the repository.
+- Other tests give damaged metadata to all the read and write functions: `cargo test -p totality-core --test hostile`.
 
 ## Stability
 
-Not yet published; the API will change.
+This library is not published. The API will change.
 
 ## License
 
-MIT or Apache-2.0, at your choice.
+MIT or Apache-2.0. You can select the license.

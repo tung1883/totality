@@ -2,7 +2,7 @@
 name = "totality-core"
 version = "0.1.0"
 edition = "2021"
-description = "Reads and writes unencrypted APFS volumes without macOS: files, folders, an undo journal"
+description = "Reads and writes APFS volumes without encryption, without macOS: files, folders and an undo journal"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tung1883/totality"
 readme = "README.md"
