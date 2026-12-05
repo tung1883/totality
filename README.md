@@ -166,4 +166,4 @@ Refer to `PORT-NOTES.md` for the full list and the verification status.
 
 Totality has the [MIT license](LICENSE). The two filesystem libraries, `crates/totality-core` and `crates/totality-fs`, have MIT or Apache-2.0. You can select the license.
 
-The dependencies have permissive licenses, mostly MIT or Apache-2.0. Some dependencies of Tauri have MPL-2.0 (`cssparser`, `selectors`, `option-ext` and related crates). `webpki-roots` has CDLA-Permissive-2.0. The fonts in `app/ui/fonts` (Inter, Inter Tight, Unbounded) have the SIL Open Font License. The WebView2 runtime belongs to Microsoft. If a future version adds WinFsp: WinFsp has GPLv3 with a FLOSS exception.
+The dependencies have permissive licenses, mostly MIT or Apache-2.0. Some dependencies of Tauri have MPL-2.0 (`cssparser`, `selectors`, `option-ext` and related crates). `webpki-roots` has CDLA-Permissive-2.0. The fonts in `app/ui/fonts` (Inter, Inter Tight, Unbounded) have the SIL Open Font License. Their license files are in the same folder. The WebView2 runtime belongs to Microsoft. If a future version adds WinFsp: WinFsp has GPLv3 with a FLOSS exception.

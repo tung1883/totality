@@ -1,4 +1,4 @@
-# Build the portable bundle: dist\Totality\ (Totality.exe, WebView2Loader.dll, totality-cli.exe, integrations\, README.md) and dist\Totality.zip.
+# Build the portable bundle: dist\Totality\ (Totality.exe, WebView2Loader.dll, totality-cli.exe, integrations\, README.md, LICENSE, licenses\) and dist\Totality.zip.
 # Run from the repo root:  .\tools\package.ps1      (close Totality first: "file in use")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -15,6 +15,9 @@ $out = "$root\dist\Totality"
 New-Item -ItemType Directory -Force $out | Out-Null
 foreach ($f in 'Totality.exe', 'WebView2Loader.dll', 'totality-cli.exe') { Copy-Item "$rel\$f" "$out\$f" -Force }
 Copy-Item "$root\README.md" "$out\README.md" -Force
+Copy-Item "$root\LICENSE" "$out\LICENSE" -Force
+New-Item -ItemType Directory -Force "$out\licenses" | Out-Null
+Copy-Item "$root\app\ui\fonts\OFL-*.txt" "$out\licenses" -Force
 if (Test-Path "$out\integrations") { Remove-Item "$out\integrations" -Recurse -Force }
 Copy-Item "$root\integrations" "$out\integrations" -Recurse -Force
 Get-ChildItem "$out\integrations" -Recurse -Include '__pycache__' -Directory | Remove-Item -Recurse -Force
