@@ -95,7 +95,8 @@ svg{display:block}
 .addr{flex:1;display:flex;align-items:center;gap:2px;border:1px solid var(--stroke);border-radius:10px;padding:4px 8px;background:var(--glass2);min-width:0;overflow:hidden}
 /* an invisible crumb-sized strut, so the address bar is full height before its first path arrives (no jump at startup) */
 .addr::before{content:"\200b";padding:3px 0;margin-right:-2px;flex:none}
-.crumb{padding:3px 9px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:.12s}.crumb:hover{background:var(--glass3)}
+.crumb{flex:none;max-width:170px;overflow:hidden;text-overflow:ellipsis;padding:3px 9px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:.12s}
+.crumb.last{flex:0 1 auto;min-width:0;max-width:360px}.addr.fit .crumb.last{flex:none}.crumb:hover{background:var(--glass3)}
 .crumb.drop{background:var(--drop);box-shadow:0 0 0 1px var(--blue)}.sepc{color:var(--muted);display:inline-flex;align-items:center;vertical-align:middle;margin:0 1px}.sepc svg.ico{width:10px;height:10px}
 svg.ico.sortic{width:10px;height:10px;display:inline-block;vertical-align:middle;margin-left:5px}
 .addr-edit{width:100%;border:0;background:transparent;color:inherit;font:inherit;outline:none;padding:3px 2px}
@@ -293,6 +294,18 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;padding:6px 2px}
 .tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 6px 6px;border-radius:12px;user-select:none;cursor:default;min-width:0}
 .tile:hover{background:var(--glass3)}.row.cutd{opacity:.45}
+.cmdbar .btn[hidden]{display:none}
+.ctx.view .lbl{padding:6px 11px 2px;font-size:11px;cursor:default}.ctx.view .lbl:hover{background:none}
+/* the command row stays on one line: in a narrow window the buttons that have an icon drop their label (the tooltip names them) */
+.cmdbar{container-type:inline-size;flex-wrap:nowrap}.cmdbar .btn{flex:none}
+@container (max-width:930px){#btnCopy,#btnPaste,#btnCopyTo,#btnSync,#btnMount{font-size:0;gap:0}}
+@container (max-width:620px){#btnNew,#btnDelete,#xferBtn{font-size:0;gap:0}}
+.grp{cursor:pointer;user-select:none;color:var(--muted);font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+tr.grp td{padding:12px 12px 4px;border-bottom:1px solid var(--stroke2);border-radius:0;overflow:hidden;text-overflow:ellipsis}
+.grid>.grp{grid-column:1/-1;padding:8px 6px 4px;border-bottom:1px solid var(--stroke2)}
+.cflist{margin:10px 0 0;border:1px solid var(--stroke);border-radius:12px;padding:4px 12px;max-height:140px;overflow:auto;color:var(--popt)}
+.cflist div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:3px 0}
+.dlg h3,.dlg .dbody{overflow-wrap:anywhere}.dlg .dbody{min-width:0}
 .band{position:fixed;z-index:40;pointer-events:none;border:1px solid var(--blue);background:color-mix(in srgb,var(--blue),transparent 82%);border-radius:2px}
 .tile.sel{background:var(--sel);box-shadow:inset 0 0 0 1px var(--stroke2)}.tile.drop{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .grid>.tile{content-visibility:auto;contain-intrinsic-size:auto 152px} /* tiles out of sight are not drawn: their pictures need no memory */
@@ -496,14 +509,17 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   </div>
   <div class="ptitle" id="ptitle"></div>
   <div class="cmdbar">
-    <button class="btn primary" id="btnNew"><span data-i="plus"></span>New folder</button>
+    <button class="btn primary" id="btnNew" title="New folder"><span data-i="plus"></span>New folder</button>
     <button class="btn flat" id="btnCopy" title="Ctrl+C"><span data-i="copy"></span>Copy</button>
     <button class="btn flat" id="btnPaste" title="Ctrl+V"><span data-i="paste"></span>Paste</button>
     <button class="btn flat" id="btnCopyTo" title="Copy the selection to a folder you choose"><span data-i="to"></span>Copy to…</button>
-    <button class="btn flat" id="btnDelete"><span data-i="trash"></span>Delete</button>
-    <button class="btn flat" id="btnSync"><span data-i="sync"></span>Sync…</button>
-    <button class="btn flat" id="btnMount"><span data-i="mount"></span>Mount as drive</button>
+    <button class="btn flat" id="btnDelete" title="Delete (Del)"><span data-i="trash"></span>Delete</button>
+    <button class="btn flat" id="btnRestore" hidden>Restore</button>
+    <button class="btn flat danger" id="btnErase" hidden>Delete forever</button>
+    <button class="btn flat" id="btnSync" title="Sync a folder"><span data-i="sync"></span>Sync…</button>
+    <button class="btn flat" id="btnMount" title="Mount as drive"><span data-i="mount"></span>Mount as drive</button>
     <span class="spacer"></span>
+    <button class="btn flat" id="btnView" title="Sort and group">View &#9662;</button>
     <button class="btn flat xferbtn" id="xferBtn" title="No transfers"><span data-i="xfer"></span>Transfers</button>
   </div>
 
@@ -672,6 +688,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 <div class="overlay" id="ovMount"><div class="dlg"><h3>Mount as drive</h3><div class="dbody" id="mountBody"></div>
   <div class="foot"><button class="btn" id="mountClose">Close</button><button class="btn primary" id="mountGo">Install WinFsp…</button></div></div></div>
 
+<script src="listops.js"></script>
 <script src="app.js"></script>
 <script src="quickactions.js"></script>
 <script src="appshell.js"></script>

@@ -109,6 +109,14 @@ a Mac has not examined it yet.
 - Deleted files on Mac disks are copied to the PC first.
 - Mac disks open as read-only until you allow writing.
 
+## Related projects
+
+Other projects by the same author:
+
+- [Umbr](https://github.com/tung1883/umbr): Run many AI coding agents without losing grip on your system.
+- [faultdisk](https://github.com/tung1883/faultdisk): Inject a faulty mock disk to test your program.
+- [alloc-guard](https://github.com/tung1883/alloc-guard): Guard yourself against bad allocations.
+
 ## License
 
 [MIT](LICENSE)
