@@ -1,6 +1,6 @@
 //! Which programs have a file open (Windows Restart Manager, the API installers use) and ending them.
 //! No process is spawned; everything is a direct Windows call.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::RestartManager::{RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY, RM_PROCESS_INFO};
 use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
@@ -197,27 +197,157 @@ pub fn processes_in_folders(dirs: &[PathBuf]) -> Vec<Proc> {
     out
 }
 
-/// Move items to the Recycle Bin (permanent only where Windows has no bin for the drive).
-pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
+/// Windows' classic path limit, the ending NUL included. The Recycle Bin cannot hold anything longer, and asked to
+/// recycle it anyway Windows deletes it for good and reports success.
+const MAX_PATH: usize = 260;
+
+/// Is this path, or anything inside it, too long for the Recycle Bin? Links are not followed.
+fn too_long_for_bin(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let long = |p: &Path| p.as_os_str().encode_wide().count() >= MAX_PATH;
+    let mut stack = vec![path.to_path_buf()];
+    if long(path) {
+        return true;
+    }
+    while let Some(p) = stack.pop() {
+        if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&p) else { continue };
+        for e in entries.flatten() {
+            let child = e.path();
+            if long(&child) {
+                return true;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(child);
+            }
+        }
+    }
+    false
+}
+
+/// The names of the programs holding `path`, or something inside it (a big folder is only sampled).
+fn holders(path: &Path) -> Vec<String> {
+    let (mut files, mut stack, mut seen) = (Vec::new(), vec![path.to_path_buf()], 0);
+    while let Some(p) = stack.pop() {
+        seen += 1;
+        if files.len() >= 150 || seen > 4000 {
+            break;
+        }
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => stack.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path())),
+            Ok(_) => files.push(p),
+            Err(_) => {}
+        }
+    }
+    let mut users = processes_using(&files).unwrap_or_default();
+    if path.is_dir() {
+        users.extend(processes_in_folders(&[path.to_path_buf()]));
+    }
+    let mut names: Vec<String> = users.into_iter().map(|u| u.name).collect();
+    names.sort();
+    names.dedup();
+    names.truncate(3);
+    names
+}
+
+/// Move one item to the Recycle Bin; the error is the reason alone. An item that is already gone counts as done.
+fn recycle_one(path: &PathBuf) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
-    if paths.is_empty() {
+    let gone = || matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if gone() {
         return Ok(());
     }
-    // pFrom is a list of NUL-terminated paths ending with an extra NUL
-    let mut from: Vec<u16> = Vec::new();
-    for p in paths {
-        from.extend(wide(p));
+    if too_long_for_bin(path) {
+        return Err("its path, or one inside it, is over 259 characters, so Windows would delete it for good instead. Shorten the names first".into());
     }
+    // pFrom is a list of NUL-terminated paths ending with an extra NUL
+    let mut from = wide(path);
     from.push(0);
-    unsafe {
+    let (rc, aborted) = unsafe {
         let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
         op.wFunc = FO_DELETE;
         op.pFrom = from.as_ptr();
         op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
         let rc = SHFileOperationW(&mut op);
-        if rc != 0 || op.fAnyOperationsAborted != 0 {
-            return Err(format!("could not move to the Recycle Bin (error {rc:#x}); something may still be using it"));
+        (rc, op.fAnyOperationsAborted != 0)
+    };
+    if (rc == 0 && !aborted) || gone() {
+        return Ok(());
+    }
+    let users = holders(path);
+    if !users.is_empty() {
+        return Err(format!("it is in use by {}", users.join(", ")));
+    }
+    Err(match rc {
+        0 => "Windows stopped the delete".into(),
+        0x20 => "another program is using it".into(),
+        0x78 => "access is denied".into(),
+        0x7c => format!("a file in it may be open (Windows error {rc:#x})"),
+        _ => format!("Windows error {rc:#x}"),
+    })
+}
+
+/// Move items to the Recycle Bin (permanent only where Windows has no bin for the drive). One that fails does not
+/// stop the others; the error names it and says why.
+pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for p in paths {
+        if let Err(why) = recycle_one(p) {
+            let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+            failed.push(format!("Could not delete “{name}”: {why}."));
         }
     }
-    Ok(())
+    let Some(first) = failed.first() else { return Ok(()) };
+    if paths.len() == 1 {
+        return Err(first.clone());
+    }
+    let more = if failed.len() > 1 { format!(" And {} more.", failed.len() - 1) } else { String::new() };
+    Err(format!("Deleted {} of {}. {first}{more}", paths.len() - failed.len(), paths.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("totality-test-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn file(dir: &Path, name: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, "x").unwrap();
+        p
+    }
+
+    #[test]
+    fn one_failure_does_not_stop_the_others() {
+        let d = scratch("recycle");
+        let (a, held, gone, c) = (file(&d, "a.txt"), file(&d, "held.txt"), d.join("gone.txt"), file(&d, "c.txt"));
+        // read and write sharing only: nobody may delete it while this is open
+        let open = std::fs::OpenOptions::new().read(true).share_mode(3).open(&held).unwrap();
+        let err = recycle(&[a.clone(), held.clone(), gone, c.clone()]).unwrap_err();
+        assert!(err.starts_with("Deleted 3 of 4. Could not delete “held.txt”"), "{err}");
+        assert!(!a.exists() && !c.exists() && held.exists());
+        drop(open);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn what_the_bin_cannot_hold_is_left_alone() {
+        let d = scratch("long");
+        let top = d.join("n".repeat(90));
+        let deep = top.join("n".repeat(90)).join("n".repeat(90));
+        std::fs::create_dir_all(&deep).unwrap();
+        let long = file(&deep, "long.txt");
+        for p in [&long, &top] {
+            let err = recycle(std::slice::from_ref(p)).unwrap_err();
+            assert!(err.contains("over 259 characters"), "{err}");
+        }
+        assert!(long.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

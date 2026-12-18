@@ -111,7 +111,7 @@ const isSwarm = id => loc(id)?.kind === 'swarm';
 const isRemoteLoc = id => isCloudLoc(id) || isPngstore(id) || isSwarm(id);
 const canRename = () => isPc(S.view.loc) || isRemoteLoc(S.view.loc) || (isVeraLoc(S.view.loc) && !!loc(S.view.loc)?.writable);
 
-function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('show'), 3200); }
+function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('show'), Math.max(3200, String(t).length * 60)); } // a long message stays long enough to read
 const errText = e => (e && e.message) ? e.message : String(e);
 const fail = e => { console.error(e); toast(errText(e)); };
 
@@ -1984,8 +1984,11 @@ async function deleteResults() {
   confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?', [...new Set(notes)].join('<br>'), 'Delete', async () => {
     const gone = new Set(); let err = null;
     for (const g of groups) {
-      try { await call('delete', { location: g.location, path: pstr(g.path), names: g.names }); g.hits.forEach(h => gone.add(h)); }
-      catch (e) { err = e; }
+      // PC files one at a time, so the rows that really went are known when some cannot be deleted
+      for (const hits of isPc(g.location) ? g.hits.map(h => [h]) : [g.hits]) {
+        try { await call('delete', { location: g.location, path: pstr(g.path), names: hits.map(h => h.name) }); hits.forEach(h => gone.add(h)); }
+        catch (e) { err = e; }
+      }
     }
     if (S.results) {
       const before = S.results.length;
