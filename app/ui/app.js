@@ -88,7 +88,8 @@ const S = {
   locs: [], view: { loc: null, path: [] }, entries: [], sel: new Set(), last: null, hist: [], hi: -1, clip: null,
   jobs: new Map(), kids: new Map(), expanded: new Set(), filter: '', info: { admin: false, winfsp: false, mount_supported: false },
   settings: {}, drag: null, loadErr: null,
-  sMode: QUICK ? 'all' : 'folder', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true
+  sMode: QUICK ? 'all' : 'folder', q: '', results: null, rs: new Set(), idx: new Map(), grid: false, previews: true,
+  folderSort: { key: 'name', desc: false, foldersFirst: true }, group: '', folded: new Set(), rsLast: null
 };
 const loc = id => S.locs.find(l => l.id === id);
 /* a PC drive goes by its letter alone ("C:"); its volume name stays in the sidebar's tooltip */
@@ -214,7 +215,7 @@ async function reloadDir() {
 async function go(id, path, push = true) {
   S.recycleView = false; // the Recycle Bin is its own view; any real navigation leaves it
   if (!(await ensureConnected(id))) return;
-  S.view = { loc: id, path: [...path] }; S.sel.clear(); S.last = null; S.filter = ''; S.q = ''; S.results = null; S.rs.clear(); $('#search').value = '';
+  S.view = { loc: id, path: [...path] }; S.folded.clear(); S.sel.clear(); S.last = null; S.filter = ''; S.q = ''; S.results = null; S.rs.clear(); $('#search').value = '';
   kbCursor = kbAnchor = null; // a new folder's rows have nothing to do with wherever the arrow keys were
   if (push) { S.hist = S.hist.slice(0, S.hi + 1); S.hist.push({ loc: id, path: [...path] }); S.hi = S.hist.length - 1; }
   const load = loadDir();
@@ -228,24 +229,37 @@ async function openRecycleBin() {
   try { S.recycleItems = await call('list_recycle_bin'); } catch (e) { S.recycleItems = null; S.recycleErr = errText(e); }
   renderList();
 }
-async function recycleAction(item, verb) {
+/* Restore (`undelete`) or delete for good every selected item. One that fails does not stop the others. */
+const binSelected = () => [...(S.recSel || [])].sort((a, b) => a - b).map(i => S.recycleItems?.[i]).filter(Boolean);
+function recycleMany(verb) {
+  const all = binSelected(), items = verb === 'undelete' ? all.filter(i => !i.provider) : all; // a service's own trash restores on its website
+  if (!items.length) { toast(all.length ? "Restore these on the service's website or app" : 'Select something first'); return; }
   const run = async () => {
-    try {
-      await binCall(item, verb);
-    } catch (e) { fail(e); }
+    let failed = 0, err = null;
+    for (const it of items) {
+      try { await binCall(it, verb); } catch (e) { failed++; err = e; }
+    }
     S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin);
     renderTree();
-    if (S.recycleView) openRecycleBin();
+    if (S.recycleView) await openRecycleBin();
+    if (failed) toast(`${items.length - failed} of ${items.length} done: ${errText(err)}`);
   };
   if (verb === 'undelete') return run();
-  confirmDlg(binRemoveTitle([item]), binRemoveText([item]), item.provider ? 'Remove from list' : 'Delete forever', run);
+  confirmDlg(binRemoveTitle(items), binRemoveText(items), items.every(i => i.provider) ? 'Remove from list' : 'Delete forever', run, items.map(i => i.name));
 }
+function syncBinButtons() {
+  const sel = binSelected();
+  $('#btnRestore').disabled = !sel.some(i => !i.provider);
+  $('#btnErase').disabled = !sel.length;
+  $('#btnErase').textContent = sel.length && sel.every(i => i.provider) ? 'Remove from list' : 'Delete forever';
+}
+$('#btnRestore').onclick = () => recycleMany('undelete'); $('#btnErase').onclick = () => recycleMany('delete');
 /* an item is either Windows' own, or one Totality put in a disk's, vault's or account's trash (it has an app_id) */
 function binCall(item, verb) {
   if (item.app_id != null) return call(verb === 'undelete' ? 'trash_restore' : 'trash_erase', { id: item.app_id });
   return call(verb === 'undelete' ? 'recycle_bin_restore' : 'recycle_bin_delete', { name: item.name, original: item.original, deleted: item.deleted });
 }
-const binRemoveTitle = items => items.every(i => i.provider) ? 'Remove from this list?' : items.length === 1 ? 'Delete "' + items[0].name + '" forever?' : 'Delete ' + items.length + ' items forever?';
+const binRemoveTitle = items => items.every(i => i.provider) ? 'Remove from this list?' : items.length === 1 ? 'Delete this item forever?' : 'Delete ' + items.length + ' items forever?';
 function binRemoveText(items) {
   const theirs = items.filter(i => i.provider).length;
   if (theirs === items.length) return 'This only removes it from this list. It stays in the trash of the cloud service until you empty that on its website or app.';
@@ -270,8 +284,6 @@ function renderRecycleList() {
   let empty = '';
   if (!items) empty = `<div class="msg">${esc(S.recycleErr || 'Could not read the Recycle Bin.')}</div>`;
   else if (!items.length) empty = `<div class="empty">The Recycle Bin is empty.</div>`;
-  const actions = i => items[i].provider ? `<span class="m" title="Restore it on the service's website or app">In the service's trash</span> <button class="btn sm" data-act="delete" data-ri="${i}">Remove from list</button>`
-    : `<button class="btn sm" data-act="undelete" data-ri="${i}">Restore</button> <button class="btn sm danger" data-act="delete" data-ri="${i}">Delete forever</button>`;
   if (S.grid) {
     const tiles = (items || []).map((it, i) => `<div class="row tile" data-ri="${i}" title="${esc(it.name)}">
       <span class="th ri-pic pic" data-ri="${i}">${it.is_dir ? folderIc() : fileIc()}</span><span class="cap">${esc(it.name)}</span></div>`).join('');
@@ -280,11 +292,10 @@ function renderRecycleList() {
     const rows = (items || []).map((it, i) => `<tr class="row" data-ri="${i}">
       <td class="n"><span class="nm"><span class="th ri-pic" data-ri="${i}">${it.is_dir ? folderIc() : fileIc()}</span>${esc(it.name)}</span></td>
       <td class="m">${esc(it.original || '')}</td><td class="m">${fmtDate(it.deleted ? it.deleted / 1000 : null)}</td>
-      <td class="s" style="text-align:right">${actions(i)}</td></tr>`).join('');
+      <td class="s" style="text-align:right">${it.provider ? `<span class="m" title="Restore it on the service's website or app">In the service's trash</span>` : ''}</td></tr>`).join('');
     $('#list').innerHTML = (items && items.length ? `<table><thead><tr><th>Name</th><th>Original location</th><th>Date deleted</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '') + empty;
   }
-  splitHead(!S.grid && items && items.length ? [0, 260, 150, 230] : null);
-  $$('#list [data-act]').forEach(b => b.onclick = e => { e.stopPropagation(); recycleAction(items[+b.dataset.ri], b.dataset.act); });
+  splitHead(!S.grid && items && items.length ? [0, 260, 150, 170] : null);
   /* selection is a class flip only: a re-render would rebuild every row and restart the thumbnail loads (the flicker) */
   S.recSel = new Set([...(S.recSel || [])].filter(i => i < (items || []).length));
   const paint = () => $$('#list .row[data-ri]').forEach(r => r.classList.toggle('sel', S.recSel.has(+r.dataset.ri)));
@@ -295,7 +306,7 @@ function renderRecycleList() {
     else S.recSel = new Set([i]);
     S.recLast = i; paint(); renderStatus();
   });
-  paint();
+  paint(); renderStatus();
   watchRecycleThumbs(items || []);
 }
 /* arrow keys in the Recycle Bin: its rows are keyed by index (data-ri), not by name */
@@ -534,7 +545,9 @@ function renderResults(reset) {
   tb.onclick = e => {
     const r = rowOf(e); if (!r) return;
     if (QUICK && !e.ctrlKey && !e.metaKey && !e.shiftKey) { S.rs = new Set([r.i]); quickOpen(r.h); return; } // a launcher: one click opens it, like Enter
-    if (e.ctrlKey || e.metaKey) { S.rs.has(r.i) ? S.rs.delete(r.i) : S.rs.add(r.i); } else S.rs = new Set([r.i]);
+    if (e.ctrlKey || e.metaKey) { S.rs.has(r.i) ? S.rs.delete(r.i) : S.rs.add(r.i); S.rsLast = r.i; }
+    else if (e.shiftKey && S.rsLast != null && S.rsLast < hs.length) { const a = Math.min(S.rsLast, r.i), b = Math.max(S.rsLast, r.i); S.rs = new Set(Array.from({ length: b - a + 1 }, (_, k) => a + k)); }
+    else { S.rs = new Set([r.i]); S.rsLast = r.i; }
     // only the highlight changes: drawing the rows again here would remove the row being double-clicked, and the browser then
     // sends the double-click to the removed row, which this list never hears
     $$('#list tr.row').forEach(x => x.classList.toggle('sel', S.rs.has(+x.dataset.i)));
@@ -546,17 +559,17 @@ function renderResults(reset) {
     e.preventDefault(); if (!S.rs.has(r.i)) { S.rs = new Set([r.i]); drawResults(); updateResultsStatus(); }
     if (QUICK) return quickMenu(e, r.h);
     const m = $('#ctx');
-    m.innerHTML = '<div data-a="copy">Copy</div><div data-a="cut">Cut</div><div data-a="show">Show in folder</div>';
-    m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
-    m.onclick = ev => { const a = ev.target.dataset.a; m.style.display = 'none'; if (a === 'copy') doCopy(); else if (a === 'cut') doCut(); else if (a === 'show') reveal(r.h); };
+    m.innerHTML = '<div data-a="copy">Copy</div><div data-a="cut">Cut</div><div data-a="show">Show in folder</div>' + (r.h.launch ? '' : `<div data-a="del">Delete${S.rs.size > 1 ? ' ' + S.rs.size + ' items' : ''}…</div>`);
+    m.style.display = 'block'; m.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - 160) + 'px';
+    m.onclick = ev => { const a = ev.target.dataset.a; m.style.display = 'none'; if (a === 'copy') doCopy(); else if (a === 'cut') doCut(); else if (a === 'show') reveal(r.h); else if (a === 'del') deleteResults(); };
   };
   tb.ondragstart = e => {
     const r = rowOf(e); if (!r) return;
     if (r.h.launch) { e.preventDefault(); return; }
     if (!S.rs.has(r.i)) { S.rs = new Set([r.i]); }
     const sel = [...S.rs].map(k => hs[k]), d0 = sel[0], same = sel.filter(x => x.location === d0.location && pstr(hitDir(x)) === pstr(hitDir(d0)));
-    S.drag = { loc: d0.location, path: hitDir(d0), names: same.map(x => x.name) };
-    hideDragImage(e); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copy';
+    S.drag = { loc: d0.location, path: hitDir(d0), names: same.map(x => x.name), others: sel.length - same.length };
+    hideDragImage(e); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copyMove';
   };
   tb.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
 }
@@ -902,7 +915,7 @@ function watchThumbs() {
   els.forEach(el => thumbObs.observe(el));
 }
 function saveView() {
-  S.settings = { ...S.settings, view: { grid: S.grid, previews: S.previews } };
+  S.settings = { ...S.settings, view: { grid: S.grid, previews: S.previews, sort: S.folderSort, group: S.group } };
   call('set_settings', { settings: S.settings }).catch(() => { });
 }
 function syncView() {
@@ -919,20 +932,42 @@ function currentPath() {
   return isPc(S.view.loc) ? S.view.loc.slice(3) + (S.view.path.length ? '\\' + S.view.path.join('\\') : '\\') : '/' + S.view.path.join('/');
 }
 function renderAddr() {
-  if (S.recycleView) { $('#addr').innerHTML = `<span class="crumb">Recycle bin</span>`; $('#addr').onclick = null; $('#ptitle').textContent = 'Recycle bin'; return; }
+  if (S.recycleView) { $('#addr').innerHTML = `<span class="crumb">Recycle bin</span>`; $('#addr').onclick = null; setTitle('Recycle bin'); return; }
   const parts = [{ label: 'Disks', path: null }, { label: S.view.loc ? locName(S.view.loc) : '', path: [] }, ...S.view.path.map((p, i) => ({ label: p, path: S.view.path.slice(0, i + 1) }))];
-  $('#ptitle').textContent = parts[parts.length - 1].label; // the big folder title above the commands
-  $('#addr').innerHTML = parts.map((p, i) => (i ? `<span class="sepc">${ic('right', 'sm')}</span>` : '') + `<span class="crumb" data-i="${i}">${esc(p.label)}</span>`).join('');
-  $$('#addr .crumb').forEach(c => {
-    const i = +c.dataset.i;
-    if (i === 0) { c.onclick = () => go(S.view.loc, []); return; }
-    const path = parts[i].path; c.onclick = () => go(S.view.loc, path);
-    dropTarget(c, () => ({ loc: S.view.loc, path }), 'drop');
-  });
+  setTitle(parts[parts.length - 1].label); // the big folder title above the commands
+  drawCrumbs(parts);
   // clicking empty space in the bar (not a crumb) turns it into the real path, selected, ready to copy — like
   // Explorer's address bar. Escape or clicking away reverts to the breadcrumbs.
   $('#addr').onclick = e => { if (e.target === e.currentTarget) openAddrEdit(); };
 }
+function setTitle(t) { const e = $('#ptitle'); e.textContent = e.title = t; e.classList.toggle('long', t.length > 32); }
+/* middle folders fold into a "…" menu until the path fits; a single long name is cut with "…" by the style */
+function drawCrumbs(parts) {
+  const bar = $('#addr');
+  const draw = list => {
+    bar.innerHTML = list.map((p, i) => (i ? `<span class="sepc">${ic('right', 'sm')}</span>` : '') + `<span class="crumb${i === list.length - 1 ? ' last' : ''}" data-i="${i}" title="${esc(p.hidden ? 'Show the folders in between' : p.label)}">${esc(p.label)}</span>`).join('');
+  };
+  let list = parts;
+  bar.classList.add('fit'); // measured with nothing shrinking
+  draw(list);
+  for (let k = 1; k <= parts.length - 3 && bar.scrollWidth > bar.clientWidth; k++) draw(list = LO.foldPath(parts, k));
+  bar.classList.remove('fit');
+  $$('#addr .crumb').forEach(c => {
+    const i = +c.dataset.i, p = list[i];
+    if (p.hidden) { c.onclick = e => { e.stopPropagation(); crumbMenu(c, p.hidden); }; return; }
+    if (p.path === null) { c.onclick = () => go(S.view.loc, []); return; }
+    c.onclick = () => go(S.view.loc, p.path);
+    dropTarget(c, () => ({ loc: S.view.loc, path: p.path }), 'drop');
+  });
+}
+function crumbMenu(at, hidden) {
+  const m = $('#ctx'), r = at.getBoundingClientRect();
+  m.innerHTML = hidden.map((p, i) => `<div data-i="${i}" title="${esc(p.label)}"><span style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.label)}</span></div>`).join('');
+  m.style.display = 'block'; m.style.left = Math.max(6, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px'; m.style.top = (r.bottom + 4) + 'px'; m.scrollTop = 0;
+  m.onclick = e => { const d = e.target.closest('div[data-i]'); if (!d) return; m.style.display = 'none'; go(S.view.loc, hidden[+d.dataset.i].path); };
+}
+let addrWidth = 0;
+new ResizeObserver(() => { const w = $('#addr').clientWidth; if (w !== addrWidth) { addrWidth = w; if (S.view.loc && !$('#addrEdit')) renderAddr(); } }).observe($('#addr'));
 function openAddrEdit() {
   const text = currentPath();
   $('#addr').innerHTML = `<input class="addr-edit" id="addrEdit" value="${esc(text)}" spellcheck="false" autocomplete="off">`;
@@ -956,10 +991,51 @@ function openAddrEdit() {
     call('list_dir', { location: id, path: pstr(path) }).then(() => go(id, path)).catch(e => { fail(e); renderAddr(); });
   };
 }
-function visible() { return S.entries.filter(e => !S.filter || e.name.toLowerCase().includes(S.filter)); }
+function filtered() { return S.entries.filter(e => !S.filter || e.name.toLowerCase().includes(S.filter)); }
+/* the folder as it is drawn: sorted, then split into groups ([{ title, items }]) */
+function listing() { return LO.groupEntries(filtered().sort(LO.comparator(S.folderSort, kindOf)), S.group, S.folderSort, Date.now(), kindOf); }
+/* what is on screen, in screen order (a folded group's items are not) */
+function visible() { return listing().flatMap(g => S.folded.has(g.title) ? [] : g.items); }
+function setArrange(change) {
+  change(); S.folded.clear(); saveView(); renderList();
+}
+function sortBy(key) { setArrange(() => { S.folderSort.desc = S.folderSort.key === key && !S.folderSort.desc; S.folderSort.key = key; }); }
+/* the View menu: it stays open while choices are made, and is redrawn to show them */
+const SORTS = [['name', 'Name'], ['date', 'Date modified'], ['type', 'Type'], ['size', 'Size']];
+const GROUPS = [['', 'None'], ['type', 'Type'], ['date', 'Date modified'], ['size', 'Size'], ['letter', 'First letter']];
+const viewPop = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'ctx view', id: 'viewPop' }));
+const closeView = () => { viewPop.style.display = 'none'; };
+document.addEventListener('click', closeView); document.addEventListener('contextmenu', closeView, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeView(); });
+function viewMenu() {
+  const m = viewPop, s = S.folderSort;
+  const row = (act, val, label, on) => `<div data-act="${act}" data-v="${val}"><span>${label}</span><span class="kb">${on ? '✓' : ''}</span></div>`;
+  m.innerHTML = '<div class="lbl">Sort by</div>' + SORTS.map(([v, l]) => row('sort', v, l, s.key === v)).join('') + '<hr>'
+    + row('desc', '', 'Ascending', !s.desc) + row('desc', '1', 'Descending', s.desc) + row('folders', '', 'Folders first', s.foldersFirst)
+    + '<hr><div class="lbl">Group by</div>' + GROUPS.map(([v, l]) => row('group', v, l, S.group === v)).join('');
+  m.onclick = e => {
+    e.stopPropagation(); // a click anywhere else closes the menu
+    const d = e.target.closest('div[data-act]'); if (!d) return;
+    const { act, v } = d.dataset;
+    setArrange(() => { if (act === 'sort') s.key = v; else if (act === 'desc') s.desc = !!v; else if (act === 'folders') s.foldersFirst = !s.foldersFirst; else S.group = v; });
+    viewMenu();
+  };
+  const r = $('#btnView').getBoundingClientRect();
+  m.style.display = 'block';
+  m.style.left = Math.max(6, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = (r.bottom + 4) + 'px'; m.style.maxHeight = (innerHeight - r.bottom - 10) + 'px'; // below the button; scrolls in a short window
+}
+$('#btnView').onclick = e => { e.stopPropagation(); $('#ctx').style.display = 'none'; if (viewPop.style.display === 'block') closeView(); else viewMenu(); };
+/* which command buttons belong to what is on screen */
+function syncBar() {
+  const bin = !!S.recycleView;
+  ['#btnNew', '#btnCopy', '#btnPaste', '#btnCopyTo', '#btnDelete'].forEach(s => { $(s).hidden = bin; });
+  $('#btnRestore').hidden = $('#btnErase').hidden = !bin;
+  $('#btnView').hidden = bin || !!S.results;
+}
 function renderStatus() {
-  if (S.recycleView) { const n = (S.recycleItems || []).length, k = S.recSel ? S.recSel.size : 0; $('#stItems').textContent = `${n} item${n === 1 ? '' : 's'}` + (k ? ` · ${k} selected` : ''); return; }
-  const vis = visible(), selSize = vis.filter(e => S.sel.has(e.name)).reduce((a, e) => a + e.size, 0);
+  if (S.recycleView) { syncBinButtons(); const n = (S.recycleItems || []).length, k = S.recSel ? S.recSel.size : 0; $('#stItems').textContent = `${n} item${n === 1 ? '' : 's'}` + (k ? ` · ${k} selected` : ''); return; }
+  const vis = filtered(), selSize = vis.filter(e => S.sel.has(e.name)).reduce((a, e) => a + e.size, 0);
   if (!S.results) $('#stItems').textContent = `${vis.length} item${vis.length === 1 ? '' : 's'}` + (S.sel.size ? ` · ${S.sel.size} selected${selSize ? ' (' + fmt(selSize) + ')' : ''}` : '');
   const l = loc(S.view.loc);
   $('#stFree').textContent = l && l.free != null ? `${fmtDisk(l.total - l.free, l.total)} used` : '';
@@ -971,13 +1047,19 @@ function renderStatus() {
    instead of from wherever the previous press left off. `kbAnchor` is that starting point, and is only set
    while a Shift-extension is in progress; a plain arrow move (or a click, detected below) clears it. */
 let kbCursor = null, kbAnchor = null;
-function gridCols() {
-  const rows = $$('#list .row');
-  if (rows.length < 2) return 1;
-  const top0 = rows[0].offsetTop;
-  let n = 0;
-  for (const r of rows) { if (r.offsetTop !== top0) break; n++; }
-  return Math.max(1, n);
+/* how far Up (dir -1) or Down (1) moves in the grid: to the tile of the next line closest to this one. A group's last
+   line can be short, so this goes by position, not by a column count. */
+function gridStep(dir) {
+  const rows = $$('#list .row'), cur = navIndex(rows.map(r => r.dataset.n));
+  if (cur < 0) return dir;
+  const at = rows[cur];
+  let best = null;
+  for (let i = cur + dir; i >= 0 && i < rows.length; i += dir) {
+    if (rows[i].offsetTop === at.offsetTop) continue;
+    if (best != null && rows[i].offsetTop !== rows[best].offsetTop) break;
+    if (best == null || Math.abs(rows[i].offsetLeft - at.offsetLeft) < Math.abs(rows[best].offsetLeft - at.offsetLeft)) best = i;
+  }
+  return best == null ? 0 : best - cur;
 }
 function navIndex(all) {
   const lastIdx = S.last && all.includes(S.last) ? all.indexOf(S.last) : -1;
@@ -1011,19 +1093,28 @@ function moveSel(delta, extend) {
   rows[next]?.scrollIntoView({ block: 'nearest' });
 }
 function renderList() {
+  syncBar();
   if (S.recycleView) return renderRecycleList();
   if (S.results) return renderResults();
-  const names = visible();
-  const rows = names.map(e => `<tr class="row ${S.sel.has(e.name) ? 'sel' : ''}" draggable="true" data-n="${esc(e.name)}" data-t="${e.is_dir ? 'd' : 'f'}">
-    <td class="n"><span class="nm">${thumbSpan('th', e, S.view.loc, S.view.path)}${esc(e.name)}</span></td><td class="m">${fmtDate(e.mtime)}</td><td class="k">${esc(kindOf(e))}</td><td class="s">${e.is_dir ? '' : fmt(e.size)}</td></tr>`).join('');
-  const tiles = names.map(e => `<div class="row tile ${S.sel.has(e.name) ? 'sel' : ''}" draggable="true" data-n="${esc(e.name)}" data-t="${e.is_dir ? 'd' : 'f'}" title="${esc(e.name)}">${thumbSpan('pic', e, S.view.loc, S.view.path)}<span class="cap">${esc(e.name)}</span></div>`).join('');
+  const groups = listing();
+  if (S.folded.size) groups.forEach(g => { if (S.folded.has(g.title)) g.items.forEach(e => S.sel.delete(e.name)); }); // nothing hidden stays selected
+  const row = e => `<tr class="row ${S.sel.has(e.name) ? 'sel' : ''}" draggable="true" data-n="${esc(e.name)}" data-t="${e.is_dir ? 'd' : 'f'}">
+    <td class="n"><span class="nm">${thumbSpan('th', e, S.view.loc, S.view.path)}${esc(e.name)}</span></td><td class="m">${fmtDate(e.mtime)}</td><td class="k">${esc(kindOf(e))}</td><td class="s">${e.is_dir ? '' : fmt(e.size)}</td></tr>`;
+  const tile = e => `<div class="row tile ${S.sel.has(e.name) ? 'sel' : ''}" draggable="true" data-n="${esc(e.name)}" data-t="${e.is_dir ? 'd' : 'f'}" title="${esc(e.name)}">${thumbSpan('pic', e, S.view.loc, S.view.path)}<span class="cap">${esc(e.name)}</span></div>`;
+  const part = (g, i, item, head) => (g.title == null ? '' : head(`${S.folded.has(g.title) ? '▸' : '▾'} ${esc(g.title)} (${g.items.length})`, i)) + (S.folded.has(g.title) ? '' : g.items.map(item).join(''));
+  const rows = groups.map((g, i) => part(g, i, row, (t, i) => `<tr class="grp" data-g="${i}"><td colspan="4">${t}</td></tr>`)).join('');
+  const tiles = groups.map((g, i) => part(g, i, tile, (t, i) => `<div class="grp" data-g="${i}">${t}</div>`)).join('');
+  const names = filtered();
+  const th = (k, label, style = '') => `<th data-k="${k}" title="Sort by ${label.toLowerCase()}" style="cursor:pointer;${style}">${label}${S.folderSort.key === k ? ic(S.folderSort.desc ? 'down' : 'up', 'sm sortic') : ''}</th>`;
   let empty = '';
   if (S.loadErr && S.loadErr.kind === 'NotConnected') empty = `<div class="msg">This disk is not opened yet.<br><button class="btn primary" id="btnConnectHere">Open it</button></div>`;
   else if (S.loadErr) empty = `<div class="msg">${esc(errText(S.loadErr))}</div>`;
   else if (S.loading) empty = '<div class="empty">Loading…</div>';
   else if (!names.length) empty = `<div class="empty">${S.filter ? 'No matches.' : 'This folder is empty. Drag files here, or press Paste.'}</div>`;
-  $('#list').innerHTML = (S.grid ? `<div class="grid">${tiles}</div>` : `<table><thead><tr><th>Name</th><th>Date modified</th><th>Type</th><th style="text-align:right">Size</th></tr></thead><tbody>${rows}</tbody></table>`) + empty;
+  $('#list').innerHTML = (S.grid ? `<div class="grid">${tiles}</div>` : `<table><thead><tr>${th('name', 'Name')}${th('date', 'Date modified')}${th('type', 'Type')}${th('size', 'Size', 'text-align:right')}</tr></thead><tbody>${rows}</tbody></table>`) + empty;
   splitHead(S.grid ? null : [0, 150, 130, 100]); markCut();
+  $$('#lhead th[data-k]').forEach(h => h.onclick = () => sortBy(h.dataset.k));
+  $$('#list .grp').forEach(h => h.onclick = () => { const t = groups[+h.dataset.g].title, top = $('#list').scrollTop; S.folded.has(t) ? S.folded.delete(t) : S.folded.add(t); renderList(); $('#list').scrollTop = top; });
   watchThumbs();
   const cb = $('#btnConnectHere'); if (cb) cb.onclick = () => go(S.view.loc, S.view.path);
   renderStatus();
@@ -1040,7 +1131,7 @@ function renderList() {
     r.ondragstart = e => {
       if (!S.sel.has(n)) S.sel = new Set([n]);
       S.drag = { loc: S.view.loc, path: [...S.view.path], names: [...S.sel] };
-      hideDragImage(e); e.dataTransfer.setData('text/plain', n); e.dataTransfer.effectAllowed = 'copy';
+      hideDragImage(e); e.dataTransfer.setData('text/plain', n); e.dataTransfer.effectAllowed = 'copyMove';
     };
     r.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
     if (r.dataset.t === 'd') dropTarget(r, () => ({ loc: S.view.loc, path: [...S.view.path, n] }), 'drop');
@@ -1049,41 +1140,56 @@ function renderList() {
 }
 function renderAll() { renderTree(); renderAddr(); syncScope(); syncView(); renderIndexChip(); renderList(); }
 
-/* Drag a rectangle over empty space (in the list also over the date, type and size cells) to select several items, like
-   Explorer. A name or a tile is dragged out as a file instead. The rectangle is kept in list coordinates, so it grows while
-   the list scrolls, and the list scrolls by itself when the pointer is near its top or bottom edge. */
+/* Drag a rectangle to select several items, like Explorer. In a folder and in search results it starts on empty space
+   or on the date, type and size cells (a name or a tile is dragged as a file instead); in the Recycle Bin, where nothing
+   is dragged, it starts anywhere. The rectangle is kept in list coordinates, so it grows while the list scrolls, and the
+   list scrolls by itself when the pointer is near its top or bottom edge. */
 if (!QUICK) (() => {
   const L = $('#list');
   let st = null, justDragged = false;
   const rect = () => L.getBoundingClientRect();
+  /* what is being selected in the view on screen: the set of selected keys, and each drawn row's key */
+  const view = () => S.recycleView ? { get: () => S.recSel, set: v => { S.recSel = v; }, key: r => +r.dataset.ri, last: k => { S.recLast = k; }, rows: '#list .row[data-ri]' }
+    : S.results ? { get: () => S.rs, set: v => { S.rs = v; }, key: r => +r.dataset.i, last: k => { S.rsLast = k; }, rows: '#list tr.row', virtual: true }
+    : { get: () => S.sel, set: v => { S.sel = v; }, key: r => r.dataset.n, last: k => { S.last = k; }, rows: '#list .row' };
+  const status = () => S.results && !S.recycleView ? updateResultsStatus() : renderStatus();
+  const paint = v => { const sel = v.get(); $$(v.rows).forEach(r => r.classList.toggle('sel', sel.has(v.key(r)))); };
   const update = () => {
     if (!st || !st.on) return;
-    const lr = rect(), edge = 28;
+    const lr = rect(), edge = 28, v = st.view;
     if (st.py < lr.top + edge) L.scrollTop -= Math.ceil((lr.top + edge - st.py) / 3);
     else if (st.py > lr.bottom - edge) L.scrollTop += Math.ceil((st.py - (lr.bottom - edge)) / 3);
-    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
     const x0 = lr.left + st.sx - L.scrollLeft, y0 = lr.top + st.sy - L.scrollTop;
     const x1 = clamp(st.px, lr.left, lr.left + L.clientWidth), y1 = clamp(st.py, lr.top, lr.bottom);
     const b = { l: Math.min(x0, x1), t: Math.max(lr.top, Math.min(y0, y1)), r: Math.max(x0, x1), b: Math.min(lr.bottom, Math.max(y0, y1)) };
     Object.assign(st.el.style, { left: b.l + 'px', top: b.t + 'px', width: Math.max(0, b.r - b.l) + 'px', height: Math.max(0, b.b - b.t) + 'px' });
     const hit = new Set(st.base);
-    $$('#list .row').forEach(r => {
+    if (v.virtual) { // only the rows near the viewport exist: go by position, from any one of them
+      const r = L.querySelector('tr.row');
+      if (r) {
+        const zero = r.getBoundingClientRect().top - lr.top + L.scrollTop - +r.dataset.i * ROW; // where row 0 starts
+        const end = y1 - lr.top + L.scrollTop, lo = Math.min(st.sy, end) - zero, hi = Math.max(st.sy, end) - zero;
+        for (let i = Math.max(0, Math.floor(lo / ROW)); i <= Math.min(S.results.length - 1, Math.floor(hi / ROW)); i++) { hit.add(i); st.last = i; }
+      }
+    } else $$(v.rows).forEach(r => {
       const c = r.getBoundingClientRect();
-      if (c.right >= b.l && c.left <= b.r && c.bottom >= b.t && c.top <= b.b) { hit.add(r.dataset.n); st.last = r.dataset.n; }
+      if (c.right >= b.l && c.left <= b.r && c.bottom >= b.t && c.top <= b.b) { hit.add(v.key(r)); st.last = v.key(r); }
     });
-    $$('#list .row').forEach(r => r.classList.toggle('sel', hit.has(r.dataset.n)));
-    const changed = hit.size !== S.sel.size;
-    S.sel = hit; if (changed) renderStatus();
+    const old = v.get(), changed = hit.size !== old.size || [...hit].some(k => !old.has(k));
+    v.set(hit); paint(v); if (changed) status();
   };
   const stop = () => { if (!st) return; clearInterval(st.tm); st.el?.remove(); st = null; };
   L.addEventListener('mousedown', e => {
-    if (e.button !== 0 || S.recycleView || S.results) return;
-    if (e.target.closest('thead, button, input, a, .msg')) return;
+    if (e.button !== 0) return;
+    if (e.target.closest('thead, button, input, a, .msg, .grp')) return;
     const lr = rect(); if (e.clientX > lr.left + L.clientWidth || e.clientY > lr.top + L.clientHeight) return; // the scroll bars
     const row = e.target.closest('.row');
-    if (row && (e.target.closest('.nm') || row.classList.contains('tile'))) return; // a name or a tile: dragged out as a file
+    if (row && !S.recycleView && (e.target.closest('.nm') || row.classList.contains('tile'))) return; // a name or a tile: dragged as a file
     e.preventDefault(); // no text selection, and no file drag started from a date or size cell
-    st = { sx: e.clientX - lr.left + L.scrollLeft, sy: e.clientY - lr.top + L.scrollTop, px: e.clientX, py: e.clientY, on: false, onRow: !!row, ctrl: e.ctrlKey || e.metaKey, base: e.ctrlKey || e.metaKey ? new Set(S.sel) : new Set(), el: null, last: null, x: e.clientX, y: e.clientY };
+    document.activeElement?.blur?.(); // so Del and Ctrl+A act on the list, not on the search box
+    const v = view(), ctrl = e.ctrlKey || e.metaKey;
+    st = { view: v, sx: e.clientX - lr.left + L.scrollLeft, sy: e.clientY - lr.top + L.scrollTop, px: e.clientX, py: e.clientY, on: false, onRow: !!row, ctrl, base: ctrl ? new Set(v.get()) : new Set(), el: null, last: null, x: e.clientX, y: e.clientY };
   });
   window.addEventListener('mousemove', e => {
     if (!st) return;
@@ -1097,8 +1203,8 @@ if (!QUICK) (() => {
   });
   window.addEventListener('mouseup', () => {
     if (!st) return;
-    if (st.on) { update(); if (st.last) S.last = st.last; justDragged = true; setTimeout(() => { justDragged = false; }, 0); renderStatus(); }
-    else if (!st.onRow && !st.ctrl && S.sel.size) { S.sel.clear(); $$('#list .row.sel').forEach(r => r.classList.remove('sel')); renderStatus(); } // a click on empty space
+    if (st.on) { update(); if (st.last != null) st.view.last(st.last); justDragged = true; setTimeout(() => { justDragged = false; }, 0); status(); }
+    else if (!st.onRow && !st.ctrl && st.view.get().size) { st.view.get().clear(); paint(st.view); status(); } // a click on empty space
     stop();
   });
   document.addEventListener('click', e => { if (justDragged) { e.stopPropagation(); e.preventDefault(); } }, true); // the click that ends a drag selects nothing
@@ -1113,16 +1219,17 @@ function dropTarget(el, where, cls, onHover, isMain) {
   el.ondragover = e => {
     if (!S.drag) return; e.preventDefault(); if (!isMain) e.stopPropagation(); el.classList.add(cls);
     const t = where(), same = S.drag.loc === t.loc && pstr(S.drag.path) === pstr(t.path), self = intoItself(S.drag.loc, S.drag.path, S.drag.names, t.loc, t.path);
-    if (self) e.dataTransfer.dropEffect = 'none'; // the "not allowed" cursor: a folder dropped on itself or inside itself
+    const copy = e.ctrlKey || e.metaKey; // a drag moves; with Ctrl held it copies
+    e.dataTransfer.dropEffect = self ? 'none' : copy ? 'copy' : 'move'; // 'none' is the "not allowed" cursor: a folder dropped on itself or inside itself
     const tip = $('#tip'); tip.style.display = 'block'; tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
-    tip.textContent = self ? `Can't copy “${self}” into itself` : same ? 'Already in this folder' : 'Copy to ' + locLabel(t.loc, t.path); if (onHover) onHover();
+    tip.textContent = self ? `Can't ${copy ? 'copy' : 'move'} “${self}” into itself` : same ? 'Already in this folder' : (copy ? '+ Copy to ' : '→ Move to ') + locLabel(t.loc, t.path) + (copy ? '' : ' (Ctrl to copy)') + (S.drag.others ? ` · ${S.drag.others} from other folders stay` : ''); if (onHover) onHover();
   };
   el.ondragleave = e => { if (!el.contains(e.relatedTarget)) { el.classList.remove(cls); $('#tip').style.display = 'none'; } };
   el.ondrop = e => {
     e.preventDefault(); if (!isMain) e.stopPropagation(); el.classList.remove(cls); $('#tip').style.display = 'none'; clearTimeout(dropTarget.h);
     if (!S.drag) return; const t = where(), src = S.drag; S.drag = null;
     if (src.loc === t.loc && pstr(src.path) === pstr(t.path)) { toast('Already in this folder'); return; }
-    startTransfer(src.loc, src.path, src.names, t.loc, t.path);
+    startTransfer(src.loc, src.path, src.names, t.loc, t.path, !(e.ctrlKey || e.metaKey));
   };
 }
 
@@ -1294,23 +1401,25 @@ $('#list').oncontextmenu = e => {
   if (S.recycleView) {
     e.preventDefault();
     const row = e.target.closest('[data-ri]'); if (!row) return;
-    const it = S.recycleItems?.[+row.dataset.ri]; if (!it) return;
-    recycleCtxMenu(e.clientX, e.clientY, it);
+    const i = +row.dataset.ri; if (!S.recycleItems?.[i]) return;
+    if (!S.recSel.has(i)) { S.recSel = new Set([i]); S.recLast = i; $$('#list .row[data-ri]').forEach(r => r.classList.toggle('sel', +r.dataset.ri === i)); renderStatus(); }
+    recycleCtxMenu(e.clientX, e.clientY);
     return;
   }
   if (e.target.closest('.row') || S.results) return; e.preventDefault(); S.sel.clear(); renderList(); ctxMenu(e.clientX, e.clientY);
 };
-function recycleCtxMenu(x, y, item) {
-  const m = $('#ctx');
-  m.innerHTML = item.provider ? `<div data-a="delete"><span>Remove from list</span></div>` : `<div data-a="undelete"><span>Restore</span></div><div data-a="delete"><span>Delete forever</span></div>`;
+function recycleCtxMenu(x, y) {
+  const m = $('#ctx'), sel = binSelected(), many = sel.length > 1 ? ` ${sel.length} items` : '';
+  const erase = sel.every(i => i.provider) ? 'Remove from list' : 'Delete forever';
+  m.innerHTML = (sel.some(i => !i.provider) ? `<div data-a="undelete"><span>Restore${many}</span></div>` : '') + `<div data-a="delete"><span>${erase}${many}</span></div>`;
   m.style.display = 'block'; m.style.left = Math.min(x, innerWidth - 270) + 'px'; m.style.top = Math.max(6, Math.min(y, innerHeight - m.offsetHeight - 6)) + 'px';
   m.onclick = e => {
     const d = e.target.closest('div[data-a]'); if (!d) return;
     m.style.display = 'none';
-    recycleAction(item, d.dataset.a);
+    recycleMany(d.dataset.a);
   };
 }
-function selectAll() { if (S.recycleView) return recycleSelectAll(); S.sel = new Set(visible().map(e => e.name)); renderList(); }
+function selectAll() { if (S.recycleView) return recycleSelectAll(); if (S.results) { S.rs = new Set(S.results.map((h, i) => i).filter(i => !S.results[i].launch)); drawResults(); return updateResultsStatus(); } S.sel = new Set(visible().map(e => e.name)); renderList(); }
 async function openSel(withDlg = false) {
   const sel = selEntries(); if (!sel.length) return;
   if (sel.length === 1 && sel[0].is_dir) { go(S.view.loc, [...S.view.path, sel[0].name]); return; }
@@ -1640,13 +1749,14 @@ document.addEventListener('keydown', e => {
   }
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (document.querySelector('.overlay.show')) return; // a dialog owns the keyboard while it's open
+  if (e.target.closest?.('.dd')) return; // a dropdown's own keys
   if ((e.ctrlKey || e.metaKey) && e.key === 'c') doCopy();
   if ((e.ctrlKey || e.metaKey) && e.key === 'x') doCut();
   if ((e.ctrlKey || e.metaKey) && e.key === 'v') doPaste();
   if (e.key === ' ' && S.sel.size === 1 && !S.results && !S.recycleView) { const f = selEntries()[0]; if (f && !f.is_dir) { e.preventDefault(); window.quickLook?.(f.name, true); return; } }
   if (e.key === 'Delete') askDelete();
-  if (S.results) return;
-  if (ARROWS[e.key]) { e.preventDefault(); const cols = S.grid ? gridCols() : 1; moveSel(e.key === 'ArrowUp' ? -cols : e.key === 'ArrowDown' ? cols : e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey); }
+  if (S.results) { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); } return; }
+  if (ARROWS[e.key]) { e.preventDefault(); const up = e.key === 'ArrowUp', vert = up || e.key === 'ArrowDown'; moveSel(vert ? (S.grid && !S.recycleView ? gridStep(up ? -1 : 1) : up ? -1 : 1) : e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey); }
   else if (e.key === 'Enter' && e.altKey) { e.preventDefault(); openProps(); }
   else if (e.key === 'Enter') openSel();
   else if (e.key === 'F2') openRename();
@@ -1661,6 +1771,12 @@ function intoItself(sl, sp, names, dl, dp) {
   if (sl !== dl) return null;
   const ci = dl.startsWith('pc:'), k = s => ci ? String(s).toLowerCase() : String(s), d = dp.map(k);
   return names.find(n => { const whole = [...sp, n].map(k); return whole.length <= d.length && whole.every((s, i) => s === d[i]); }) ?? null;
+}
+/* items that have just been moved are no longer there to paste; anything else on the clipboard stays */
+function forgetMoved(loc, path, names) {
+  if (!S.clip || !S.clip.cut || S.clip.loc !== loc || pstr(S.clip.path) !== pstr(path)) return;
+  const left = S.clip.names.filter(n => !names.includes(n));
+  S.clip = left.length ? { ...S.clip, names: left } : null;
 }
 const cutJobs = new Map(); // job id -> the originals to remove once that (cut) transfer has finished
 async function startTransfer(sl, sp, names, dl, dp, cut = false) {
@@ -1677,7 +1793,7 @@ async function startTransfer(sl, sp, names, dl, dp, cut = false) {
     try {
       if (fast) {
         const r = await call('move_items', { req: { src, names, dst, policy } });
-        S.clip = null; // a cut can be pasted once
+        forgetMoved(sl, sp, names); // a cut can be pasted once
         toast(r.moved ? `Moved ${r.moved} item${r.moved > 1 ? 's' : ''}` : 'Nothing moved');
         await refreshAll(); renderStatus(); return;
       }
@@ -1688,8 +1804,8 @@ async function startTransfer(sl, sp, names, dl, dp, cut = false) {
     } catch (e) { fail(e); }
   };
   if (!clashes.length) return go_(null);
-  $('#cnTitle').textContent = clashes.length === 1 ? `“${clashes[0]}” already exists` : `${clashes.length} items already exist`;
-  $('#cnBody').innerHTML = `<p>The destination <b>${esc(locLabel(dl, dp))}</b> already has ${clashes.length === 1 ? 'an item' : 'items'} with the same name.</p>`;
+  $('#cnTitle').textContent = clashes.length === 1 ? 'This item already exists' : `${clashes.length} items already exist`;
+  $('#cnBody').innerHTML = `<p>The destination <b>${esc(locLabel(dl, dp))}</b> already has ${clashes.length === 1 ? 'an item' : 'items'} with the same name.</p>` + nameList(clashes);
   const close = () => $('#ovConflict').classList.remove('show');
   $('#cnReplace').onclick = () => { close(); go_('replace'); }; $('#cnSkip').onclick = () => { close(); go_('skip'); };
   $('#cnKeep').onclick = () => { close(); go_('keep'); }; $('#cnCancel').onclick = close;
@@ -1746,7 +1862,7 @@ async function finishCut(id) {
   if (!c || !c.names.length) return;
   try {
     await call('delete', { location: c.sl, path: pstr(c.sp), names: c.names });
-    if (S.clip && S.clip.cut && S.clip.loc === c.sl && pstr(S.clip.path) === pstr(c.sp)) S.clip = null; // a cut can be pasted once
+    forgetMoved(c.sl, c.sp, c.names); // a cut can be pasted once
     toast(`Moved ${c.names.length} item${c.names.length > 1 ? 's' : ''}`);
   } catch (e) { fail(e); }
   await refreshAll(); renderStatus();
@@ -1839,26 +1955,16 @@ const doNew = async () => {
 };
 $('#newOk').onclick = doNew; $('#newName').onkeydown = e => { if (e.key === 'Enter') doNew(); };
 
-function confirmDlg(title, body, yes, cb) {
-  $('#cfTitle').textContent = title; $('#cfBody').innerHTML = body; $('#cfYes').textContent = yes; $('#ovConfirm').classList.add('show');
+/* `names`: the items concerned, listed under the text, one line each */
+const nameList = names => `<div class="cflist">${names.map(n => `<div title="${esc(n)}">${esc(n)}</div>`).join('')}</div>`;
+function confirmDlg(title, body, yes, cb, names) {
+  $('#cfTitle').textContent = title; $('#cfBody').innerHTML = body + (names ? nameList(names) : ''); $('#cfYes').textContent = yes; $('#ovConfirm').classList.add('show');
   $('#cfNo').onclick = () => $('#ovConfirm').classList.remove('show'); $('#cfYes').onclick = () => { $('#ovConfirm').classList.remove('show'); cb(); };
   setTimeout(() => $('#cfYes').focus(), 30); // so Enter does the confirmed action (e.g. Delete), not whatever key the list would otherwise do with it
 }
-/* Del in the Recycle Bin: delete the selected items for good (after a confirmation) */
-function recycleDeleteSelected() {
-  const items = [...(S.recSel || [])].sort((a, b) => a - b).map(i => S.recycleItems?.[i]).filter(Boolean);
-  if (!items.length) { toast('Select something first'); return; }
-  confirmDlg(binRemoveTitle(items), binRemoveText(items), items.every(i => i.provider) ? 'Remove from list' : 'Delete forever', async () => {
-    for (const it of items) {
-      try { await binCall(it, 'delete'); } catch (e) { fail(e); break; }
-    }
-    S.recycleBin = await call('recycle_bin_status').catch(() => S.recycleBin);
-    renderTree();
-    if (S.recycleView) openRecycleBin();
-  });
-}
 async function askDelete() {
-  if (S.recycleView) return recycleDeleteSelected();
+  if (S.recycleView) return recycleMany('delete');
+  if (S.results) return deleteResults();
   if (!S.sel.size) { toast('Select something first'); return; }
   const names = [...S.sel], at = { location: S.view.loc, path: pstr(S.view.path) };
   let note; try { note = await call('delete_note', { location: at.location }); } catch (e) { return fail(e); }
@@ -1866,7 +1972,28 @@ async function askDelete() {
   confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?', note, 'Delete', async () => {
     try { await call('delete', { ...at, names }); } catch (e) { await refreshAll(); return fail(e); }
     S.sel.clear(); await refreshAll(); toast('Deleted');
-  });
+  }, names);
+}
+/* search results can lie in many folders (and disks): one delete per folder, and a failed one does not stop the rest */
+async function deleteResults() {
+  const groups = LO.groupByFolder([...S.rs].sort((a, b) => a - b).map(k => S.results[k]));
+  const names = groups.flatMap(g => g.names);
+  if (!names.length) { toast('Select something first'); return; }
+  let notes;
+  try { notes = await Promise.all([...new Set(groups.map(g => g.location))].map(location => call('delete_note', { location }))); } catch (e) { return fail(e); }
+  confirmDlg('Delete ' + names.length + ' item' + (names.length > 1 ? 's' : '') + '?', [...new Set(notes)].join('<br>'), 'Delete', async () => {
+    const gone = new Set(); let err = null;
+    for (const g of groups) {
+      try { await call('delete', { location: g.location, path: pstr(g.path), names: g.names }); g.hits.forEach(h => gone.add(h)); }
+      catch (e) { err = e; }
+    }
+    if (S.results) {
+      const before = S.results.length;
+      S.results = S.results.filter(h => !gone.has(h)); S.total -= before - S.results.length; S.rs = new Set(); S.rsLast = null;
+    }
+    await refreshAll();
+    if (err) toast(`Deleted ${gone.size} of ${names.length}: ${errText(err)}`); else toast('Deleted');
+  }, names);
 }
 $('#btnDelete').onclick = askDelete;
 
@@ -2053,7 +2180,7 @@ async function autoOpenDisks(show) {
   try { S.settings = await call('get_settings'); } catch (e) { }
   showBackground(S.settings.background);
   syncQuickSwitches();
-  if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; }
+  if (S.settings.view) { S.grid = !!S.settings.view.grid; S.previews = S.settings.view.previews !== false; Object.assign(S.folderSort, S.settings.view.sort); S.group = S.settings.view.group || ''; }
   try { S.info = await call('app_info'); } catch (e) { }
   $('#adminPill').style.display = S.info.admin ? '' : 'none'; mountUi();
   await T.event.listen('cloud:listing', e => {

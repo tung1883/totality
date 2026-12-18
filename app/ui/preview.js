@@ -34,7 +34,7 @@
   const fsGet = () => { try { return Math.max(9, Math.min(32, +localStorage.getItem('block.qlook.fs') || 12.5)); } catch (e) { return 12.5; } };
   const fsSet = v => { try { localStorage.setItem('block.qlook.fs', String(v)); } catch (e) { } };
   const root = () => $('#qlook');
-  const dirFiles = () => S.entries.filter(e => !e.is_dir);
+  const dirFiles = () => visible().filter(e => !e.is_dir); // in the order on screen
   const infoWanted = () => { try { return localStorage.getItem('block.qlook.info') === '1'; } catch (e) { return false; } };
   const rememberInfo = on => { try { localStorage.setItem('block.qlook.info', on ? '1' : '0'); } catch (e) { } };
 
