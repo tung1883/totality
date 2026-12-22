@@ -398,11 +398,12 @@ async function runSearch() {
     if (r.content_job) { S.contentJob = r.content_job; S.contentProg = { scanned: 0, total: r.total, matches: 0, done: false }; S.results = []; S.total = 0; S.rs = new Set(); }
     else {
       const asRows = list => list.map(h => ({ launch: true, kind: h.kind, id: h.id, name: h.name, label: h.label, has_file: !!h.has_file, location: '', path: '', size: 0, mtime: 0, is_dir: false }));
-      const apps = asRows(lh);
-      S.results = apps.concat(r.hits); S.total = r.total + apps.length; S.rs = new Set(S.results.length ? [0] : []);
+      const disks = QUICK ? diskRows(raw) : [], apps = asRows(lh);
+      S.results = disks.concat(apps, r.hits); S.total = r.total + disks.length + apps.length; S.rs = new Set(S.results.length ? [0] : []);
       if (!lhDone) appsP.then(v => { // the apps arrived after the files: add them above the files, if this is still the search on screen
         if (raw !== S.q || !S.results || S.contentJob) return;
-        const rows = asRows(v); S.results = rows.concat(S.results.filter(h => !h.launch)); S.total = r.total + rows.length; S.rs = new Set(S.results.length ? [0] : []);
+        const rows = asRows(v), disks = S.results.filter(h => h.launch && h.kind === 'disk');
+        S.results = disks.concat(rows, S.results.filter(h => !h.launch)); S.total = r.total + disks.length + rows.length; S.rs = new Set(S.results.length ? [0] : []);
         try { renderResults(false); } catch (e) { /* the list stays as it was */ }
       });
     }
@@ -431,7 +432,7 @@ const hitDir = h => h.path.split('/').slice(0, -1);
 async function reveal(h) {
   if (h.special === 'recycle') return openRecycleBin(); // from the quick window's shortcuts: Totality's own Recycle Bin
   if (h.special) return; // This PC: the window is simply brought forward
-  const parts = h.path.split('/');
+  const parts = h.path.split('/').filter(Boolean);
   if (h.is_dir) { await go(h.location, parts); return; }
   await go(h.location, parts.slice(0, -1));
   S.sel = new Set([h.name]); S.last = h.name; renderList();
@@ -456,9 +457,10 @@ function updateResultsStatus() {
   $('#stItems').textContent = `${t.toLocaleString()} result${t === 1 ? '' : 's'}` + (n < t ? ` · showing the first ${n.toLocaleString()}` : '') + (S.rs.size > 1 ? ` · ${S.rs.size} selected` : '');
 }
 function ensureResultVisible(n) {
-  const L = $('#list');
-  if (n * ROW < L.scrollTop) L.scrollTop = n * ROW;
-  else if ((n + 1) * ROW > L.scrollTop + L.clientHeight) L.scrollTop = (n + 1) * ROW - L.clientHeight;
+  const L = $('#list'), k = dkCount(), hh = dkHeight();
+  const top = n < k ? 0 : hh + (n - k) * ROW, bottom = n < k ? hh : hh + (n - k + 1) * ROW;
+  if (top < L.scrollTop) L.scrollTop = top;
+  else if (bottom > L.scrollTop + L.clientHeight) L.scrollTop = bottom - L.clientHeight;
   drawResults(); updateResultsStatus();
 }
 /* only the rows around the viewport are in the DOM; spacer rows stand in for the rest */
@@ -466,15 +468,18 @@ function drawResults(top) {
   const L = $('#list'), tb = $('#list tbody.rs'), hs = S.results;
   if (!tb || !hs) return;
   if (top == null) top = L.scrollTop;
-  const hh = 0 /* the header lives outside the scroller */, vh = L.clientHeight || 600;
-  const first = Math.max(0, Math.floor((top - hh) / ROW) - 10), last = Math.min(hs.length, Math.ceil((top + vh - hh) / ROW) + 10);
+  /* the column header lives outside the scroller; the quick window's disk cards are inside it, above the rows */
+  const k = dkCount(), hh = dkHeight(), vh = L.clientHeight || 600, n = hs.length - k;
+  const first = Math.max(0, Math.floor((top - hh) / ROW) - 10), last = Math.min(n, Math.ceil((top + vh - hh) / ROW) + 10);
+  $$('#list .dkc').forEach(c => c.classList.toggle('sel', S.rs.has(+c.dataset.i)));
   const all = multiScope();
   const wherePath = h => { const p = hitDir(h), root = all ? locName(h.location) : ''; const parts = [root, ...p].filter(Boolean); return parts.length ? parts : [locName(h.location)]; };
   const where = h => wherePath(h).join(' › '); // plain text, for the tooltip
   const whereHtml = h => wherePath(h).map(esc).join(`<span class="sepc">${ic('right', 'sm')}</span>`); // the cell itself uses the chevron icon
-  const sp = n => n > 0 ? `<tr class="sp" style="height:${n}px"><td colspan="4" style="padding:0;border:0"></td></tr>` : '';
+  const cols = QUICK ? 3 : 4; // the quick window hides the date column: a wider spacer would add a fourth, empty column to the fixed layout
+  const sp = n => n > 0 ? `<tr class="sp" style="height:${n}px"><td colspan="${cols}" style="padding:0;border:0"></td></tr>` : '';
   let html = sp(first * ROW);
-  for (let i = first; i < last; i++) {
+  for (let i = k + first; i < k + last; i++) {
     const h = hs[i];
     if (h.launch) { // an app, a Settings page, a tool or the run row: no folder, date or size
       html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" data-i="${i}"><td class="n"><span class="nm">${launchIcon(h)}${esc(h.name)}</span></td><td class="w">${esc(h.label)}</td><td class="m"></td><td class="s"></td></tr>`;
@@ -483,7 +488,7 @@ function drawResults(top) {
     const w = where(h);
     html += `<tr class="row ${S.rs.has(i) ? 'sel' : ''}" draggable="true" data-i="${i}"><td class="n"><span class="nm">${thumbSpan('th', h, h.location, hitDir(h))}<span>${hl(h)}</span></span></td><td class="w" title="${esc(w)}">${whereHtml(h)}</td><td class="m">${fmtDate(h.mtime)}</td><td class="s">${h.is_dir && !h.size ? '' : fmt(h.size)}</td></tr>`;
   }
-  tb.innerHTML = html + sp((hs.length - last) * ROW);
+  tb.innerHTML = html + sp((n - last) * ROW);
   const rows = tb.querySelectorAll('tr.row');
   if (rows.length > 1) {
     const p = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
@@ -515,6 +520,33 @@ function loadLaunchIcons() {
     const u = launchIconUrl.get(id); if (u) $$('#list [data-li]').forEach(x => { if (x.dataset.li === id && x.isConnected) x.innerHTML = icoImg(u); });
   });
 }
+/* The quick window: a disk is a result of its own when the text names it (`D:`, a name or label, `apfs`). The cards sit in
+   a block above the virtual rows; they are the first results, so selection, Enter and the actions work on them like on any row. */
+const DK_HEAD = 30, DK_ROW = 50;
+const dkCount = () => { if (!QUICK || !S.results) return 0; const i = S.results.findIndex(h => !(h.launch && h.kind === 'disk')); return i < 0 ? S.results.length : i; };
+const dkHeight = () => { const k = dkCount(); return k ? DK_HEAD + k * DK_ROW : 0; };
+function diskRows(raw) {
+  const q = raw.trim().toLowerCase();
+  if (!q || /\s/.test(q)) return [];
+  const drive = /^([a-z]):[\\/]?$/.exec(q);
+  const names = l => [locName(l.id), l.label, l.kind === 'apfs' ? 'apfs mac' : ''].join(' ').toLowerCase();
+  return S.locs.filter(l => (l.kind === 'pc' || l.kind === 'apfs') && (drive ? l.id === 'pc:' + drive[1].toUpperCase() + ':' : q.length >= 3 && names(l).includes(q))).map(l => {
+    const name = locName(l.id), label = String(l.label || '').replace(/\s*\(.*\)\s*$/, ''), known = l.free != null && l.total;
+    return {
+      launch: true, kind: 'disk', id: 'disk:' + l.id, diskLoc: l.id, name, sub: label && label !== name ? label : '', fs: l.kind === 'apfs' ? 'APFS' : '', apfs: l.kind === 'apfs',
+      free: known ? fmtGB(l.free) + ' free' : l.needs_admin ? 'needs admin' : l.kind === 'apfs' && !l.connected ? 'not opened' : '',
+      pct: known ? Math.min(100, Math.max(0, 100 * (l.total - l.free) / l.total)) : null,
+      label: 'Disk', location: '', path: '', size: 0, mtime: 0, is_dir: false,
+    };
+  });
+}
+function disksHtml(hs) {
+  const k = dkCount(); if (!k) return '';
+  const card = (h, i) => `<div class="dkc ${S.rs.has(i) ? 'sel' : ''}" data-i="${i}" style="height:${DK_ROW}px"><span class="dki ${h.apfs ? 'apfs' : ''}">${diskIc(h.apfs ? 'apfs' : 'pc')}</span>`
+    + `<span class="dkt"><b>${esc(h.name)}</b>${h.sub ? `<em>${esc(h.sub)}</em>` : ''}${h.fs ? `<span class="tag ${h.apfs ? 'apfs' : ''}">${h.fs}</span>` : ''}</span>`
+    + `<span class="dkf">${esc(h.free)}</span>${h.pct == null ? '' : `<span class="dkbar ${h.pct >= 90 ? 'full' : ''}"><i style="width:${h.pct}%"></i></span>`}</div>`;
+  return `<div class="dks" style="height:${dkHeight()}px"><div class="dkh" style="height:${DK_HEAD}px">Disks</div>${hs.slice(0, k).map(card).join('')}</div>`;
+}
 function renderResults(reset) {
   // the quick window's action list is open over the results: they are drawn again when it closes
   if (QUICK && typeof quickPanelOpen === 'function' && quickPanelOpen()) return;
@@ -530,7 +562,7 @@ function renderResults(reset) {
     empty = `<div class="empty">${!all && !st ? 'This disk has no search index yet.' : !all && busy.length ? `Still indexing this disk (${files} files so far). Results appear as soon as it finishes.` : all && busy.length ? `Still indexing ${busy.length} drive${busy.length > 1 ? 's' : ''} (${files} files so far). Results appear as soon as they finish.` : 'No matches.'}</div>`;
   }
   const so = sortOf(), th = (k, label, style = '') => `<th data-s="${k}" title="Sort by ${label.toLowerCase()}" style="cursor:pointer;${style}">${label}${so.key === k ? ic(so.desc ? 'down' : 'up', 'sm sortic') : ''}</th>`;
-  L.innerHTML = `<table class="res"><thead><tr>${th('name', 'Name')}${th('path', 'Folder')}${th('date', 'Date modified')}${th('size', 'Size', 'text-align:right')}</tr></thead><tbody class="rs"></tbody></table>` + empty;
+  L.innerHTML = disksHtml(hs) + `<table class="res"><thead><tr>${th('name', 'Name')}${th('path', 'Folder')}${th('date', 'Date modified')}${th('size', 'Size', 'text-align:right')}</tr></thead><tbody class="rs"></tbody></table>` + empty;
   // the quick window hides the date column, so it has three columns: the name gets all that is left
   splitHead(QUICK ? [0, 170, 76] : [0, 260, 150, 100]);
   drawResults(prev); L.scrollTop = prev;
@@ -572,6 +604,11 @@ function renderResults(reset) {
     hideDragImage(e); e.dataTransfer.setData('text/plain', d0.name); e.dataTransfer.effectAllowed = 'copyMove';
   };
   tb.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
+  $$('#list .dkc').forEach(c => {
+    const i = +c.dataset.i;
+    c.onclick = () => { S.rs = new Set([i]); quickOpen(hs[i]); }; // one click opens it, like a launcher row
+    c.oncontextmenu = e => { e.preventDefault(); S.rs = new Set([i]); drawResults(); quickMenu(e, hs[i]); };
+  });
 }
 $('#list').addEventListener('scroll', () => { if (S.results && $('#list tbody.rs')) { cancelAnimationFrame(S.raf); S.raf = requestAnimationFrame(() => drawResults()); } });
 window.addEventListener('resize', () => { if (S.results && $('#list tbody.rs')) drawResults(); });
@@ -1182,7 +1219,7 @@ if (!QUICK) (() => {
   const stop = () => { if (!st) return; clearInterval(st.tm); st.el?.remove(); st = null; };
   L.addEventListener('mousedown', e => {
     if (e.button !== 0) return;
-    if (e.target.closest('thead, button, input, a, .msg, .grp')) return;
+    if (e.target.closest('thead, button, input, a, .msg, .grp, .dks')) return;
     const lr = rect(); if (e.clientX > lr.left + L.clientWidth || e.clientY > lr.top + L.clientHeight) return; // the scroll bars
     const row = e.target.closest('.row');
     if (row && !S.recycleView && (e.target.closest('.nm') || row.classList.contains('tile'))) return; // a name or a tile: dragged as a file
