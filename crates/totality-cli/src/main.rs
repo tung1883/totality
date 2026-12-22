@@ -2,6 +2,7 @@
 mod ntfs_compare;
 #[cfg(windows)]
 mod pipe_search;
+mod recover_cmd;
 
 use totality_core::btree::{BTree, SKey};
 use totality_core::checksum::check_cksum;
@@ -25,6 +26,8 @@ const USAGE: &str = "usage:
   totality-cli search <source> QUERY...                  index the volume and search it (words, \"phrase\", ext:, size:, date:, folder:, file:)
   totality-cli search --pipe [--json] [--limit N] [--scope everywhere|pc|mac] [--sort name|path|size|date|ext] [--desc] QUERY...
                                                    ask a RUNNING Totality (all PC drives and Mac disks it indexes); exit 0 results, 1 none, 2 Totality not running
+  totality-cli recover list|copy (--image PATH | --disk N) [--partition P] [--deep] [--carve] [--save-scan FILE | --load-scan FILE] [--all] [--filter TEXT] [--rating intact,likely,partly,overwritten,unknown] [--out DIR]
+                                                   lists deleted files of an NTFS volume with a rating of how much is still there, or copies them to DIR (never writes to the source)
   totality-cli ntfs-compare <drive>                    scan a PC drive from its NTFS file table and by walking, then compare (administrator shell)
 <source> is --image PATH or --disk N [--partition P]; disks need an elevated shell.";
 
@@ -46,6 +49,9 @@ fn run() -> Result<()> {
         usage();
     }
     let cmd = args.remove(0);
+    if cmd == "recover" {
+        std::process::exit(recover_cmd::run(&args));
+    }
     #[cfg(windows)]
     if cmd == "ntfs-compare" {
         std::process::exit(ntfs_compare::run(&args));

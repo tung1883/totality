@@ -1,0 +1,222 @@
+//! Runs the recovery against the lab disks made by `tools/lab/make-lab.ps1`. Set `LAB_DIR` to the folder that holds
+//! them (for example `D:\lab`); without it the tests do nothing, like the other image tests of this repository.
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use totality_recover::source::{gpt_partitions, FileSource, Slice};
+use totality_recover::volume::Volume;
+use totality_recover::verify::Verdict;
+use totality_recover::Rating;
+
+fn lab(name: &str) -> Option<(PathBuf, PathBuf)> {
+    let dir = PathBuf::from(std::env::var_os("LAB_DIR")?);
+    let vhd = ["vhd", "img"].iter().map(|e| dir.join(format!("{name}.{e}"))).find(|p| p.exists())?;
+    let deleted = dir.join(format!("{name}.deleted.tsv"));
+    (vhd.exists() && deleted.exists()).then_some((vhd, deleted))
+}
+
+fn expected(path: &PathBuf) -> HashMap<String, (u64, String)> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            (p.len() >= 4 && p[0] == "F").then(|| (p[1].to_string(), (p[2].parse().unwrap(), p[3].to_string())))
+        })
+        .collect()
+}
+
+fn open(vhd: &PathBuf) -> Volume<Slice<FileSource>> {
+    let mut probe = FileSource::open(vhd).unwrap();
+    let parts = gpt_partitions(&mut probe);
+    for p in &parts {
+        if let Ok(v) = Volume::open(|| FileSource::open(vhd).map(|s| Slice::new(s, p.offset, p.len))) {
+            return v;
+        }
+    }
+    // an image of a bare container has no partition table
+    Volume::open(|| FileSource::open(vhd).map(|s| {
+        let len = totality_recover::source::Source::len(&s);
+        Slice::new(s, 0, len)
+    }))
+    .unwrap_or_else(|e| panic!("no volume found in {vhd:?}: {e}"))
+}
+
+struct Outcome {
+    wanted: usize,
+    found: usize,
+    right: usize,
+    /// files that came out different, with the rating the tool gave them
+    wrong: Vec<(String, Rating)>,
+    verified: usize,
+    damaged: Vec<String>,
+}
+
+fn run(name: &str, deep: bool) -> Option<Outcome> {
+    let Some((vhd, deleted)) = lab(name) else {
+        eprintln!("skipped: no lab disk '{name}' (set LAB_DIR)");
+        return None;
+    };
+    let want = expected(&deleted);
+    let mut vol = open(&vhd);
+    let scan = vol.scan(deep, &mut |_, _| {}).unwrap();
+    let out = std::env::temp_dir().join(format!("totality-recover-test-{name}-{deep}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let (mut right, mut wrong, mut found) = (0, Vec::new(), 0);
+    let (mut verified, mut damaged) = (0, Vec::new());
+    for f in scan.items.iter().filter(|f| f.deleted && !f.is_dir) {
+        let Some((size, hash)) = want.get(&f.path) else { continue };
+        found += 1;
+        assert_eq!(*size, f.size, "{}", f.path);
+        let dest = out.join(&f.path);
+        let report = vol.recover(f, &dest).unwrap();
+        match &report.verdict {
+            Verdict::Good => verified += 1,
+            Verdict::Damaged(_) => damaged.push(f.path.clone()),
+            Verdict::Unchecked => {}
+        }
+        let got = format!("{:x}", Sha256::digest(std::fs::read(&dest).unwrap()));
+        if &got == hash {
+            right += 1;
+        } else {
+            wrong.push((f.path.clone(), f.rating));
+            assert!(report.verdict != Verdict::Good, "{} came out different but was verified as whole", f.path);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    eprintln!("{name}: expected {}, found {found}, right {right}, wrong {:?}", want.len(), wrong);
+    // the one rule that matters most: a file may only come out wrong when the rating did not promise it was fine
+    for (path, rating) in &wrong {
+        assert!(*rating != Rating::Intact, "{path} was rated intact but came out different");
+    }
+    Some(Outcome { wanted: want.len(), found, right, wrong, verified, damaged })
+}
+
+fn everything_back(name: &str, deep: bool) {
+    if let Some(o) = run(name, deep) {
+        assert_eq!(o.found, o.wanted, "files of the ground truth that the scan did not list");
+        assert_eq!(o.right, o.wanted, "files that did not come out with the right data");
+    }
+}
+
+#[test]
+fn ntfs_deleted_files() {
+    everything_back("ntfs-delete", false);
+}
+
+#[test]
+fn ntfs_deleted_folder() {
+    everything_back("ntfs-folder", false);
+}
+
+#[test]
+fn ntfs_deleted_files_deep() {
+    everything_back("ntfs-delete", true);
+}
+
+#[test]
+fn fat32_deleted_files() {
+    everything_back("fat32-delete", false);
+}
+
+#[test]
+fn exfat_deleted_files() {
+    everything_back("exfat-delete", false);
+}
+
+/// NTFS records where every piece of a file lies, so fragmented files come back whole.
+#[test]
+fn ntfs_fragmented_files() {
+    everything_back("ntfs-frag", false);
+}
+
+/// FAT forgets all but the first cluster. The files are listed, and the ones that come out wrong are not called intact.
+#[test]
+fn fat32_fragmented_files_are_not_called_intact() {
+    if let Some(o) = run("fat32-frag", false) {
+        assert_eq!(o.found, o.wanted);
+        eprintln!("fat32-frag: {} of {} came out right, wrong: {}", o.right, o.wanted, o.wrong.len());
+    }
+}
+
+#[test]
+fn exfat_fragmented_files_are_not_called_intact() {
+    if let Some(o) = run("exfat-frag", false) {
+        assert_eq!(o.found, o.wanted);
+        eprintln!("exfat-frag: {} of {} came out right, wrong: {}", o.right, o.wanted, o.wrong.len());
+    }
+}
+
+
+/// The checks inside the files must agree with the hashes: whole files verify, nothing whole is called damaged.
+#[test]
+fn real_formats_verify_when_whole() {
+    for name in ["ntfs-real", "fat32-real", "exfat-real"] {
+        if let Some(o) = run(name, false) {
+            // only the two big files written in turns may be lost (FAT cannot know where their pieces lie)
+            assert!(o.wrong.iter().all(|(p, _)| p.starts_with("archive_")), "{name}: wrong files: {:?}", o.wrong);
+            assert!(o.damaged.iter().all(|p| p.starts_with("archive_")), "{name}: whole files called damaged: {:?}", o.damaged);
+            assert!(o.damaged.is_empty(), "{name}: whole files called damaged: {:?}", o.damaged);
+            assert!(o.verified >= 3, "{name}: only {} files could be checked inside", o.verified);
+        }
+    }
+}
+
+/// After a quick format no record is left; the signature search finds the files that start with a known header and
+/// the copies verify, even though their names are gone.
+fn carve_all(name: &str) {
+    let Some((vhd, deleted)) = lab(name) else {
+        eprintln!("skipped: no lab disk '{name}' (set LAB_DIR)");
+        return;
+    };
+    let want = expected(&deleted);
+    let mut vol = open(&vhd);
+    let found = vol.carve(&mut |_, _| {}).unwrap();
+    let out = std::env::temp_dir().join(format!("totality-recover-carve-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let by_hash: HashMap<&String, &String> = want.iter().map(|(p, (_, h))| (h, p)).collect();
+    let mut matched = std::collections::HashSet::new();
+    let (mut extra, mut unverified) = (0, 0);
+    for f in &found {
+        let dest = out.join(&f.path);
+        let report = vol.recover(f, &dest).unwrap();
+        let hash = format!("{:x}", Sha256::digest(std::fs::read(&dest).unwrap()));
+        match by_hash.get(&hash) {
+            Some(p) => {
+                matched.insert((*p).clone());
+            }
+            None => extra += 1,
+        }
+        if report.verdict != Verdict::Good {
+            unverified += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    let carvable: Vec<&String> = want.keys().filter(|p| ["jpg", "png", "zip", "docx", "pdf"].iter().any(|e| p.ends_with(&format!(".{e}")))).collect();
+    let missed: Vec<&&String> = carvable.iter().filter(|p| !matched.contains(**p)).collect();
+    eprintln!("{name}: {} found by signature, {} of {} carvable files matched, {extra} extra, {unverified} not verified whole, missed {:?}", found.len(), carvable.len() - missed.len(), carvable.len(), missed);
+    assert!(missed.is_empty(), "files with a known header that the search did not find: {missed:?}");
+    assert_eq!(unverified, 0, "carved files that do not verify as whole");
+}
+
+#[test]
+fn ntfs_quick_format_carve() {
+    carve_all("ntfs-formatreal");
+}
+
+/// The same quick format, but looked at through the old file table that the format left behind.
+#[test]
+fn ntfs_quick_format_old_table() {
+    everything_back("ntfs-formatreal", false);
+}
+
+#[test]
+fn apfs_deleted_folder() {
+    everything_back("apfs-delete", false);
+}
+
+/// Two big files written one cluster at a time in turns: so many pieces that NTFS needs an attribute list for them.
+#[test]
+fn ntfs_shattered_files() {
+    everything_back("ntfs-shattered", false);
+}

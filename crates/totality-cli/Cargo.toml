@@ -12,6 +12,7 @@ path = "src/main.rs"
 totality-core = { path = "../totality-core" }
 totality-transfer = { path = "../totality-transfer" }
 totality-index = { path = "../totality-index" }
+totality-recover = { path = "../totality-recover" }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]

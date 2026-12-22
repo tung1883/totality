@@ -298,7 +298,7 @@ tr.row.drop td{background:var(--drop);box-shadow:inset 0 0 0 1px var(--blue)}
 .ctx.view .lbl{padding:6px 11px 2px;font-size:11px;cursor:default}.ctx.view .lbl:hover{background:none}
 /* the command row stays on one line: in a narrow window the buttons that have an icon drop their label (the tooltip names them) */
 .cmdbar{container-type:inline-size;flex-wrap:nowrap}.cmdbar .btn{flex:none}
-@container (max-width:930px){#btnCopy,#btnPaste,#btnCopyTo,#btnSync,#btnMount{font-size:0;gap:0}}
+@container (max-width:930px){#btnCopy,#btnPaste,#btnCopyTo,#btnSync,#btnRecover,#btnMount{font-size:0;gap:0}}
 @container (max-width:620px){#btnNew,#btnDelete,#xferBtn{font-size:0;gap:0}}
 .grp{cursor:pointer;user-select:none;color:var(--muted);font-size:11px;letter-spacing:.14em;text-transform:uppercase}
 tr.grp td{padding:12px 12px 4px;border-bottom:1px solid var(--stroke2);border-radius:0;overflow:hidden;text-overflow:ellipsis}
@@ -486,6 +486,14 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 .chk{display:flex;gap:8px;align-items:center;margin-top:10px}
 .tn.dim{opacity:.6}
 .msg{padding:50px;text-align:center;color:var(--muted)}.msg .btn{margin-top:14px}
+#ovRecover .dlg{width:min(940px,94vw)}#ovRecover .dbody{display:flex;flex-direction:column;gap:10px}
+#ovRecover .rcline{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#ovRecover .rcline .text{flex:1;min-width:180px}
+#ovRecover .rcnote{font-size:12.5px;color:var(--dim);line-height:1.45}#ovRecover .rcpro{font-size:12.5px}
+#ovRecover .rcList{height:300px;overflow:auto;border:1px solid var(--stroke);border-radius:9px;background:var(--glass2)}
+#ovRecover .rcRow{display:grid;grid-template-columns:24px 1fr 84px 92px;gap:8px;align-items:center;padding:4px 10px;font-size:12.5px;border-bottom:1px solid var(--stroke)}
+#ovRecover .rcRow.h{position:sticky;top:0;background:var(--glass3);font-weight:600}#ovRecover .rcRow .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ovRecover .rcRow .r{font-weight:600}#ovRecover .r.intact{color:var(--green,#4caf50)}#ovRecover .r.likely{color:var(--a2)}#ovRecover .r.partly{color:var(--amber)}#ovRecover .r.overwritten,#ovRecover .r.unknown{color:var(--dim)}
+#ovRecover .rcOut{max-height:140px;overflow:auto;font-size:12.5px}
 </style>
 <link rel="stylesheet" href="totality.css">
 </head>
@@ -517,6 +525,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <button class="btn flat" id="btnRestore" hidden>Restore</button>
     <button class="btn flat danger" id="btnErase" hidden>Delete forever</button>
     <button class="btn flat" id="btnSync" title="Sync a folder"><span data-i="sync"></span>Sync…</button>
+    <button class="btn flat" id="btnRecover" title="Find and recover deleted files from a drive or a disk image"><span data-i="down"></span>Recover…</button>
     <button class="btn flat" id="btnMount" title="Mount as drive"><span data-i="mount"></span>Mount as drive</button>
     <span class="spacer"></span>
     <button class="btn flat" id="btnView" title="Sort and group">View &#9662;</button>
@@ -685,6 +694,22 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div id="syOut"></div>
   <div class="chk" id="syForceRow" style="display:none"><input type="checkbox" id="syForce"><label for="syForce" style="margin:0">Allow deleting many files (I checked that the right drive and folder are connected)</label></div></div>
   </div></div>
+<div class="overlay" id="ovRecover"><div class="dlg"><h3 class="hd">Recover deleted files<span class="hb"><button class="btn" id="rcClose">Close</button></span></h3><div class="dbody">
+  <div class="rcnote">Reads the drive without changing it and lists files that were deleted. Recovered files are copied to a folder on <b>another</b> drive. Reading a whole drive needs administrator rights.</div>
+  <div class="rcline"><select class="text" id="rcSource"></select><button class="btn" id="rcImage">Disk image…</button></div>
+  <div class="rcline"><label class="chk"><input type="checkbox" id="rcDeep"> Search the whole volume (slower; finds records the file system no longer lists)</label></div>
+  <div class="rcline"><label class="chk"><input type="checkbox" id="rcCarve"> Also search free space by file type (finds files after a format; names are made up)</label></div>
+  <div class="rcline"><button class="btn primary" id="rcScan">Scan</button><span class="rcpro" id="rcStatus"></span></div>
+  <div class="bar" id="rcBarBox" style="display:none"><i id="rcBar"></i></div>
+  <div id="rcResults" style="display:none">
+    <div class="rcline"><input class="text" id="rcFilter" placeholder="Filter by name or folder">
+      <select class="text" id="rcRating" style="flex:0 0 auto;min-width:190px"><option value="intact,likely">Likely whole</option><option value="intact,likely,partly">Also partly overwritten</option><option value="">All</option></select>
+      <label class="chk"><input type="checkbox" id="rcDeleted" checked> Deleted only</label></div>
+    <div class="rcList" id="rcList"></div>
+    <div class="rcline"><span class="rcpro" id="rcCount"></span><span style="flex:1"></span><button class="btn" id="rcAll">Select all shown</button><button class="btn primary" id="rcGo">Recover selected…</button></div>
+  </div>
+  <div class="rcOut" id="rcOut"></div>
+</div></div></div>
 <div class="overlay" id="ovMount"><div class="dlg"><h3>Mount as drive</h3><div class="dbody" id="mountBody"></div>
   <div class="foot"><button class="btn" id="mountClose">Close</button><button class="btn primary" id="mountGo">Install WinFsp…</button></div></div></div>
 

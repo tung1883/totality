@@ -1,0 +1,12 @@
+[package]
+name = "totality-recover"
+version = "0.1.0"
+edition = "2021"
+description = "Finds and recovers deleted files from a disk or an image. Reads only; never writes to the source"
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+sha2 = "0.10"

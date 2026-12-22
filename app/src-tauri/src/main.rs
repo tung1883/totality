@@ -59,6 +59,26 @@ fn vera_benchmark(s: St) -> serde_json::Value {
 }
 
 #[tauri::command(async)]
+fn recover_scan_start(s: St, source: String, partition: Option<usize>, deep: bool, carve: bool) -> SResult<u64> {
+    s.svc.recover_scan_start(source, partition, deep, carve)
+}
+
+#[tauri::command(async)]
+fn recover_items(s: St, id: u64, text: String, ratings: Vec<String>, deleted_only: bool, offset: usize, limit: usize) -> SResult<serde_json::Value> {
+    s.svc.recover_items(id, &text, &ratings, deleted_only, offset, limit)
+}
+
+#[tauri::command(async)]
+fn recover_copy_start(s: St, id: u64, picks: Vec<usize>, dest: String, partition: Option<usize>) -> SResult<u64> {
+    s.svc.recover_copy_start(id, picks, dest, partition)
+}
+
+#[tauri::command(async)]
+fn recover_forget(s: St, id: u64) {
+    s.svc.recover_forget(id)
+}
+
+#[tauri::command(async)]
 fn vera_choices(s: St) -> serde_json::Value {
     s.svc.vera_choices()
 }
@@ -663,6 +683,10 @@ fn main() {
             open_with_program,
             open_default_apps_settings,
             open_with_dialog,
+            recover_scan_start,
+            recover_items,
+            recover_copy_start,
+            recover_forget,
             item_details,
             set_item_attributes,
             item_checksums,

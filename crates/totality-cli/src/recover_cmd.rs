@@ -1,0 +1,209 @@
+//! `totality-cli recover list|copy`: deleted files of an NTFS volume. Read-only on the source.
+use std::path::{Path, PathBuf};
+use totality_recover::volume::Volume as AnyVolume;
+use totality_recover::source::{FileSource, Slice};
+use totality_recover::verify::Verdict;
+use totality_recover::{Found, Rating};
+
+type Volume = AnyVolume<Slice<FileSource>>;
+
+struct Options {
+    mode: String,
+    source: String,
+    partition: Option<usize>,
+    all: bool,
+    deep: bool,
+    carve: bool,
+    save_scan: Option<PathBuf>,
+    load_scan: Option<PathBuf>,
+    filter: Option<String>,
+    ratings: Vec<Rating>,
+    out: Option<PathBuf>,
+}
+
+fn parse(args: &[String]) -> Result<Options, String> {
+    let mut it = args.iter();
+    let mode = it.next().cloned().ok_or("say what to do: list or copy")?;
+    if mode != "list" && mode != "copy" {
+        return Err(format!("unknown mode '{mode}': use list or copy"));
+    }
+    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--image" => o.source = it.next().cloned().ok_or("--image needs a path")?,
+            "--disk" => {
+                let n = it.next().ok_or("--disk needs a number")?;
+                o.source = format!(r"\\.\PhysicalDrive{n}");
+            }
+            "--partition" => o.partition = Some(it.next().and_then(|v| v.parse().ok()).ok_or("--partition needs a number")?),
+            "--all" => o.all = true,
+            "--deep" => o.deep = true,
+            "--carve" => o.carve = true,
+            "--save-scan" => o.save_scan = Some(PathBuf::from(it.next().ok_or("--save-scan needs a file")?)),
+            "--load-scan" => o.load_scan = Some(PathBuf::from(it.next().ok_or("--load-scan needs a file")?)),
+            "--filter" => o.filter = Some(it.next().cloned().ok_or("--filter needs text")?.to_lowercase()),
+            "--out" => o.out = Some(PathBuf::from(it.next().ok_or("--out needs a folder")?)),
+            "--rating" => {
+                o.ratings.clear();
+                for w in it.next().ok_or("--rating needs a list")?.split(',') {
+                    o.ratings.push(match w {
+                        "intact" => Rating::Intact,
+                        "likely" => Rating::Likely,
+                        "partly" => Rating::Partly,
+                        "overwritten" => Rating::Overwritten,
+                        "unknown" => Rating::Unknown,
+                        other => return Err(format!("unknown rating '{other}'")),
+                    });
+                }
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    if o.source.is_empty() {
+        return Err("name the source with --image PATH or --disk N".into());
+    }
+    if o.mode == "copy" && o.out.is_none() {
+        return Err("copy needs --out DIR (a folder on another drive than the source)".into());
+    }
+    Ok(o)
+}
+
+fn open(o: &Options) -> Result<Volume, String> {
+    totality_recover::volume::open_path(&o.source, o.partition).map_err(|e| e.to_string())
+}
+
+fn selected<'a>(o: &Options, items: &'a [Found]) -> Vec<&'a Found> {
+    items
+        .iter()
+        .filter(|f| !f.is_dir && (o.all || f.deleted))
+        .filter(|f| o.filter.as_ref().is_none_or(|t| f.path.to_lowercase().contains(t)))
+        .filter(|f| o.mode == "list" && o.all || o.ratings.contains(&f.rating))
+        .collect()
+}
+
+fn safe(path: &str) -> PathBuf {
+    let mut p = PathBuf::new();
+    for part in path.split('/').filter(|s| !s.is_empty() && *s != "." && *s != "..") {
+        p.push(part.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\') || (c as u32) < 32 { '_' } else { c }).collect::<String>());
+    }
+    p
+}
+
+pub fn run(args: &[String]) -> i32 {
+    let o = match parse(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+    if let Some(out) = o.out.as_deref() {
+        if let Some(why) = totality_recover::safety::same_disk(&o.source, out) {
+            eprintln!("error: {why}");
+            return 2;
+        }
+    }
+    let mut vol = match open(&o) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    eprintln!("{} volume", vol.kind());
+    let mut scan = if let Some(file) = &o.load_scan {
+        match std::fs::File::open(file).and_then(|f| totality_recover::save::load(std::io::BufReader::new(f))) {
+            Ok(s) => {
+                eprintln!("using the saved scan {}", file.display());
+                s
+            }
+            Err(e) => {
+                eprintln!("error: cannot read the saved scan: {e}");
+                return 1;
+            }
+        }
+    } else {
+        let long = o.deep || vol.kind() == "APFS";
+        let mut last = 101;
+        let result = vol.scan(o.deep, &mut |done, total| {
+            let pct = done * 100 / total.max(1);
+            if long && pct != last {
+                last = pct;
+                eprint!("\rsearching the whole volume: {pct:3}%");
+            }
+        });
+        if long {
+            eprintln!();
+        }
+        let mut scan = match result {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: reading the file table failed: {e}");
+                return 1;
+            }
+        };
+        if o.carve {
+            match vol.carve(&mut |done, total| eprint!("\rsearching free space by file signature: {:3}%", done * 100 / total.max(1))) {
+                Ok(found) => {
+                    eprintln!("\n{} file(s) found by signature", found.len());
+                    scan.items.extend(found);
+                }
+                Err(e) => eprintln!("\nsignature search failed: {e}"),
+            }
+        }
+        if let Some(file) = &o.save_scan {
+            match std::fs::File::create(file).and_then(|f| totality_recover::save::save(&scan, &mut std::io::BufWriter::new(f))) {
+                Ok(()) => eprintln!("scan saved to {}", file.display()),
+                Err(e) => eprintln!("warning: the scan could not be saved: {e}"),
+            }
+        }
+        scan
+    };
+    eprintln!("{} file records read, {} damaged and skipped", scan.records, scan.damaged_records);
+    scan.items.shrink_to_fit();
+    let items = selected(&o, &scan.items);
+    if o.mode == "list" {
+        for f in &items {
+            println!("{:<11} {:>12}  {}{}", f.rating.word(), f.size, f.path, if f.note.is_empty() { String::new() } else { format!("   [{}]", f.note) });
+        }
+        eprintln!("{} file(s)", items.len());
+        return 0;
+    }
+    let out = o.out.as_deref().unwrap_or(Path::new("."));
+    if let Some(why) = totality_recover::safety::same_disk(&o.source, out) {
+        eprintln!("error: {why}");
+        return 2;
+    }
+    let (mut copied, mut partial, mut failed, mut damaged) = (0, 0, 0, 0);
+    for f in items {
+        let dest = out.join(safe(&f.path));
+        match vol.recover(f, &dest) {
+            Ok(r) if r.missing == 0 => {
+                let check = match &r.verdict {
+                    Verdict::Damaged(why) => {
+                        damaged += 1;
+                        format!("  DAMAGED: {why}")
+                    }
+                    Verdict::Good => "  (checked inside: whole)".to_string(),
+                    Verdict::Unchecked => String::new(),
+                };
+                copied += 1;
+                println!("ok      {:<11} {}{}", f.rating.word(), f.path, check);
+            }
+            Ok(r) => {
+                partial += 1;
+                println!("PARTIAL {:<11} {}  ({} bytes could not be read)", f.rating.word(), f.path, r.missing);
+            }
+            Err(e) => {
+                failed += 1;
+                println!("FAILED  {:<11} {}  ({e})", f.rating.word(), f.path);
+            }
+        }
+    }
+    eprintln!("copied {copied} ({damaged} of them damaged inside), partly read {partial}, failed {failed}");
+    if partial + failed + damaged == 0 {
+        0
+    } else {
+        1
+    }
+}

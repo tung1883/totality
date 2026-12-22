@@ -8,6 +8,7 @@ pub mod cmdline;
 mod content;
 mod fsvol;
 mod vollock;
+mod recover;
 mod trash;
 use vollock::VolLock;
 pub mod launcher;
@@ -675,6 +676,8 @@ struct Inner {
     /// vaults (container files / partitions) the user added; opened with a password, never remembered open
     veras: Mutex<Vec<String>>,
     jobs: Mutex<HashMap<u64, CancelToken>>,
+    /// scans made by "Recover deleted files"
+    recover: recover::State,
     indexes: Mutex<HashMap<String, Arc<Slot>>>,
     /// held by `sync_pc_indexes`, so two calls at once do not start the same drive twice
     index_sync: Mutex<()>,
@@ -732,6 +735,7 @@ impl Service {
                 images: Mutex::new(images.into_iter().filter(|p| Path::new(p).exists()).collect()),
                 veras: Mutex::new(veras.into_iter().filter(|p| Path::new(p).exists()).collect()),
                 jobs: Mutex::new(HashMap::new()),
+                recover: recover::State::default(),
                 indexes: Mutex::new(HashMap::new()),
                 index_sync: Mutex::new(()),
                 dir_roots: Mutex::new(HashMap::new()),

@@ -4654,6 +4654,7 @@ dependencies = [
  "serde_json",
  "totality-core",
  "totality-index",
+ "totality-recover",
  "totality-transfer",
  "totality-win",
 ]
@@ -4720,6 +4721,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "totality-recover"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "totality-service"
 version = "0.1.0-beta.1"
 dependencies = [
@@ -4732,6 +4740,7 @@ dependencies = [
  "totality-fs",
  "totality-index",
  "totality-pngstore",
+ "totality-recover",
  "totality-swarm",
  "totality-sync",
  "totality-transfer",

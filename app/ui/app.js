@@ -2227,6 +2227,100 @@ async function autoOpenDisks(show) {
   if (first && (show || S.view.loc.startsWith('pc:'))) { await go(first, []); } else renderTree();
 }
 
+/* ---------- recover deleted files ---------- */
+/* Scans a drive or image read-only (the Rust side does the work and sends recover:* events), lists what was deleted with a
+   rating of how much is still there, and copies the chosen files to a folder on another drive. */
+const RC = { id: null, source: '', picks: new Set(), shown: [], busy: false };
+function rcSources() {
+  const out = [];
+  for (const l of S.locs || []) {
+    if (l.kind === 'pc' && /^pc:[A-Za-z]:$/.test(l.id)) out.push({ label: l.label || l.id.slice(3), source: '\\\\.\\' + l.id.slice(3) });
+    else if (l.kind === 'apfs' && /^disk:\d+$/.test(l.id)) out.push({ label: l.label, source: '\\\\.\\PhysicalDrive' + l.id.split(':')[1] });
+  }
+  return out;
+}
+function rcStatus(t, pct) {
+  $('#rcStatus').textContent = t || '';
+  $('#rcBarBox').style.display = pct == null ? 'none' : '';
+  if (pct != null) $('#rcBar').style.width = pct + '%';
+}
+$('#btnRecover').onclick = () => {
+  const sel = $('#rcSource');
+  sel.innerHTML = rcSources().map(s => `<option value="${esc(s.source)}">${esc(s.label)}</option>`).join('');
+  if (RC.source && ![...sel.options].some(o => o.value === RC.source)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(RC.source)}">${esc(RC.source)}</option>`);
+  if (RC.source) sel.value = RC.source;
+  $('#rcOut').innerHTML = ''; $('#ovRecover').classList.add('show');
+};
+$('#rcClose').onclick = () => $('#ovRecover').classList.remove('show');
+$('#ovRecover').addEventListener('mousedown', e => { if (e.target === $('#ovRecover') && !RC.busy) $('#ovRecover').classList.remove('show'); });
+$('#rcImage').onclick = async () => {
+  const f = await T.dialog.open({ multiple: false, title: 'Open a disk image', filters: [{ name: 'Disk images', extensions: ['img', 'dmg', 'raw', 'bin', 'vhd', 'iso'] }, { name: 'All files', extensions: ['*'] }] }).catch(() => null);
+  if (!f) return;
+  RC.source = f;
+  const sel = $('#rcSource');
+  if (![...sel.options].some(o => o.value === f)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(f)}">${esc(f)}</option>`);
+  sel.value = f;
+};
+$('#rcScan').onclick = async () => {
+  const source = $('#rcSource').value;
+  if (!source || RC.busy) return;
+  RC.source = source; RC.busy = true; RC.picks.clear();
+  $('#rcResults').style.display = 'none'; $('#rcOut').innerHTML = ''; $('#rcScan').disabled = true;
+  rcStatus('Starting…', 0);
+  try { RC.id = await call('recover_scan_start', { source, partition: null, deep: $('#rcDeep').checked, carve: $('#rcCarve').checked }); }
+  catch (e) { RC.busy = false; $('#rcScan').disabled = false; rcStatus(''); fail(e); }
+};
+async function rcLoad() {
+  if (RC.id == null) return;
+  const word = $('#rcRating').value;
+  let r;
+  try { r = await call('recover_items', { id: RC.id, text: $('#rcFilter').value, ratings: word ? word.split(',') : [], deletedOnly: $('#rcDeleted').checked, offset: 0, limit: 400 }); }
+  catch (e) { return fail(e); }
+  RC.shown = r.items;
+  $('#rcList').innerHTML = '<div class="rcRow h"><span></span><span>File</span><span>Size</span><span>Still there</span></div>' + r.items.map(i =>
+    `<div class="rcRow" title="${esc(i.note || '')}"><input type="checkbox" data-n="${i.n}" ${RC.picks.has(i.n) ? 'checked' : ''}><span class="p">${esc(i.path)}</span><span>${fmt(i.size)}</span><span class="r ${i.rating}">${i.rating}</span></div>`).join('');
+  $('#rcCount').textContent = `${r.total} file${r.total === 1 ? '' : 's'}${r.total > r.items.length ? ` (first ${r.items.length} shown; narrow the filter)` : ''}, ${RC.picks.size} selected`;
+}
+$('#rcList').addEventListener('change', e => {
+  const n = +e.target.dataset.n;
+  if (e.target.type !== 'checkbox' || Number.isNaN(n)) return;
+  if (e.target.checked) RC.picks.add(n); else RC.picks.delete(n);
+  $('#rcCount').textContent = $('#rcCount').textContent.replace(/\d+ selected/, RC.picks.size + ' selected');
+});
+let rcTimer;
+$('#rcFilter').addEventListener('input', () => { clearTimeout(rcTimer); rcTimer = setTimeout(rcLoad, 200); });
+$('#rcRating').onchange = rcLoad; $('#rcDeleted').onchange = rcLoad;
+$('#rcAll').onclick = () => { RC.shown.forEach(i => RC.picks.add(i.n)); rcLoad(); };
+$('#rcGo').onclick = async () => {
+  if (!RC.picks.size) { toast('Select something first'); return; }
+  const dest = await T.dialog.open({ directory: true, title: 'Recover to (a folder on another drive)' }).catch(() => null);
+  if (!dest) return;
+  RC.busy = true; $('#rcGo').disabled = true; $('#rcOut').innerHTML = ''; rcStatus('Copying…', 0);
+  try { await call('recover_copy_start', { id: RC.id, picks: [...RC.picks], dest, partition: null }); }
+  catch (e) { RC.busy = false; $('#rcGo').disabled = false; rcStatus(''); fail(e); }
+};
+(async function rcEvents() {
+  const mine = e => e.payload && e.payload.id === RC.id;
+  await T.event.listen('recover:progress', e => { if (mine(e)) rcStatus(e.payload.stage + ' … ' + e.payload.pct + ' %', e.payload.pct); });
+  await T.event.listen('recover:done', async e => {
+    if (!mine(e)) return;
+    RC.busy = false; $('#rcScan').disabled = false;
+    const p = e.payload;
+    if (!p.ok) { rcStatus(''); $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
+    rcStatus(`Found ${p.deleted} deleted file${p.deleted === 1 ? '' : 's'}${p.damaged ? ` (${p.damaged} damaged records skipped)` : ''}.`);
+    $('#rcResults').style.display = ''; await rcLoad();
+  });
+  await T.event.listen('recover:copy', e => { if (mine(e)) rcStatus(`Copying ${e.payload.done} of ${e.payload.total} …`, Math.round(100 * e.payload.done / Math.max(1, e.payload.total))); });
+  await T.event.listen('recover:copied', e => {
+    if (!mine(e)) return;
+    RC.busy = false; $('#rcGo').disabled = false; rcStatus('');
+    const p = e.payload;
+    if (!p.ok) { $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
+    const bad = (p.problems || []).map(x => `<div>${esc(x.path)} — ${esc(x.why)}</div>`).join('');
+    $('#rcOut').innerHTML = `<div><b>${p.whole}</b> copied${p.damaged ? `, <b>${p.damaged}</b> copied but damaged inside` : ''}${p.failed ? `, <b>${p.failed}</b> failed` : ''}.</div>${bad}`;
+  });
+})();
+
 /* ---------- boot ---------- */
 (async function boot() {
   try { S.settings = await call('get_settings'); } catch (e) { }
