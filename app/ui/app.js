@@ -1182,7 +1182,7 @@ function renderList() {
       S.drag = { loc: S.view.loc, path: [...S.view.path], names: [...S.sel] };
       hideDragImage(e); e.dataTransfer.setData('text/plain', n); e.dataTransfer.effectAllowed = 'copyMove';
     };
-    r.ondragend = () => { $('#tip').style.display = 'none'; S.drag = null; };
+    r.ondragend = () => { clearDrop(); S.drag = null; };
     if (r.dataset.t === 'd') dropTarget(r, () => ({ loc: S.view.loc, path: [...S.view.path, n] }), 'drop');
   });
   dropTarget($('#main'), () => ({ loc: S.view.loc, path: S.view.path }), 'dropping', null, true);
@@ -1263,11 +1263,19 @@ if (!QUICK) (() => {
 const BLANK = new Image(); BLANK.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const hideDragImage = e => e.dataTransfer.setDragImage(BLANK, 0, 0);
 
+/* every highlight and the tip go away when a drag ends or something is dropped, wherever that happened */
+function clearDrop() {
+  document.querySelectorAll('.dropping, .drop').forEach(e => e.classList.remove('dropping', 'drop'));
+  const tip = $('#tip'); if (tip) tip.style.display = 'none';
+}
+['dragend', 'drop'].forEach(ev => document.addEventListener(ev, () => setTimeout(clearDrop, 0), true));
 /* drag & drop: every target reports where a drop would copy to, shown in a tip like Explorer */
 function dropTarget(el, where, cls, onHover, isMain) {
   el.ondragover = e => {
-    if (!S.drag) return; e.preventDefault(); if (!isMain) e.stopPropagation(); el.classList.add(cls);
+    if (!S.drag) return; e.preventDefault(); if (!isMain) { e.stopPropagation(); $('#main').classList.remove('dropping'); } // a folder tile takes the drop over from the list
     const t = where(), same = S.drag.loc === t.loc && pstr(S.drag.path) === pstr(t.path), self = intoItself(S.drag.loc, S.drag.path, S.drag.names, t.loc, t.path);
+    // the frame says "drop here": not shown over the folder the items already are in, nor where a drop is not allowed
+    el.classList.toggle(cls, !(same || self));
     const copy = e.ctrlKey || e.metaKey; // a drag moves; with Ctrl held it copies
     e.dataTransfer.dropEffect = self ? 'none' : copy ? 'copy' : 'move'; // 'none' is the "not allowed" cursor: a folder dropped on itself or inside itself
     const tip = $('#tip'); tip.style.display = 'block'; tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
