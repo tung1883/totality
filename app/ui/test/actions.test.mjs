@@ -138,3 +138,11 @@ test('the list starts on the action used most for this kind of item, from the se
   assert.equal(QA.preferredIndex(list, { admin: 4, explorer: 4 }), at('admin')); // a tie: the earlier one
   assert.equal(QA.preferredIndex(list, { gone: 9 }), 0); // an action this item does not have
 });
+
+test('a disk opens in Totality; Explorer and the path only for a Windows drive', () => {
+  const drive = { launch: true, kind: 'disk', id: 'disk:pc:D:', diskLoc: 'pc:D:', name: 'D:' };
+  assert.deepEqual(ids(drive, { folderPath: 'D:\\' }), ['open', 'explorer', 'copypath', 'copyname']);
+  const mac = { launch: true, kind: 'disk', id: 'disk:disk:2:2', diskLoc: 'disk:2:2', name: 'SanDisk' };
+  assert.deepEqual(ids(mac, { folderPath: '' }), ['open', 'copyname']);
+  assert.equal(QA.usageKey(drive), 'disk');
+});

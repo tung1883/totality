@@ -26,6 +26,7 @@ function folderHit(id) {
   return null;
 }
 async function quickLaunch(h, admin = false) {
+  if (h.kind === 'disk') { try { await call('show_in_main', { hit: { location: h.diskLoc, path: '', name: h.name, is_dir: true } }); } catch (e) { fail(e); } return; }
   if (h.kind === 'folder' && !admin) { const hit = folderHit(h.id); if (hit) { try { await call('show_in_main', { hit }); } catch (e) { fail(e); } return; } }
   if (h.kind === 'run' && /^shell:/i.test(h.runText || '')) { const hit = folderHit('folder:' + h.runText.trim()); if (hit) { try { await call('show_in_main', { hit }); } catch (e) { fail(e); } return; } } // run mode: `> shell:startup`
   try {
@@ -78,7 +79,7 @@ function qaEnv(h) {
   return {
     pc: !h.launch && isPc(h.location),
     canPreview: !h.launch && !h.is_dir && !!(window.quickLookCan && window.quickLookCan(h.name)),
-    folderPath: fh && !fh.special ? hitFull(fh) : '',
+    folderPath: h.launch && h.kind === 'disk' ? (isPc(h.diskLoc) ? h.diskLoc.slice(3) + '\\' : '') : fh && !fh.special ? hitFull(fh) : '',
     pinned: !h.launch && h.is_dir && (S.quick || []).some(q => q.kind === 'pin' && q.location === h.location && pstr(q.path).toLowerCase() === String(h.path).toLowerCase()),
   };
 }
@@ -226,7 +227,8 @@ async function runAction(id, h) {
       case 'edit': await call('edit_item', { location: h.location, path: dir, name: h.name }); return hide();
       case 'preview': return window.quickLookItem && window.quickLookItem(h);
       case 'explorer':
-        if (h.launch) await call('launcher_run', { id: h.id, admin: false }); // a folder shortcut (shell:Downloads) opens in Explorer
+        if (h.kind === 'disk') await call('show_in_explorer', { location: h.diskLoc, path: '', name: null });
+        else if (h.launch) await call('launcher_run', { id: h.id, admin: false }); // a folder shortcut (shell:Downloads) opens in Explorer
         else if (h.is_dir) await call('show_in_explorer', { location: h.location, path: h.path, name: null });
         else await call('show_in_explorer', { location: h.location, path: dir, name: h.name });
         return hide();

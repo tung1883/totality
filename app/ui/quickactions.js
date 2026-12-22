@@ -69,6 +69,11 @@
         out.push(a('open', 'Open in Totality', 'open'), a('explorer', 'Open in Explorer', 'open'));
         if (env.folderPath) out.push(a('copypath', 'Copy path', 'copy'));
         break;
+      case 'disk': // a drive or a Mac disk: it opens in Totality; Explorer and the path only exist for a Windows drive
+        out.push(a('open', 'Open in Totality', 'open'));
+        if (env.folderPath) out.push(a('explorer', 'Open in Explorer', 'open'), a('copypath', 'Copy path', 'copy'));
+        out.push(a('copyname', 'Copy name', 'copy'));
+        break;
       case 'run':
         if (!h.runText) break;
         out.push(a('open', 'Run', 'open'), a('admin', 'Run as administrator', 'open'));

@@ -108,6 +108,8 @@ pub struct Query {
     infolder: Option<PathSpec>,
     content: Option<String>,
     error: Option<String>,
+    /// the last word that was a drive on its own (`D:`), see [`Query::parse`]
+    lone_drive: Option<String>,
 }
 
 /// Remove the combining marks from already folded (NFD) text.
@@ -176,6 +178,16 @@ impl Query {
                 }
             }
             q.term(&t, mods, lit);
+        }
+        // a lone drive (`D:`, `d:\`) lists the top of that drive; next to other conditions it limits them to the drive
+        if let (Some(drive), 1) = (q.lone_drive.take(), q.terms.len()) {
+            q.terms.clear();
+            let spec = Some(PathSpec { drive: Some(drive), path: String::new() });
+            if q.has_filters() {
+                q.infolder = q.infolder.take().or(spec);
+            } else {
+                q.parent = spec;
+            }
         }
         q
     }
@@ -251,6 +263,9 @@ impl Query {
         let b = text.as_bytes();
         let drive = !mods.regex && b.len() >= 2 && b.len() <= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'\\' || b[2] == b'/');
         let text = if drive { &text[..2] } else { text };
+        if drive && !lit {
+            self.lone_drive = Some(text.to_uppercase());
+        }
         let on_path = mods.path || (!mods.regex && text.contains(['/', '\\']));
         let raw = if on_path && !mods.regex { text.replace('\\', "/") } else { text.to_string() };
         let keep = fold_keep(&raw);
@@ -1327,6 +1342,23 @@ mod tests {
         assert_eq!(sorted_names(&i, "path:d:/docs/work/test", "D:"), ["test file.txt", "testing.rs"]);
         assert!(sorted_names(&i, "d:/pictures/img", "C:").is_empty());
         assert_eq!(sorted_names(&i, "docs/work/test", "D:").len(), 2); // a path without the drive still matches
+    }
+
+    #[test]
+    fn a_lone_drive_lists_its_top_folder() {
+        let i = sample();
+        for q in ["D:", "d:", "D:/", "d:\\"] {
+            assert_eq!(sorted_names(&i, q, "D:"), ["Pictures", "a_very_long_file_name_that_goes_on_and_on.dat", "docs"], "{q}");
+        }
+        // with other conditions it only names the drive: everything below it
+        assert_eq!(sorted_names(&i, "D: ext:jpg", "D:"), ["IMG_001.JPG"]);
+        assert_eq!(sorted_names(&i, "ext:jpg d:", "D:"), ["IMG_001.JPG"]);
+        // a quoted drive is a plain word again, and a drive with another word stays as before
+        assert!(sorted_names(&i, "\"D:\"", "D:").is_empty());
+        assert_eq!(sorted_names(&i, "pictures D:", "D:"), ["Pictures"]);
+        // the query now names a drive, so another drive's index is skipped
+        assert!(Query::parse("D:").accepts_drive("pc:D:") && !Query::parse("D:").accepts_drive("pc:C:"));
+        assert!(!Query::parse("D:").is_empty());
     }
 
     #[test]

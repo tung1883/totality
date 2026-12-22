@@ -230,6 +230,23 @@ html[data-bg=orbits] [data-mode=quick] .sky,html[data-bg=orbits][data-mode=quick
 [data-mode=quick] .lhead{padding:6px 12px 0}
 [data-mode=quick] .list{padding:4px 8px 8px}
 [data-mode=quick] table.res tr.row td{height:36px}
+/* the disks a search names: cards above the rows, inside the scroller */
+[data-mode=quick] .dks{padding:0 4px}
+[data-mode=quick] .dkh{display:flex;align-items:flex-end;padding:0 8px 6px;font-size:10.5px;letter-spacing:.24em;text-transform:uppercase;color:rgba(244,242,238,.4)}
+[data-mode=quick] .dkc{display:grid;grid-template-columns:28px minmax(0,1fr) auto;grid-template-rows:auto 3px;align-content:center;column-gap:10px;row-gap:7px;padding:0 10px;border-radius:12px;color:rgba(244,242,238,.82);cursor:pointer}
+[data-mode=quick] .dkc.sel{background:rgba(255,226,190,.09);color:var(--text)}
+[data-mode=quick] .dki{grid-row:1;display:grid;place-items:center}
+[data-mode=quick] .dki .ico{width:24px;height:24px;stroke-width:1.5}
+[data-mode=quick] .dki.apfs{color:#9fd0ff}
+[data-mode=quick] .dkt{grid-row:1;display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap}
+[data-mode=quick] .dkt b{font-weight:400}
+[data-mode=quick] .dkt em{font-style:normal;font-size:12px;color:rgba(244,242,238,.45);overflow:hidden;text-overflow:ellipsis}
+[data-mode=quick] .dkt .tag{flex:none;font-size:10px;letter-spacing:.14em;text-transform:uppercase;border-radius:999px;padding:1px 7px;border:1px solid rgba(255,255,255,.12);color:rgba(244,242,238,.55)}
+[data-mode=quick] .dkt .tag.apfs{border-color:rgba(159,208,255,.35)}
+[data-mode=quick] .dkf{grid-row:1;font-size:11.5px;color:rgba(244,242,238,.5);white-space:nowrap}
+[data-mode=quick] .dkbar{grid-row:2;grid-column:2/4;height:3px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}
+[data-mode=quick] .dkbar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,rgba(214,219,228,.5),#e3e8f0)}
+[data-mode=quick] .dkbar.full i{background:linear-gradient(90deg,rgba(234,163,163,.55),#eaa3a3)}
 [data-mode=quick] tr.row.sel td{background:rgba(255,226,190,.09)}
 [data-mode=quick] .status{padding:7px 18px;font-size:11px;border-top:1px solid rgba(255,255,255,.05)}
 /* the action list (→ on a result) */
