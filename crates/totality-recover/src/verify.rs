@@ -10,7 +10,10 @@ pub enum Verdict {
     Good,
     /// Something is wrong, and what.
     Damaged(String),
-    /// Not a format this knows.
+    /// The format is not known, but the file holds whole blocks of zeros, which is what erased or never-written space
+    /// looks like. A file that really contains such gaps (a disk image) is flagged too, so this is a warning, not a finding.
+    Suspect(String),
+    /// Not a format this knows, and nothing looked wrong.
     #[default]
     Unchecked,
 }
@@ -20,7 +23,31 @@ impl Verdict {
         match self {
             Verdict::Good => "verified",
             Verdict::Damaged(_) => "damaged",
+            Verdict::Suspect(_) => "suspect",
             Verdict::Unchecked => "unchecked",
+        }
+    }
+}
+
+/// How many whole 4 KB blocks of the file are all zeros (a file shorter than one block counts none).
+pub fn zero_blocks(path: &Path) -> io::Result<usize> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = [0u8; 4096];
+    let mut n = 0;
+    loop {
+        let mut got = 0;
+        while got < buf.len() {
+            match f.read(&mut buf[got..])? {
+                0 => break,
+                k => got += k,
+            }
+        }
+        if got < buf.len() {
+            return Ok(n);
+        }
+        if buf.iter().all(|&b| b == 0) {
+            n += 1;
         }
     }
 }

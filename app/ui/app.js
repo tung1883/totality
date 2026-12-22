@@ -2325,7 +2325,7 @@ $('#rcGo').onclick = async () => {
     const p = e.payload;
     if (!p.ok) { $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
     const bad = (p.problems || []).map(x => `<div>${esc(x.path)} — ${esc(x.why)}</div>`).join('');
-    $('#rcOut').innerHTML = `<div><b>${p.whole}</b> copied${p.damaged ? `, <b>${p.damaged}</b> copied but damaged inside` : ''}${p.failed ? `, <b>${p.failed}</b> failed` : ''}.</div>${bad}`;
+    $('#rcOut').innerHTML = `<div><b>${p.whole}</b> copied${p.damaged ? `, <b>${p.damaged}</b> copied but damaged or suspect inside` : ''}${p.failed ? `, <b>${p.failed}</b> failed` : ''}.</div>${bad}`;
   });
 })();
 

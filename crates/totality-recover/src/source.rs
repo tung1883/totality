@@ -157,3 +157,48 @@ pub fn gpt_partitions<S: Source>(src: &mut S) -> Vec<Partition> {
     }
     Vec::new()
 }
+
+/// Looks for volumes when there is no usable partition table: reads the first sector at every 1 MiB step (where
+/// partitions have started since Windows Vista), every 64 KiB in the first 64 MiB, and at the old 63-sector position, and recognises NTFS, exFAT, FAT and
+/// APFS by their own boot sector. With `deep` it looks at every 4 KB instead, which reads far more of the disk.
+pub fn find_volumes<S: Source>(src: &mut S, deep: bool) -> Vec<Partition> {
+    const MIB: u64 = 1 << 20;
+    let total = src.len();
+    let step = if deep { 4096 } else { MIB };
+    let mut found: Vec<Partition> = Vec::new();
+    let mut offsets: Vec<u64> = vec![0, 63 * 512];
+    if !deep {
+        // small disks align partitions to 64 KiB, so look that closely at the start where they are
+        offsets.extend((1..(64 * MIB).min(total) / (64 * 1024)).map(|k| k * 64 * 1024));
+    }
+    offsets.extend((1..total / step.max(1)).map(|k| k * step));
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut sector = [0u8; 512];
+    for off in offsets {
+        if found.last().is_some_and(|p| off < p.offset + p.len) || off + 512 > total || src.read_at(off, &mut sector).is_err() {
+            continue;
+        }
+        let b = &sector;
+        let u16_at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as u64;
+        let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as u64;
+        let u64_at = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+        let bps = u16_at(0x0B);
+        let boot = b[510] == 0x55 && b[511] == 0xAA && (512..=4096).contains(&bps) && bps.is_power_of_two();
+        let len = if boot && &b[3..11] == b"NTFS    " {
+            (u64_at(0x28) + 1) * bps
+        } else if boot && &b[3..11] == b"EXFAT   " {
+            u64_at(0x48) * (1u64 << b[0x6C].min(12))
+        } else if boot && (&b[0x52..0x5A] == b"FAT32   " || &b[0x36..0x3E] == b"FAT16   " || &b[0x36..0x3E] == b"FAT12   ") {
+            (if u16_at(0x13) != 0 { u16_at(0x13) } else { u32_at(0x20) }) * bps
+        } else if &b[32..36] == b"NXSB" {
+            u32_at(36) * u64_at(40)
+        } else {
+            continue;
+        };
+        if len >= 64 * 1024 && off.checked_add(len).is_some_and(|e| e <= total + 4 * MIB) {
+            found.push(Partition { index: found.len() + 1, offset: off, len: len.min(total - off), type_guid: [0; 16] });
+        }
+    }
+    found
+}

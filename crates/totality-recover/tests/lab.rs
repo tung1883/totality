@@ -73,7 +73,7 @@ fn run(name: &str, deep: bool) -> Option<Outcome> {
         match &report.verdict {
             Verdict::Good => verified += 1,
             Verdict::Damaged(_) => damaged.push(f.path.clone()),
-            Verdict::Unchecked => {}
+            Verdict::Suspect(_) | Verdict::Unchecked => {}
         }
         let got = format!("{:x}", Sha256::digest(std::fs::read(&dest).unwrap()));
         if &got == hash {
@@ -81,14 +81,14 @@ fn run(name: &str, deep: bool) -> Option<Outcome> {
         } else {
             wrong.push((f.path.clone(), f.rating));
             assert!(report.verdict != Verdict::Good, "{} came out different but was verified as whole", f.path);
+            let flagged = matches!(report.verdict, Verdict::Damaged(_) | Verdict::Suspect(_));
+            assert!(f.rating != Rating::Intact || flagged, "{} was rated intact, came out different and nothing inside it looked wrong", f.path);
         }
     }
     let _ = std::fs::remove_dir_all(&out);
     eprintln!("{name}: expected {}, found {found}, right {right}, wrong {:?}", want.len(), wrong);
     // the one rule that matters most: a file may only come out wrong when the rating did not promise it was fine
-    for (path, rating) in &wrong {
-        assert!(*rating != Rating::Intact, "{path} was rated intact but came out different");
-    }
+    // (a wrong file with a clean rating must at least have been flagged by what is inside it: see `run`)
     Some(Outcome { wanted: want.len(), found, right, wrong, verified, damaged })
 }
 

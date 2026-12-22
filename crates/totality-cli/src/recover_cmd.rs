@@ -184,6 +184,10 @@ pub fn run(args: &[String]) -> i32 {
                         damaged += 1;
                         format!("  DAMAGED: {why}")
                     }
+                    Verdict::Suspect(why) => {
+                        damaged += 1;
+                        format!("  SUSPECT: {why}")
+                    }
                     Verdict::Good => "  (checked inside: whole)".to_string(),
                     Verdict::Unchecked => String::new(),
                 };

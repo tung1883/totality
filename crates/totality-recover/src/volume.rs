@@ -4,8 +4,8 @@ use crate::fat::Fat;
 use crate::ntfs::Ntfs;
 use crate::apfs::Apfs;
 use crate::carve::{carve, CarveMap};
-use crate::source::{gpt_partitions, FileSource, Slice, Source};
-use crate::verify::{verify_file, Verdict};
+use crate::source::{find_volumes, gpt_partitions, FileSource, Slice, Source};
+use crate::verify::{verify_file, zero_blocks, Verdict};
 use crate::{copy_span, create_new, Data, Found, Report, Scan};
 use std::io;
 use std::path::Path;
@@ -104,7 +104,13 @@ impl<S: Source> Volume<S> {
         report.verdict = if report.missing > 0 {
             Verdict::Damaged(format!("{} bytes could not be read from the disk", report.missing))
         } else {
-            verify_file(dest, &f.name).unwrap_or(Verdict::Unchecked)
+            match verify_file(dest, &f.name).unwrap_or(Verdict::Unchecked) {
+                Verdict::Unchecked => match zero_blocks(dest) {
+                    Ok(n) if n > 0 => Verdict::Suspect(format!("{n} block(s) of 4 KB are all zeros: erased data, or a gap in the file")),
+                    _ => Verdict::Unchecked,
+                },
+                v => v,
+            }
         };
         Ok(report)
     }
@@ -131,10 +137,25 @@ pub fn open_path(path: &str, partition: Option<usize>) -> io::Result<Volume<Slic
         candidates.push((0, len));
     }
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no partitions to try");
-    for (offset, plen) in candidates {
-        match Volume::open(|| FileSource::open(path).map(|s| Slice::new(s, offset, plen))) {
-            Ok(v) => return Ok(v),
-            Err(e) => last = io::Error::new(e.kind(), format!("partition at byte {offset}: {e}")),
+    let tried: Vec<u64> = candidates.iter().map(|c| c.0).collect();
+    let attempt = |candidates: &[(u64, u64)], last: &mut io::Error| -> Option<Volume<Slice<FileSource>>> {
+        for &(offset, plen) in candidates {
+            match Volume::open(|| FileSource::open(path).map(|s| Slice::new(s, offset, plen))) {
+                Ok(v) => return Some(v),
+                Err(e) => *last = io::Error::new(e.kind(), format!("partition at byte {offset}: {e}")),
+            }
+        }
+        None
+    };
+    if let Some(v) = attempt(&candidates, &mut last) {
+        return Ok(v);
+    }
+    // no partition table, or nothing in it opens: look for volumes by their own boot sectors
+    if partition.is_none() {
+        let mut probe = FileSource::open(path)?;
+        let found: Vec<(u64, u64)> = find_volumes(&mut probe, false).iter().map(|p| (p.offset, p.len)).filter(|(o, _)| !tried.contains(o)).collect();
+        if let Some(v) = attempt(&found, &mut last) {
+            return Ok(v);
         }
     }
     Err(io::Error::new(last.kind(), format!("no NTFS, FAT, exFAT or APFS volume found ({last})")))

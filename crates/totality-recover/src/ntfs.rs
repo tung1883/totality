@@ -49,6 +49,26 @@ fn unfix(rec: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Like [`unfix`], but a record whose check values do not match is still put back together from its update sequence
+/// array, as long as the array itself is sane. Returns whether the check values matched. A record read this way may
+/// be torn, so what comes of it is never rated better than `Likely`.
+fn unfix_lenient(rec: &mut [u8]) -> io::Result<bool> {
+    let off = u16_at(rec, 4)? as usize;
+    let count = u16_at(rec, 6)? as usize;
+    if count < 2 || off + count * 2 > rec.len() || (count - 1) * 512 > rec.len() {
+        return Err(bad("bad update sequence"));
+    }
+    let usn = [rec[off], rec[off + 1]];
+    let mut clean = true;
+    for i in 1..count {
+        let end = i * 512;
+        clean &= rec[end - 2..end] == usn;
+        rec[end - 2] = rec[off + i * 2];
+        rec[end - 1] = rec[off + i * 2 + 1];
+    }
+    Ok(clean)
+}
+
 fn parse_runs(b: &[u8], start_vcn: u64, total_clusters: u64) -> io::Result<Vec<Run>> {
     let mut runs = Vec::new();
     let (mut pos, mut vcn, mut lcn) = (0usize, start_vcn, 0i64);
@@ -133,6 +153,8 @@ struct Parsed {
     lsn: u64,
     /// found by the whole-volume search, not in the table the volume uses now
     stray: bool,
+    /// the record failed its check values and was read anyway
+    repaired: bool,
     in_use: bool,
     is_dir: bool,
     /// non-zero in a record that continues another one; such records carry no name of their own
@@ -312,7 +334,7 @@ impl<S: Source> Ntfs<S> {
                 _ => {}
             }
         }
-        Ok(Parsed { number, seq, lsn: u64_at(rec, 8)?, stray: false, in_use: flags & 1 != 0, is_dir: flags & 2 != 0, base, name: name.map(|n| (n.1, n.2, n.3)), has_list, size, mtime, data, note })
+        Ok(Parsed { number, seq, lsn: u64_at(rec, 8)?, stray: false, repaired: false, in_use: flags & 1 != 0, is_dir: flags & 2 != 0, base, name: name.map(|n| (n.1, n.2, n.3)), has_list, size, mtime, data, note })
     }
 
     /// The cluster bitmap: bit set means in use.
@@ -476,19 +498,33 @@ impl<S: Source> Ntfs<S> {
         while n < count {
             let take = per_chunk.min(count - n) as usize;
             let runs = self.mft_runs.clone();
-            self.read_runs(&runs, n * self.record_size as u64, &mut buf[..take * self.record_size])?;
+            if self.read_runs(&runs, n * self.record_size as u64, &mut buf[..take * self.record_size]).is_err() {
+                // a part of the table cannot be read: take it record by record and give up only on the unreadable ones
+                for i in 0..take {
+                    let at = (n + i as u64) * self.record_size as u64;
+                    let rec = &mut buf[i * self.record_size..(i + 1) * self.record_size];
+                    if self.read_runs(&runs, at, rec).is_err() {
+                        rec.fill(0);
+                        damaged += 1;
+                    }
+                }
+            }
             for i in 0..take {
                 let rec = &mut buf[i * self.record_size..(i + 1) * self.record_size];
                 let number = n + i as u64;
                 match &rec[..4] {
                     b"FILE" => {
                         records += 1;
-                        if unfix(rec).is_err() {
-                            damaged += 1;
-                            continue;
-                        }
+                        let clean = match unfix_lenient(rec) {
+                            Ok(c) => c,
+                            Err(_) => {
+                                damaged += 1;
+                                continue;
+                            }
+                        };
                         match self.parse(number, rec) {
                             Ok(mut p) => {
+                                p.repaired = !clean;
                                 if p.has_list && p.base == 0 {
                                     self.complete(&mut p, rec);
                                 }
@@ -545,6 +581,10 @@ impl<S: Source> Ntfs<S> {
             };
             if note.is_empty() {
                 note = p.note.clone();
+            }
+            let rating = if p.repaired && rating == Rating::Intact { Rating::Likely } else { rating };
+            if p.repaired {
+                note = format!("the file's record failed its check values and was read anyway{}{}", if note.is_empty() { "" } else { "; " }, note);
             }
             items.push(Found { id: p.number, path, name: name.clone(), size: p.size, mtime: p.mtime, is_dir: p.is_dir, deleted: !p.in_use || p.stray, rating, note, data: p.data.clone() });
         }

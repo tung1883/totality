@@ -424,7 +424,7 @@ mod tests {
         let set = |d: &mut Vec<u8>, c: usize, v: u16| {
             let at = fat + c + c / 2;
             let cur = u16::from_le_bytes([d[at], d[at + 1]]);
-            let new = if c % 2 == 0 { (cur & 0xF000) | v } else { (cur & 0x000F) | (v << 4) };
+            let new = if c.is_multiple_of(2) { (cur & 0xF000) | v } else { (cur & 0x000F) | (v << 4) };
             d[at..at + 2].copy_from_slice(&new.to_le_bytes());
         };
         set(&mut d, 0, 0xFF8);

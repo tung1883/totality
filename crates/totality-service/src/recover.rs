@@ -146,11 +146,11 @@ impl Service {
             for (i, f) in items.iter().enumerate() {
                 let rel: PathBuf = f.path.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").map(|p| p.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\') || (c as u32) < 32 { '_' } else { c }).collect::<String>()).collect();
                 match vol.recover(f, &dest_path.join(rel)) {
-                    Ok(r) if r.missing == 0 && !matches!(r.verdict, Verdict::Damaged(_)) => whole += 1,
+                    Ok(r) if r.missing == 0 && !matches!(r.verdict, Verdict::Damaged(_) | Verdict::Suspect(_)) => whole += 1,
                     Ok(r) => {
                         damaged += 1;
                         let why = match &r.verdict {
-                            Verdict::Damaged(w) => w.clone(),
+                            Verdict::Damaged(w) | Verdict::Suspect(w) => w.clone(),
                             _ => format!("{} bytes could not be read", r.missing),
                         };
                         problems.push(json!({ "path": f.path, "why": why }));
