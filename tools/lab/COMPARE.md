@@ -39,12 +39,13 @@ partition, free space only.
 
 | tool | files back with identical bytes | written but wrong bytes | of those, not flagged by the tool | junk extra files |
 |---|---|---|---|---|
-| Totality (with `--carve`) | 191 of 309 | 26 | 0 | 2 |
+| Totality (with `--carve`) | 191 of 309 | 50 | 0 | 2 |
 | The Sleuth Kit | 131 of 309 | 52 | 52 | 21 |
 | PhotoRec | 86 of 309 | 0 | 0 | 12,220 |
 
-(Totality also recovers 24 of 24 on the APFS lab disk; its 26 wrong files there and elsewhere come from the disks where the free space
-was refilled, and every one carries a rating below intact or a warning.)
+(Totality also recovers 24 of 24 on the APFS lab disk. Its 50 wrong files come from the disks where the freed space was refilled
+(exFAT 15, FAT32 14, NTFS 18), one FAT32 disk with real files (1) and the fragmented FAT32 files (2); every one carries a rating below
+intact or a warning. Sleuth Kit's 52 are the same kind of file, with nothing to say they are wrong.)
 
 Reading it honestly:
 - The lab was built together with Totality's tests, so Totality is tuned to these cases. The real test is DMDE and Recuva on the same disks.
