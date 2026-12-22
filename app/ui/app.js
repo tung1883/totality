@@ -130,18 +130,30 @@ function mainReady() {
   void document.body.offsetHeight; // lay the page out now, so the first frame after showing is complete
   setTimeout(() => call('main_ready').catch(() => { }), 0);
 }
+/* where Totality starts: the user's home folder (falls back to the first drive's root) */
+function startView() {
+  const h = (S.info.home || '').split(String.fromCharCode(92)).join('/'), m = h.match(/^([A-Za-z]:)[/](.*)$/);
+  const first = (m && S.locs.find(l => l.id === 'pc:' + m[1].toUpperCase())) || S.locs.find(l => l.kind === 'pc');
+  if (!first) return null;
+  return { loc: first.id, path: m && first.id === 'pc:' + m[1].toUpperCase() ? m[2].split('/').filter(Boolean) : [] };
+}
+/* the main window was closed to the tray: forget where it was, stop the viewer, so showing it again looks like a fresh start */
+async function resetToStart() {
+  window.quickLookClose?.();
+  const start = startView();
+  if (!start) return;
+  S.hist = [{ loc: start.loc, path: [...start.path] }]; S.hi = 0;
+  await go(start.loc, start.path, false);
+}
 async function refreshLocations() {
   const quickP = call('quick_access').catch(() => null), binP = call('recycle_bin_status').catch(() => null);
   S.locs = await call('list_locations');
   if (!S.quick) S.quick = cachedQuick();
   let dirP = null;
   if (!QUICK && (!S.view.loc || !loc(S.view.loc))) {
-    // start in the user's home folder (falls back to the first drive's root)
-    const h = (S.info.home || '').split(String.fromCharCode(92)).join('/'), m = h.match(/^([A-Za-z]:)[/](.*)$/);
-    const first = (m && S.locs.find(l => l.id === 'pc:' + m[1].toUpperCase())) || S.locs.find(l => l.kind === 'pc');
-    if (first) {
-      const path = m && first.id === 'pc:' + m[1].toUpperCase() ? m[2].split('/').filter(Boolean) : [];
-      S.view = { loc: first.id, path }; S.hist = [{ loc: first.id, path }]; S.hi = 0;
+    const start = startView();
+    if (start) {
+      S.view = { loc: start.loc, path: start.path }; S.hist = [{ loc: start.loc, path: [...start.path] }]; S.hi = 0;
       dirP = loadDir();
     }
   }

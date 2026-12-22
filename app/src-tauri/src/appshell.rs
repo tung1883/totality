@@ -91,6 +91,8 @@ fn trim_if_still_hidden(w: &tauri::WebviewWindow) {
 }
 
 fn hide_main(w: &tauri::WebviewWindow) {
+    // the page goes back to its start state (home folder, viewer closed, nothing playing) before it is hidden
+    let _ = w.emit("main:hidden", ());
     let _ = w.hide();
     memory_level(w, true);
     trim_later(w.app_handle());

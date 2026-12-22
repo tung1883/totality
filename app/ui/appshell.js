@@ -336,6 +336,8 @@ if (QUICK) {
     if (p.action === 'copyto' || p.action === 'moveto') openCopyTo(p.action === 'moveto');
   });
   T.event.listen('main:settings', () => openSettings());
+  /* closed to the tray: the next time it opens it starts over (home folder, no viewer, no playing media) */
+  T.event.listen('main:hidden', () => { resetToStart().catch(() => { }); });
 }
 
 /* ---------- background settings (main window) ---------- */
