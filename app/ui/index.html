@@ -493,7 +493,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 #ovRecover .rcRow{display:grid;grid-template-columns:24px 1fr 84px 92px;gap:8px;align-items:center;padding:4px 10px;font-size:12.5px;border-bottom:1px solid var(--stroke)}
 #ovRecover .rcRow.h{position:sticky;top:0;background:var(--glass3);font-weight:600}#ovRecover .rcRow .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ovRecover .rcRow .r{font-weight:600}#ovRecover .r.intact{color:var(--green,#4caf50)}#ovRecover .r.likely{color:var(--a2)}#ovRecover .r.partly{color:var(--amber)}#ovRecover .r.overwritten,#ovRecover .r.unknown{color:var(--dim)}
-#ovRecover .rcOut{max-height:140px;overflow:auto;font-size:12.5px}
+#ovRecover .rcOut{max-height:120px;overflow:auto;font-size:12.5px;line-height:1.5}#ovRecover .rcOut:empty{display:none}#ovRecover .rcList{height:260px}#ovRecover .chk{display:inline-flex;align-items:center;gap:8px}
 </style>
 <link rel="stylesheet" href="totality.css">
 </head>
@@ -701,6 +701,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="rcline"><label class="chk"><input type="checkbox" id="rcCarve"> Also search free space by file type (finds files after a format; names are made up)</label></div>
   <div class="rcline"><button class="btn primary" id="rcScan">Scan</button><span class="rcpro" id="rcStatus"></span></div>
   <div class="bar" id="rcBarBox" style="display:none"><i id="rcBar"></i></div>
+  <div class="rcOut" id="rcOut"></div>
   <div id="rcResults" style="display:none">
     <div class="rcline"><input class="text" id="rcFilter" placeholder="Filter by name or folder">
       <select class="text" id="rcRating" style="flex:0 0 auto;min-width:190px"><option value="intact,likely">Likely whole</option><option value="intact,likely,partly">Also partly overwritten</option><option value="">All</option></select>
@@ -708,7 +709,6 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
     <div class="rcList" id="rcList"></div>
     <div class="rcline"><span class="rcpro" id="rcCount"></span><span style="flex:1"></span><button class="btn" id="rcAll">Select all shown</button><button class="btn primary" id="rcGo">Recover selected…</button></div>
   </div>
-  <div class="rcOut" id="rcOut"></div>
 </div></div></div>
 <div class="overlay" id="ovMount"><div class="dlg"><h3>Mount as drive</h3><div class="dbody" id="mountBody"></div>
   <div class="foot"><button class="btn" id="mountClose">Close</button><button class="btn primary" id="mountGo">Install WinFsp…</button></div></div></div>
