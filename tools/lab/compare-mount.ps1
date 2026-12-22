@@ -12,7 +12,7 @@ if ($Detach) {
     foreach ($v in Get-ChildItem $Lab -Filter *.vhd) { Run-Diskpart "select vdisk file=`"$($v.FullName)`"`ndetach vdisk`n" | Out-Null }
     "detached"; return
 }
-$letters = "R", "S", "T", "U", "V", "W", "X", "Y", "Z" | Where-Object { -not (Test-Path "${_}:\") }
+$letters = [char[]]"RSTUVWXYZJKLMNOPQ" | ForEach-Object { [string]$_ } | Where-Object { -not (Test-Path "${_}:\") }
 $i = 0
 foreach ($d in $Disks) {
     $vhd = Join-Path $Lab "$d.vhd"
