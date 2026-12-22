@@ -22,64 +22,65 @@ def sha256(path):
     return h.hexdigest()
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("deleted")
-    ap.add_argument("recovered")
-    ap.add_argument("--claimed-damaged")
-    args = ap.parse_args()
-
+def score(deleted_tsv, recovered_dir, claimed=()):
+    """Counts for one recovery output against one ground truth. `claimed`: relative paths the tool itself flagged."""
     expected = {}
-    for line in open(args.deleted, encoding="utf-8"):
+    for line in open(deleted_tsv, encoding="utf-8"):
         parts = line.rstrip("\n").split("\t")
         if len(parts) >= 4 and parts[0] == "F":
             expected[parts[1]] = (int(parts[2]), parts[3])
     by_hash = {}
     for path, (size, digest) in expected.items():
         by_hash.setdefault(digest, []).append(path)
-
-    claimed = set()
-    if args.claimed_damaged:
-        claimed = {l.strip().replace("\\", "/") for l in open(args.claimed_damaged, encoding="utf-8") if l.strip()}
-
     found = {}
-    for root, _, names in os.walk(args.recovered):
+    for root, _, names in os.walk(recovered_dir):
         for name in names:
             full = os.path.join(root, name)
-            found[os.path.relpath(full, args.recovered).replace("\\", "/")] = full
-
-    ok = right_name_wrong_data = 0
-    matched_expected = set()
-    wrong, silent = [], []
+            found[os.path.relpath(full, recovered_dir).replace("\\", "/")] = full
+    matched, wrong, silent, extra = set(), [], [], 0
     for rel, full in found.items():
-        # match by path, also with one leading folder from the tool (e.g. "recovered/docs/a.txt")
         key = next((p for p in expected if rel == p or rel.endswith("/" + p)), None)
         digest = sha256(full)
         if key is not None:
             if digest == expected[key][1]:
-                ok += 1
-                matched_expected.add(key)
+                matched.add(key)
             else:
-                right_name_wrong_data += 1
                 wrong.append(key)
-                if key not in claimed:
+                if key not in claimed and rel not in claimed:
                     silent.append(key)
         elif digest in by_hash:
-            ok += 1
-            matched_expected.update(by_hash[digest][:1])
+            # the same bytes under another name (a signature search): counts once, for the first file not yet matched
+            free = [p for p in by_hash[digest] if p not in matched]
+            if free:
+                matched.add(free[0])
+        else:
+            extra += 1
+    wrong = [p for p in wrong if p not in matched]
+    silent = [p for p in silent if p not in matched]
+    missing = [p for p in expected if p not in matched and p not in wrong]
+    return {"expected": len(expected), "right": len(matched), "damaged": len(wrong), "silent": silent, "missing": missing, "extra": extra}
 
-    missing = [p for p in expected if p not in matched_expected and p not in wrong]
-    total = len(expected)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("deleted")
+    ap.add_argument("recovered")
+    ap.add_argument("--claimed-damaged")
+    args = ap.parse_args()
+    claimed = set()
+    if args.claimed_damaged:
+        claimed = {l.strip().replace("\\", "/") for l in open(args.claimed_damaged, encoding="utf-8") if l.strip()}
+    r = score(args.deleted, args.recovered, claimed)
+    total = r["expected"]
     print(f"expected files:                  {total}")
-    print(f"recovered with the right data:   {ok}  ({100 * ok / total:.1f} %)" if total else "no expected files")
-    print(f"recovered but damaged:           {right_name_wrong_data}")
-    print(f"  of those, not flagged by tool: {len(silent)}   <- false 'recovered' claims")
-    print(f"not recovered:                   {len(missing)}")
-    extra = len(found) - ok - right_name_wrong_data
-    print(f"extra files (not in the list):   {max(extra, 0)}")
-    for p in silent[:10]:
+    print(f"recovered with the right data:   {r['right']}  ({100 * r['right'] / total:.1f} %)" if total else "no expected files")
+    print(f"recovered but damaged:           {r['damaged']}")
+    print(f"  of those, not flagged by tool: {len(r['silent'])}   <- false 'recovered' claims")
+    print(f"not recovered:                   {len(r['missing'])}")
+    print(f"extra files (not in the list):   {r['extra']}")
+    for p in r["silent"][:10]:
         print("  damaged and unflagged:", p)
-    return 0 if ok == total else 1
+    return 0 if r["right"] == total else 1
 
 
 if __name__ == "__main__":
