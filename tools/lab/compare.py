@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Scores several recovery tools on the same lab disks and prints one table.
 
-    compare.py LAB_DIR [--run-totality] [--only NAME,NAME]
+    compare.py LAB_DIR [--run-totality] [--run-external] [--only NAME,NAME]
 
 Each tool's output for a disk lives in LAB_DIR/compare/<tool>/<disk>/ (the folder a tool recovered into). Folders that do
 not exist are skipped. With --run-totality, Totality's own recovery is run first, on every disk, into
 LAB_DIR/compare/totality/<disk>/ (everything it finds, whatever its rating, plus the signature search).
-A tool counts a file as recovered only when the bytes are right (sha256); a recovered file with the right name but the
+--run-external also runs The Sleuth Kit (fls -d, icat) and PhotoRec (free space of the partition) from LAB_TOOLS
+(default D:\\re-work\\ext). A tool counts a file as recovered only when the bytes are right (sha256); a recovered file with the right name but the
 wrong bytes is "damaged", and "silent" means the tool gave no sign of it (Totality's own flags are read from its report).
 """
 import os
@@ -19,7 +20,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from score import score  # noqa: E402
 
 CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "target", "release", "totality-cli.exe")
-TOOLS = ("totality", "dmde", "recuva")
+TOOLS = ("totality", "sleuthkit", "photorec", "dmde", "recuva")
+EXT = os.environ.get("LAB_TOOLS", r"D:\re-work\ext")
+TSK = os.path.join(EXT, "tsk", "sleuthkit-4.15.0-win32", "bin")
+PHOTOREC = os.path.join(EXT, "testdisk", "testdisk-7.2", "photorec_win.exe")
 
 
 def disks(lab):
@@ -34,6 +38,7 @@ def run_totality(lab, name):
     image = next(os.path.join(lab, name + e) for e in (".vhd", ".img") if os.path.exists(os.path.join(lab, name + e)))
     out = os.path.join(lab, "compare", "totality", name)
     shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out, exist_ok=True)  # a run that recovers nothing still gets a row
     t0 = time.time()
     r = subprocess.run([CLI, "recover", "copy", "--image", image, "--out", out, "--carve", "--rating", "intact,likely,partly,overwritten,unknown"], capture_output=True, text=True)
     flagged = set()
@@ -44,6 +49,86 @@ def run_totality(lab, name):
             if len(rest) == 2 and (rest[0] != "intact" or "DAMAGED:" in rest[1] or "SUSPECT:" in rest[1]):
                 flagged.add(rest[1].split("  ")[0].strip())
     return time.time() - t0, flagged
+
+
+def image_of(lab, name):
+    return next((os.path.join(lab, name + e) for e in (".vhd", ".img") if os.path.exists(os.path.join(lab, name + e))), None)
+
+
+def partition_of(image):
+    """(start, length) in 512-byte sectors of the first real partition, from The Sleuth Kit's mmls; None for a bare volume."""
+    import re
+    r = subprocess.run([os.path.join(TSK, "mmls.exe"), image], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        m = re.match(r"^\d+:\s+\S+\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$", line)
+        if m and not re.match(r"(Unallocated|GPT Header|Partition Table|Safety Table|Primary|Meta)", m.group(4)):
+            return int(m.group(1)), int(m.group(3))
+    return None
+
+
+def run_sleuthkit(lab, name):
+    """fls -d lists deleted entries, icat copies each by its record number. Sleuth Kit has no APFS undelete, so APFS is skipped."""
+    image = image_of(lab, name)
+    out = os.path.join(lab, "compare", "sleuthkit", name)
+    shutil.rmtree(out, ignore_errors=True)
+    part = partition_of(image)
+    if part is None:
+        return None, set()
+    os.makedirs(out, exist_ok=True)  # a tool that finds nothing still gets a row
+    start = str(part[0])
+    t0 = time.time()
+    r = subprocess.run([os.path.join(TSK, "fls.exe"), "-r", "-d", "-p", "-o", start, image], capture_output=True, text=True, errors="replace")
+    flagged = set()
+    for line in r.stdout.splitlines():
+        head, _, path = line.partition(":\t")
+        parts = head.split()
+        if len(parts) < 3 or not path or "d" in parts[0].split("/"):
+            continue
+        inode = parts[-1]
+        realloc = "(realloc)" in inode
+        inode = inode.replace("(realloc)", "")
+        rel = [p for p in path.replace("\\", "/").split("/") if p not in ("", ".", "..")]
+        dest = os.path.join(out, *rel)
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                subprocess.run([os.path.join(TSK, "icat.exe"), "-o", start, image, inode], stdout=f, stderr=subprocess.DEVNULL)
+        except OSError:
+            continue  # a name that clashes with an earlier entry: Sleuth Kit's list is kept as far as it goes
+        if realloc:
+            flagged.add("/".join(rel))
+    return time.time() - t0, flagged
+
+
+def run_photorec(lab, name):
+    """PhotoRec on the partition cut out of the disk, free space only (its normal use after choosing a partition)."""
+    image = image_of(lab, name)
+    out = os.path.join(lab, "compare", "photorec", name)
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out, exist_ok=True)
+    part = partition_of(image)
+    if part is None:
+        shutil.rmtree(out, ignore_errors=True)
+        return None, set()  # a bare volume image (APFS): PhotoRec cannot use its file system
+    tmp = os.path.join(lab, "compare", "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    target = os.path.join(tmp, name + ".part.img")
+    with open(image, "rb") as src, open(target, "wb") as dst:
+        if part:
+            src.seek(part[0] * 512)
+            left = part[1] * 512
+        else:
+            left = os.path.getsize(image)
+        while left > 0:
+            blk = src.read(min(left, 1 << 22))
+            if not blk:
+                break
+            dst.write(blk)
+            left -= len(blk)
+    t0 = time.time()
+    subprocess.run([PHOTOREC, "/d", out + os.sep, "/cmd", target, "partition_none,fileopt,everything,enable,freespace,search"], capture_output=True, text=True, timeout=600)
+    os.remove(target)
+    return time.time() - t0, set()
 
 
 def main():
@@ -62,6 +147,10 @@ def main():
             seconds, flagged = None, set()
             if tool == "totality" and "--run-totality" in args:
                 seconds, flagged = run_totality(lab, name)
+            elif tool == "sleuthkit" and "--run-external" in args:
+                seconds, flagged = run_sleuthkit(lab, name)
+            elif tool == "photorec" and "--run-external" in args:
+                seconds, flagged = run_photorec(lab, name)
             folder = os.path.join(lab, "compare", tool, name)
             if not os.path.isdir(folder):
                 continue
