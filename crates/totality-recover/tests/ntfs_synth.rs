@@ -894,3 +894,18 @@ fn the_deep_scan_tells_the_source_what_it_will_read_next() {
     // the file table reads before the scan are big too (the MFT is read in pieces) and are not hinted; nothing else is
     assert!(misses.get() <= 3, "{} big reads that were not hinted", misses.get());
 }
+
+#[test]
+fn a_record_that_lies_where_another_number_belongs_is_not_listed() {
+    // a copy of a record in another slot of the table: a stretch moved or read through a wrong RAID layout. It knows its own number.
+    let mut im = NtfsImage::new();
+    let a = im.add_file(5, "real.txt", b"abc");
+    let mut img = im.finish();
+    let (from, to) = (NtfsImage::record_offset(a), NtfsImage::record_offset(40));
+    let copy = img[from..from + RECORD].to_vec();
+    img[to..to + RECORD].copy_from_slice(&copy);
+    let mut v = Ntfs::open(MemSource(img)).unwrap();
+    let scan = v.scan().unwrap();
+    assert_eq!(scan.items.iter().filter(|f| f.name == "real.txt").count(), 1, "listed once, at its own number");
+    assert!(scan.damaged_records >= 1, "the copy counts as damaged");
+}

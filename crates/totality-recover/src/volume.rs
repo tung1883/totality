@@ -337,13 +337,16 @@ pub struct Quality {
     pub items: u32,
     pub sampled: u32,
     pub verified: u32,
+    /// records the scan found that looked like file records but did not hold together: what a volume read through a wrong RAID layout is full of
+    pub damaged: u32,
 }
 
 impl Quality {
-    /// One number to sort by: a volume that opens is worth one point, each item another, each verified file ten more.
+    /// One number to sort by: a volume that opens is worth one point, each item another, each verified file ten more, and each damaged record costs five
+    /// (a wrong reading of a disk tears records apart; a right one has hardly any).
     pub fn score(&self) -> u32 {
         if self.opened {
-            1 + self.items + 10 * self.verified
+            (1 + self.items + 10 * self.verified).saturating_sub(5 * self.damaged).max(1)
         } else {
             0
         }
@@ -352,7 +355,7 @@ impl Quality {
 
 pub fn quality<S: Source>(vol: &mut Volume<S>) -> Quality {
     let Ok(scan) = vol.scan(false, &mut |_, _| true) else { return Quality { opened: true, ..Quality::default() } };
-    let mut q = Quality { opened: true, items: scan.items.len() as u32, ..Quality::default() };
+    let mut q = Quality { opened: true, items: scan.items.len() as u32, damaged: scan.damaged_records.min(u32::MAX as u64) as u32, ..Quality::default() };
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("totality-quality-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     // files of a size that is quick to read; bigger ones only when there are too few of those

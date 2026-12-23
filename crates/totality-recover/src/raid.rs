@@ -273,7 +273,7 @@ impl<S: Source> RaidSource<S> {
         Ok(())
     }
 
-    /// Does the parity of the array match its data? Looks at up to 32 rows spread over the array (the first ones, and the rest evenly), 4 KB of each
+    /// Does the parity of the array match its data? Looks at rows spread over the array (the first ones, and the rest evenly) until 24 of them hold data, 4 KB of each
     /// chunk, and counts the rows whose P (and for RAID 6 Q) are what the data says they should be. Rows of zeros say nothing and are not counted.
     /// Returns `(consistent rows, rows looked at)`; `None` when the layout has no parity or a disk is missing. A layout that only looks like the right
     /// one (the same data in the same places, the parity somewhere else) fails this, and it would rebuild a lost disk wrongly.
@@ -288,8 +288,9 @@ impl<S: Source> RaidSource<S> {
         if rows == 0 {
             return Some((0, 0));
         }
-        let mut sample: Vec<u64> = (0..rows.min(16)).collect();
-        sample.extend((0..16).map(|k| rows * k / 16));
+        // rows are looked at until enough of them hold data: the first 64, then evenly spread ones (the free space of a disk is rows of zeros)
+        let mut sample: Vec<u64> = (0..rows.min(64)).collect();
+        sample.extend((0..448).map(|k| rows * k / 448));
         sample.sort_unstable();
         sample.dedup();
         let take = self.cfg.stripe.min(4096) as usize;
@@ -314,6 +315,9 @@ impl<S: Source> RaidSource<S> {
                 continue;
             }
             checked += 1;
+            if checked > 24 {
+                break; // enough rows to be sure
+            }
             let mut p_sum = vec![0u8; take];
             let mut q_sum = vec![0u8; take];
             for (k, &p) in data_positions.iter().enumerate() {

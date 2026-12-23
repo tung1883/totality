@@ -514,6 +514,12 @@ impl<S: Source> Ntfs<S> {
                             continue;
                         }
                     };
+                    // a record knows its own number (NTFS 3.1 and later: the update sequence array starts at 0x30). One that lies where another
+                    // number belongs is a stretch of the table that was moved or copied, or a disk read through a wrong RAID layout: it is not listed.
+                    if u16_at(rec, 4).unwrap_or(0) == 0x30 && u32_at(rec, 0x2C).is_ok_and(|own| own as u64 != number) {
+                        damaged += 1;
+                        continue;
+                    }
                     match self.parse(number, rec) {
                         Ok(mut p) => {
                             p.repaired = !clean || baad;
