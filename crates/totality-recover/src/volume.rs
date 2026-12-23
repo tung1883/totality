@@ -5,6 +5,7 @@ use crate::btrfs::Btrfs;
 use crate::hfs::Hfs;
 use crate::fat::Fat;
 use crate::ntfs::Ntfs;
+use crate::udf::Udf;
 use crate::apfs::Apfs;
 use crate::carve::CarveMap;
 use crate::source::{find_volumes, gpt_partitions, FileSource, Partition, Slice, Source};
@@ -21,6 +22,7 @@ pub enum Volume<S: Source> {
     Ext(Ext<S>),
     Hfs(Hfs<S>),
     Btrfs(Btrfs<S>),
+    Udf(Udf<S>),
 }
 
 impl<S: Source> Volume<S> {
@@ -60,6 +62,11 @@ impl<S: Source> Volume<S> {
             Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err(e),
             Err(_) => {}
         }
+        match Udf::open(make()?) {
+            Ok(v) => return Ok(Volume::Udf(v)),
+            Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err(e),
+            Err(_) => {}
+        }
         match Fat::open(make()?) {
             Ok(v) => return Ok(Volume::Fat(v)),
             Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(e),
@@ -81,10 +88,11 @@ impl<S: Source> Volume<S> {
             Volume::Ext(v) => v.kind(),
             Volume::Hfs(_) => "HFS+",
             Volume::Btrfs(_) => "btrfs",
+            Volume::Udf(_) => "UDF",
         }
     }
 
-    /// `deep` also searches the whole volume for records the file system no longer lists (NTFS and FAT: file records and folders nothing lists any more; ext: the journal's older inode copies; HFS+: leftover catalog records; btrfs: older copies of the file tree).
+    /// `deep` also searches the whole volume for records the file system no longer lists (NTFS and FAT: file records and folders nothing lists any more; ext: the journal's older inode copies; HFS+: leftover catalog records; btrfs: older copies of the file tree; UDF: file entries no folder lists).
     pub fn scan(&mut self, deep: bool, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
         match self {
             Volume::Ntfs(v) if deep => v.scan_deep(progress),
@@ -99,6 +107,8 @@ impl<S: Source> Volume<S> {
             Volume::Hfs(v) => v.scan(),
             Volume::Btrfs(v) if deep => v.scan_deep(progress),
             Volume::Btrfs(v) => v.scan(),
+            Volume::Udf(v) if deep => v.scan_deep(progress),
+            Volume::Udf(v) => v.scan(),
         }
     }
 
@@ -112,6 +122,7 @@ impl<S: Source> Volume<S> {
             Volume::Ext(v) => v.carve_map(),
             Volume::Hfs(v) => v.carve_map(),
             Volume::Btrfs(v) => v.carve_map(),
+            Volume::Udf(v) => v.carve_map(),
         }
     }
 
@@ -126,6 +137,7 @@ impl<S: Source> Volume<S> {
             Volume::Ext(v) => v.geometry(),
             Volume::Hfs(v) => v.geometry(),
             Volume::Btrfs(v) => v.geometry(),
+            Volume::Udf(v) => v.geometry(),
         };
         crate::fragments::of_data(&f.data, f.size, unit, base)
     }
@@ -164,6 +176,7 @@ impl<S: Source> Volume<S> {
             Volume::Ext(v) => v.source(),
             Volume::Hfs(v) => v.source(),
             Volume::Btrfs(v) => v.source(),
+            Volume::Udf(v) => v.source(),
         }
     }
 
@@ -182,6 +195,7 @@ impl<S: Source> Volume<S> {
             Volume::Ext(v) => v.carve_map()?,
             Volume::Hfs(v) => v.carve_map()?,
             Volume::Btrfs(v) => v.carve_map()?,
+            Volume::Udf(v) => v.carve_map()?,
         };
         crate::carve::carve_with(self.source(), &map, types, progress)
     }
@@ -219,6 +233,7 @@ impl<S: Source> Volume<S> {
             Volume::Ext(v) => v.recover(f, dest)?,
             Volume::Hfs(v) => v.recover(f, dest)?,
             Volume::Btrfs(v) => v.recover(f, dest)?,
+            Volume::Udf(v) => v.recover(f, dest)?,
         };
         Ok(report)
     }
@@ -282,7 +297,7 @@ pub fn open_source_based(make: &dyn Fn() -> io::Result<Box<dyn Source>>, partiti
             return Ok(v);
         }
     }
-    Err(io::Error::new(last.kind(), format!("no NTFS, FAT, exFAT, APFS, ext, HFS+ or btrfs volume found ({last})")))
+    Err(io::Error::new(last.kind(), format!("no NTFS, FAT, exFAT, APFS, ext, HFS+, btrfs or UDF volume found ({last})")))
 }
 
 /// How good a volume looks: whether it opened, how many files and folders its scan lists, and how many of up to 16 files spread over it

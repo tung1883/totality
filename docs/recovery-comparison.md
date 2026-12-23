@@ -14,7 +14,7 @@ programs can do, not of how well: the lab (`tools/lab/COMPARE.md`) is where resu
 | ext2/3/4 | yes | one `ext4` string, no engine found | yes (journal copies of inodes included) |
 | HFS+/HFSX, APFS, btrfs | yes | no | yes (btrfs: one device) |
 | ReFS | yes | no | **no, and not planned**: the format is not published |
-| UDF (optical discs, with its virtual allocation table) | no | **yes** (`LibRecuva\Udf\*`) | **no** (planned last; optical media only) |
+| UDF (optical discs) | no | **yes** (`LibRecuva\Udf\*`, with its virtual allocation table) | **yes, on an ordinary physical partition** (UDF 1.02 to 2.60 as Windows writes it; deleted entries, entries no folder lists); **not** the virtual partition of write-once and rewritable media, the sparing partition or the metadata partition: those are refused with a message |
 | RAID | 0, 1, 4, 5, 6, delayed parity, custom striping, JBOD, automatic detection | no | 0, 1, 4, 5 and 6 (md's four parity layouts for 5 and 6), JBOD, delayed parity, data offset, one disk lost in 4/5 and two in 6, read errors rebuilt from parity, automatic detection (stripe, layout, order, offset). **No arbitrary custom striping, no nested RAID.** |
 | Disk images | raw, E01 (Pro) | creates VHD | reads raw images and VHD as flat files; no E01 |
 
@@ -69,7 +69,7 @@ programs can do, not of how well: the lab (`tools/lab/COMPARE.md`) is where resu
 Ahead: ratings that never claim more than was checked, a content check on every recovered file, no writes to the source (and a refusal
 to write to the same disk), btrfs/ext/HFS+/APFS older-copy recovery, bad sectors narrowed to the sector, RAID read errors rebuilt from parity.
 
-Still behind: ReFS and UDF (above), mbox, NTFS alternate streams, joining fragments in the signature search, reverse and multi-pass imaging,
+Still behind: ReFS, UDF on rewritable media (above), mbox, NTFS alternate streams, joining fragments in the signature search, reverse and multi-pass imaging,
 the disk editor, E01 images, arbitrary custom RAID striping.
 
 What was verified on real (Windows- or macOS-made) volumes and what only on synthetic ones is listed in `docs/development.md` (Tests).

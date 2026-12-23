@@ -1495,3 +1495,230 @@ pub fn png(size: usize, seed: u8) -> Vec<u8> {
     out.extend(chunk(b"IEND", &[]));
     out
 }
+
+/// A small UDF volume: 2048-byte blocks, a physical partition from sector 288, a space bitmap, folders of one block each. `delete` can leave the
+/// file's entry alone (as some programs do) or zero the folder entry's pointer (as others do).
+pub struct UdfImage {
+    pub bytes: Vec<u8>,
+    next_block: u64,
+    /// per folder (by the block of its file entry): the folder entries as bytes
+    dirs: std::collections::BTreeMap<u64, Vec<Vec<u8>>>,
+    /// blocks in use, as bits (1 = in use)
+    used: Vec<bool>,
+}
+
+const U_BS: usize = 2048;
+const U_PART: u64 = 288;
+const U_BLOCKS: u64 = 160;
+const U_BITMAP: u64 = 3;
+
+fn utag(b: &mut [u8], id: u16, loc: u32) {
+    b[0..2].copy_from_slice(&id.to_le_bytes());
+    b[2..4].copy_from_slice(&2u16.to_le_bytes());
+    b[6..8].copy_from_slice(&1u16.to_le_bytes());
+    b[12..16].copy_from_slice(&loc.to_le_bytes());
+    b[4] = b[..16].iter().enumerate().filter(|&(i, _)| i != 4).fold(0u8, |s, (_, &x)| s.wrapping_add(x));
+}
+
+impl Default for UdfImage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UdfImage {
+    pub fn new() -> UdfImage {
+        let mut im = UdfImage { bytes: vec![0u8; ((U_PART + U_BLOCKS + 300) as usize) * U_BS], next_block: 4, dirs: Default::default(), used: vec![true; U_BLOCKS as usize] };
+        // the anchor at sector 256 points at the descriptors at sector 32
+        let a = 256 * U_BS;
+        utag(&mut im.bytes[a..a + 512], 2, 256);
+        im.bytes[a + 16..a + 20].copy_from_slice(&(3 * U_BS as u32).to_le_bytes());
+        im.bytes[a + 20..a + 24].copy_from_slice(&32u32.to_le_bytes());
+        // the partition descriptor
+        let p = 32 * U_BS;
+        utag(&mut im.bytes[p..p + 512], 5, 32);
+        im.bytes[p + 22..p + 24].copy_from_slice(&0u16.to_le_bytes());
+        im.bytes[p + 188..p + 192].copy_from_slice(&(U_PART as u32).to_le_bytes());
+        im.bytes[p + 192..p + 196].copy_from_slice(&(U_BLOCKS as u32).to_le_bytes());
+        // its header: the unallocated space bitmap is at partition block 3
+        im.bytes[p + 184 + 8..p + 184 + 12].copy_from_slice(&(24u32 + (U_BLOCKS as u32).div_ceil(8)).to_le_bytes());
+        im.bytes[p + 184 + 12..p + 184 + 16].copy_from_slice(&(U_BITMAP as u32).to_le_bytes());
+        // the logical volume descriptor: block size, the file set descriptor at partition block 0, one physical partition map
+        let l = 33 * U_BS;
+        utag(&mut im.bytes[l..l + 512], 6, 33);
+        im.bytes[l + 212..l + 216].copy_from_slice(&(U_BS as u32).to_le_bytes());
+        im.bytes[l + 248..l + 252].copy_from_slice(&(U_BS as u32).to_le_bytes());
+        im.bytes[l + 252..l + 256].copy_from_slice(&0u32.to_le_bytes());
+        im.bytes[l + 264..l + 268].copy_from_slice(&6u32.to_le_bytes());
+        im.bytes[l + 268..l + 272].copy_from_slice(&1u32.to_le_bytes());
+        im.bytes[l + 440] = 1;
+        im.bytes[l + 441] = 6;
+        let t = 34 * U_BS;
+        utag(&mut im.bytes[t..t + 512], 8, 34);
+        // the file set descriptor names the root folder's entry at block 1
+        let f = Self::at(0);
+        utag(&mut im.bytes[f..f + 512], 256, 0);
+        im.bytes[f + 404..f + 408].copy_from_slice(&1u32.to_le_bytes());
+        // blocks 0 to 3 are taken (file set, root entry, root folder, bitmap)
+        im.next_block = 4;
+        let root_data = im.alloc(1); // block 4 holds the root folder's entries
+        im.write_fe(1, 4, 0, &[(root_data, U_BS as u64)], &[], 0);
+        im.dirs.insert(1, Vec::new());
+        im
+    }
+
+    fn at(block: u64) -> usize {
+        (U_PART + block) as usize * U_BS
+    }
+
+    pub fn alloc(&mut self, n: u64) -> u64 {
+        let b = self.next_block;
+        self.next_block += n;
+        assert!(self.next_block <= U_BLOCKS, "the test volume is full");
+        b
+    }
+
+    /// A file entry at `block`: `extents` are (first block, bytes), or `inline` data when there are none.
+    fn write_fe(&mut self, block: u64, file_type: u8, size: u64, extents: &[(u64, u64)], inline: &[u8], _x: u8) {
+        let o = Self::at(block);
+        self.bytes[o..o + U_BS].fill(0);
+        utag(&mut self.bytes[o..o + 512], 261, block as u32);
+        self.bytes[o + 27] = file_type;
+        let alloc: u16 = if extents.is_empty() { 3 } else { 0 };
+        self.bytes[o + 34..o + 36].copy_from_slice(&alloc.to_le_bytes());
+        self.bytes[o + 56..o + 64].copy_from_slice(&size.to_le_bytes());
+        // 2025-06-15 12:00:00
+        self.bytes[o + 84..o + 86].copy_from_slice(&0x1000u16.to_le_bytes());
+        self.bytes[o + 86..o + 88].copy_from_slice(&2025i16.to_le_bytes());
+        self.bytes[o + 88..o + 92].copy_from_slice(&[6, 15, 12, 0]);
+        let ads: Vec<u8> = if extents.is_empty() { inline.to_vec() } else { extents.iter().flat_map(|&(b, len)| [(len as u32).to_le_bytes(), (b as u32).to_le_bytes()].concat()).collect() };
+        self.bytes[o + 172..o + 176].copy_from_slice(&(ads.len() as u32).to_le_bytes());
+        self.bytes[o + 176..o + 176 + ads.len()].copy_from_slice(&ads);
+    }
+
+    fn fid(name: &str, dir: bool, deleted: bool, icb: u64, icb_len: u32) -> Vec<u8> {
+        let mut n = vec![8u8];
+        n.extend_from_slice(name.as_bytes());
+        let total = (38 + n.len() + 3) & !3;
+        let mut f = vec![0u8; total];
+        utag(&mut f, 257, 0);
+        f[16..18].copy_from_slice(&1u16.to_le_bytes());
+        f[18] = if dir { 2 } else { 0 } | if deleted { 4 } else { 0 };
+        f[19] = n.len() as u8;
+        f[20..24].copy_from_slice(&icb_len.to_le_bytes());
+        f[24..28].copy_from_slice(&(icb as u32).to_le_bytes());
+        f[38..38 + n.len()].copy_from_slice(&n);
+        // the tag's checksum was made before the body was filled in: it covers only the first 16 bytes, which did not change
+        f
+    }
+
+    fn link(&mut self, parent: u64, name: &str, dir: bool, block: u64) {
+        let f = Self::fid(name, dir, false, block, U_BS as u32);
+        self.dirs.get_mut(&parent).expect("a folder").push(f);
+    }
+
+    pub fn add_dir(&mut self, parent: u64, name: &str) -> u64 {
+        let fe = self.alloc(1);
+        let data = self.alloc(1);
+        self.write_fe(fe, 4, U_BS as u64, &[(data, U_BS as u64)], &[], 0);
+        self.dirs.insert(fe, Vec::new());
+        self.link(parent, name, true, fe);
+        fe
+    }
+
+    /// A file: inline in its entry when small, else in blocks one after another. Returns the block of its entry.
+    pub fn add_file(&mut self, parent: u64, name: &str, data: &[u8]) -> u64 {
+        let fe = self.alloc(1);
+        if data.len() <= 1200 {
+            self.write_fe(fe, 5, data.len() as u64, &[], data, 0);
+        } else {
+            let n = (data.len() as u64).div_ceil(U_BS as u64);
+            let first = self.alloc(n);
+            self.bytes[Self::at(first)..][..data.len()].copy_from_slice(data);
+            self.write_fe(fe, 5, data.len() as u64, &[(first, data.len() as u64)], &[], 0);
+        }
+        self.link(parent, name, false, fe);
+        fe
+    }
+
+    /// A file entry that no folder lists.
+    pub fn add_orphan(&mut self, data: &[u8]) -> u64 {
+        let fe = self.alloc(1);
+        let n = (data.len() as u64).div_ceil(U_BS as u64);
+        let first = self.alloc(n);
+        self.bytes[Self::at(first)..][..data.len()].copy_from_slice(data);
+        self.write_fe(fe, 5, data.len() as u64, &[(first, data.len() as u64)], &[], 0);
+        fe
+    }
+
+    /// Deletes: the folder entry gets the deleted flag, the file's blocks are freed, and with `zero_pointer` the entry's pointer to the file is cleared.
+    pub fn delete(&mut self, parent: u64, name: &str, zero_pointer: bool) {
+        let entries = self.dirs.get_mut(&parent).expect("a folder");
+        let i = entries.iter().position(|f| f[38 + 1..38 + f[19] as usize] == *name.as_bytes()).expect("an entry of that name");
+        let icb = u32::from_le_bytes(entries[i][24..28].try_into().unwrap()) as u64;
+        entries[i][18] |= 4;
+        if zero_pointer {
+            entries[i][20..28].fill(0);
+        }
+        // free the file's blocks (the entry's and its data's)
+        let fe = Self::at(icb);
+        let (flags, l_ad) = (u16::from_le_bytes([self.bytes[fe + 34], self.bytes[fe + 35]]), u32::from_le_bytes(self.bytes[fe + 172..fe + 176].try_into().unwrap()) as usize);
+        self.used[icb as usize] = false;
+        if flags & 7 == 0 {
+            for ad in self.bytes[fe + 176..fe + 176 + l_ad].chunks(8).map(|c| (u32::from_le_bytes(c[..4].try_into().unwrap()) as u64, u32::from_le_bytes(c[4..8].try_into().unwrap()) as u64)) {
+                for b in ad.1..ad.1 + ad.0.div_ceil(U_BS as u64) {
+                    self.used[b as usize] = false;
+                }
+            }
+        }
+    }
+
+    /// Marks blocks as in use again, as a new file would.
+    pub fn reuse(&mut self, first: u64, n: u64) {
+        for b in first..first + n {
+            self.used[b as usize] = true;
+        }
+    }
+
+    /// The first block of a file's data, from its entry.
+    pub fn data_block(&self, fe: u64) -> u64 {
+        let o = Self::at(fe);
+        u32::from_le_bytes(self.bytes[o + 180..o + 184].try_into().unwrap()) as u64
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        // the folders' entries
+        for (fe, entries) in std::mem::take(&mut self.dirs) {
+            let o = Self::at(fe);
+            let data_block = u32::from_le_bytes(self.bytes[o + 180..o + 184].try_into().unwrap()) as u64;
+            let mut body: Vec<u8> = entries.concat();
+            // the first entry of a folder is the parent
+            let mut parent = Self::fid("", true, false, 1, U_BS as u32);
+            parent[18] = 0x0A;
+            parent[19] = 0;
+            let mut all = parent[..40.min(parent.len())].to_vec();
+            all.truncate(40);
+            body.splice(0..0, all);
+            assert!(body.len() <= U_BS, "a folder of the test volume is one block");
+            let d = Self::at(data_block);
+            self.bytes[d..d + U_BS].fill(0);
+            self.bytes[d..d + body.len()].copy_from_slice(&body);
+            self.bytes[o + 56..o + 64].copy_from_slice(&(body.len() as u64).to_le_bytes());
+            self.bytes[o + 176..o + 180].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        }
+        // blocks never handed out are free; the space bitmap
+        for b in self.next_block..U_BLOCKS {
+            self.used[b as usize] = false;
+        }
+        let o = Self::at(U_BITMAP);
+        utag(&mut self.bytes[o..o + 512], 264, U_BITMAP as u32);
+        self.bytes[o + 16..o + 20].copy_from_slice(&(U_BLOCKS as u32).to_le_bytes());
+        self.bytes[o + 20..o + 24].copy_from_slice(&(U_BLOCKS.div_ceil(8) as u32).to_le_bytes());
+        for (b, &u) in self.used.iter().enumerate() {
+            if !u {
+                self.bytes[o + 24 + b / 8] |= 1 << (b % 8);
+            }
+        }
+        self.bytes
+    }
+}

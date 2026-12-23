@@ -22,6 +22,7 @@ pub mod raid;
 pub mod save;
 pub mod source;
 pub mod testkit;
+pub mod udf;
 pub mod verify;
 pub mod view;
 pub mod volume;
