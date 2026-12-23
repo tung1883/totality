@@ -5,7 +5,7 @@ use crate::{SResult, Service, ServiceError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use totality_recover::verify::Verdict;
 use totality_recover::{Found, Rating, Scan};
@@ -17,6 +17,8 @@ fn err(kind: &str, message: impl Into<String>) -> ServiceError {
 struct Entry {
     source: String,
     scan: Option<Scan>,
+    /// set by `recover_cancel`; the scan and the copy look at it between steps
+    cancel: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -45,9 +47,10 @@ impl Service {
     /// (`\\.\PhysicalDrive1`) or an image file. Raw volumes and disks need an administrator.
     pub fn recover_scan_start(&self, source: String, partition: Option<usize>, deep: bool, carve: bool) -> SResult<u64> {
         let id = self.inner.recover.next.fetch_add(1, Ordering::SeqCst) + 1;
-        let entry = Arc::new(Mutex::new(Entry { source: source.clone(), scan: None }));
+        let entry = Arc::new(Mutex::new(Entry { source: source.clone(), scan: None, cancel: Arc::new(AtomicBool::new(false)) }));
         self.inner.recover.scans.lock().unwrap().insert(id, entry.clone());
         let svc = self.clone();
+        let cancel = entry.lock().unwrap().cancel.clone();
         std::thread::spawn(move || {
             let report = |stage: &str, done: u64, total: u64| svc.emit("recover:progress", json!({ "id": id, "stage": stage, "pct": done * 100 / total.max(1) }));
             let run = || -> std::io::Result<Scan> {
@@ -61,6 +64,7 @@ impl Service {
                         last = pct;
                         report("searching the whole volume", d, t);
                     }
+                    !cancel.load(Ordering::SeqCst)
                 })?;
                 if carve {
                     let mut last = 101;
@@ -70,6 +74,7 @@ impl Service {
                             last = pct;
                             report("searching free space by file signature", d, t);
                         }
+                        !cancel.load(Ordering::SeqCst)
                     }) {
                         Ok(found) => scan.items.extend(found),
                         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
@@ -85,6 +90,9 @@ impl Service {
                     let damaged = scan.damaged_records;
                     entry.lock().unwrap().scan = Some(scan);
                     svc.emit("recover:done", json!({ "id": id, "ok": true, "count": count, "deleted": deleted, "damaged": damaged }));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    svc.emit("recover:done", json!({ "id": id, "ok": false, "cancelled": true, "error": "Scan cancelled." }));
                 }
                 Err(e) => {
                     let msg = if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(5) { "Windows refused to open it for reading: run Totality as administrator".to_string() } else { e.to_string() };
@@ -119,7 +127,11 @@ impl Service {
     /// Copies the files with these item numbers into `dest` (a folder on another drive). Progress as `recover:copy`.
     pub fn recover_copy_start(&self, id: u64, picks: Vec<usize>, dest: String, partition: Option<usize>) -> SResult<u64> {
         let entry = self.recover_entry(id)?;
-        let source = entry.lock().unwrap().source.clone();
+        let (source, cancel) = {
+            let g = entry.lock().unwrap();
+            (g.source.clone(), g.cancel.clone())
+        };
+        cancel.store(false, Ordering::SeqCst);
         let dest_path = PathBuf::from(&dest);
         if let Some(why) = totality_recover::safety::same_disk(&source, &dest_path) {
             return Err(err("SameDisk", why));
@@ -143,7 +155,12 @@ impl Service {
             };
             let (mut whole, mut damaged, mut failed) = (0usize, 0usize, 0usize);
             let mut problems: Vec<Value> = Vec::new();
+            let mut stopped = false;
             for (i, f) in items.iter().enumerate() {
+                if cancel.load(Ordering::SeqCst) {
+                    stopped = true;
+                    break;
+                }
                 let rel: PathBuf = f.path.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").map(|p| p.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\') || (c as u32) < 32 { '_' } else { c }).collect::<String>()).collect();
                 match vol.recover(f, &dest_path.join(rel)) {
                     Ok(r) if r.missing == 0 && !matches!(r.verdict, Verdict::Damaged(_) | Verdict::Suspect(_)) => whole += 1,
@@ -162,9 +179,16 @@ impl Service {
                 }
                 svc.emit("recover:copy", json!({ "id": id, "done": i + 1, "total": total, "current": f.path }));
             }
-            svc.emit("recover:copied", json!({ "id": id, "ok": true, "total": total, "whole": whole, "damaged": damaged, "failed": failed, "problems": problems }));
+            svc.emit("recover:copied", json!({ "id": id, "ok": true, "total": total, "whole": whole, "damaged": damaged, "failed": failed, "cancelled": stopped, "problems": problems }));
         });
         Ok(id)
+    }
+
+    /// Asks a running scan or copy to stop at its next step. Files already copied stay.
+    pub fn recover_cancel(&self, id: u64) {
+        if let Ok(e) = self.recover_entry(id) {
+            e.lock().unwrap().cancel.store(true, Ordering::SeqCst);
+        }
     }
 
     pub fn recover_forget(&self, id: u64) {

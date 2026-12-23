@@ -363,8 +363,8 @@ impl<S: Source> Ntfs<S> {
     /// Reads the file table, then looks at every 512 bytes of the whole volume for file records that are not part of it
     /// any more: the old table after a quick format, records left behind when the table moved. A record of the live
     /// table always wins over a stray copy; between stray copies the newer one (larger log sequence number) wins.
-    /// `progress(done, total)` is called now and then, in bytes.
-    pub fn scan_deep(&mut self, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Scan> {
+    /// `progress(done, total)` is called now and then, in bytes; it returns false to cancel.
+    pub fn scan_deep(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
         let (mut parsed, records, mut damaged) = self.collect()?;
         let live: std::collections::HashSet<u64> = parsed.iter().map(|p| p.number).collect();
         let mut stray: HashMap<u64, Parsed> = HashMap::new();
@@ -400,7 +400,9 @@ impl<S: Source> Ntfs<S> {
                 at += 512;
             }
             off += 4 * CHUNK;
-            progress(off.min(total), total);
+            if !progress(off.min(total), total) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
         }
         parsed.extend(stray.into_values());
         self.finish(parsed, records, damaged)

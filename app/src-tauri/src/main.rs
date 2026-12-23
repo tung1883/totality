@@ -74,6 +74,11 @@ fn recover_copy_start(s: St, id: u64, picks: Vec<usize>, dest: String, partition
 }
 
 #[tauri::command(async)]
+fn recover_cancel(s: St, id: u64) {
+    s.svc.recover_cancel(id)
+}
+
+#[tauri::command(async)]
 fn recover_forget(s: St, id: u64) {
     s.svc.recover_forget(id)
 }
@@ -686,6 +691,7 @@ fn main() {
             recover_scan_start,
             recover_items,
             recover_copy_start,
+            recover_cancel,
             recover_forget,
             item_details,
             set_item_attributes,

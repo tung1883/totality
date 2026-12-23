@@ -4,7 +4,8 @@
 # disk held before the damage: F|D, path, size, sha256, the same layout as ntfs-vhd-check.ps1) and <Name>.deleted.tsv
 # (the files that were removed). The disk is detached at the end; nothing else on this PC is touched.
 # Scenarios: delete-files (a share of the files), delete-folder (one whole top folder), delete-fragmented (the two big
-# files that were written in turns, so they lie in pieces), delete-then-write (delete a share of the files, then fill most
+# files that were written in turns, so they lie in pieces), delete-one-fragmented (only the first of those two: its pieces lie
+# between the live pieces of the other), delete-then-write (delete a share of the files, then fill most
 # of the free space with new files, so some of the deleted data is overwritten), quick-format (Windows tells a virtual disk to forget the old
 # data, so everything is zeros afterwards), quick-format-sim (what a quick format does to a real disk: a fresh file
 # system's metadata is written over the old disk and the old data stays where it was).
@@ -14,7 +15,7 @@ param(
     [ValidateSet("ntfs", "fat32", "exfat")][string]$Fs = "ntfs",
     [int]$SizeMB = 256,
     [int]$Seed = 1,
-    [ValidateSet("delete-files", "delete-folder", "delete-fragmented", "delete-then-write", "quick-format", "quick-format-sim")][string]$Scenario = "delete-files",
+    [ValidateSet("delete-files", "delete-folder", "delete-fragmented", "delete-one-fragmented", "delete-then-write", "quick-format", "quick-format-sim")][string]$Scenario = "delete-files",
     [int]$DeletePercent = 30,
     [int]$FillPercent = 40,
     # size of the pieces the two big files are written in turns; small pieces shatter them (NTFS then needs an attribute list)
@@ -192,6 +193,11 @@ try {
                 $piece = New-Object byte[] $n; $rng.NextBytes($piece)
                 [IO.File]::WriteAllBytes((Join-Path $root ("refill\r{0:D3}.bin" -f $k)), $piece); $written += $n; $k++
             }
+        }
+        "delete-one-fragmented" {
+            $f = $files | Where-Object { $_.Path -eq "archive_a.bin" }
+            Remove-Item -LiteralPath (Join-Path $root "archive_a.bin") -Force
+            $deleted.Add("F`t$($f.Path)`t$($f.Size)`t$($f.Hash)")
         }
         "delete-fragmented" {
             foreach ($f in $files) {

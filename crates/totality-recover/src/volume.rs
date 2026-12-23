@@ -4,7 +4,7 @@ use crate::fat::Fat;
 use crate::ntfs::Ntfs;
 use crate::apfs::Apfs;
 use crate::carve::{carve, CarveMap};
-use crate::source::{find_volumes, gpt_partitions, FileSource, Slice, Source};
+use crate::source::{find_volumes, gpt_partitions, FileSource, Partition, Slice, Source};
 use crate::verify::{verify_file, zero_blocks, Verdict};
 use crate::{copy_span, create_new, Data, Found, Report, Scan};
 use std::io;
@@ -61,7 +61,7 @@ impl<S: Source> Volume<S> {
     }
 
     /// `deep` also searches the whole volume for records the file system no longer lists (NTFS only for now).
-    pub fn scan(&mut self, deep: bool, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Scan> {
+    pub fn scan(&mut self, deep: bool, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
         match self {
             Volume::Ntfs(v) if deep => v.scan_deep(progress),
             Volume::Ntfs(v) => v.scan(),
@@ -81,7 +81,7 @@ impl<S: Source> Volume<S> {
     }
 
     /// Looks for files by their first bytes in the clusters the file system calls free.
-    pub fn carve(&mut self, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Vec<Found>> {
+    pub fn carve(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Vec<Found>> {
         let map: CarveMap = match self {
             Volume::Ntfs(v) => v.carve_map()?,
             Volume::Fat(v) => v.carve_map()?,
@@ -128,11 +128,21 @@ impl<S: Source> Volume<S> {
 
 /// Opens the first volume this finds in a disk, a partition device, a volume (`\\.\D:`) or an image file.
 /// `partition` (1-based, as in the partition table) limits the search to one partition of a disk.
+/// The partitions of a disk in the order worth trying: data partitions, biggest first, then the boot (EFI) and reserved ones.
+/// A disk's small boot partition is usually FAT and opens fine, but it is almost never where the files are.
+pub fn rank_partitions(parts: &[Partition]) -> Vec<Partition> {
+    const ESP: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+    const MSR: [u8; 16] = [0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE];
+    let mut v = parts.to_vec();
+    v.sort_by_key(|p| (p.type_guid == ESP || p.type_guid == MSR, std::cmp::Reverse(p.len)));
+    v
+}
+
 pub fn open_path(path: &str, partition: Option<usize>) -> io::Result<Volume<Slice<FileSource>>> {
     let mut probe = FileSource::open(path)?;
     let parts = gpt_partitions(&mut probe);
     let len = probe.len();
-    let mut candidates: Vec<(u64, u64)> = parts.iter().filter(|p| partition.is_none_or(|n| n == p.index)).map(|p| (p.offset, p.len)).collect();
+    let mut candidates: Vec<(u64, u64)> = rank_partitions(&parts).iter().filter(|p| partition.is_none_or(|n| n == p.index)).map(|p| (p.offset, p.len)).collect();
     if parts.is_empty() {
         candidates.push((0, len));
     }
@@ -159,4 +169,23 @@ pub fn open_path(path: &str, partition: Option<usize>) -> io::Result<Volume<Slic
         }
     }
     Err(io::Error::new(last.kind(), format!("no NTFS, FAT, exFAT or APFS volume found ({last})")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(index: usize, len: u64, guid: u8) -> Partition {
+        let mut g = [0u8; 16];
+        g[0] = guid;
+        Partition { index, offset: index as u64 * 100, len, type_guid: g }
+    }
+
+    #[test]
+    fn data_partitions_come_before_the_boot_partition() {
+        let esp = Partition { index: 1, offset: 0, len: 100 << 20, type_guid: [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B] };
+        let ranked = rank_partitions(&[esp, part(2, 124 << 30, 7), part(3, 2 << 30, 9)]);
+        let order: Vec<usize> = ranked.iter().map(|p| p.index).collect();
+        assert_eq!(order, [2, 3, 1]);
+    }
 }

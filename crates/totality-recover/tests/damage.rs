@@ -121,7 +121,7 @@ fn zeroed_blocks_are_flagged() {
         }
         assert!(!hit.is_empty(), "{name}: nothing to damage");
         let mut vol = open_with(&vhd, faults);
-        let scan = vol.scan(false, &mut |_, _| {}).unwrap();
+        let scan = vol.scan(false, &mut |_, _| true).unwrap();
         let out = std::env::temp_dir().join(format!("totality-damage-zero-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         let (mut wrong_and_flagged, mut quiet) = (0, Vec::new());
@@ -149,7 +149,7 @@ trait ScanSync {
 }
 impl<S: Source> ScanSync for Volume<S> {
     fn scan_sync(mut self) -> Vec<totality_recover::Found> {
-        self.scan(false, &mut |_, _| {}).unwrap().items
+        self.scan(false, &mut |_, _| true).unwrap().items
     }
 }
 
@@ -163,7 +163,7 @@ fn unreadable_file_table_sectors_do_not_stop_the_scan() {
     let victims: Vec<&totality_recover::Found> = all.iter().filter(|f| f.deleted && !f.is_dir && want.contains_key(&f.path)).take(3).collect();
     let faults = victims.iter().map(|f| (mft + f.id * 1024, 1024, Kind::Fail)).collect();
     let mut vol = open_with(&vhd, faults);
-    let scan = vol.scan(false, &mut |_, _| {}).unwrap();
+    let scan = vol.scan(false, &mut |_, _| true).unwrap();
     let still: Vec<&str> = scan.items.iter().filter(|f| f.deleted && !f.is_dir && want.contains_key(&f.path)).map(|f| f.path.as_str()).collect();
     eprintln!("lost {} records, {} of {} files still listed, {} records counted damaged", victims.len(), still.len(), want.len(), scan.damaged_records);
     assert_eq!(still.len(), want.len() - victims.len());
@@ -185,7 +185,7 @@ fn records_with_broken_check_values_are_read_anyway() {
     // the last two bytes of the first sector of the record: the check value
     let faults = ids.iter().map(|id| (mft + id * 1024 + 510, 2, Kind::Set(0xAA))).collect();
     let mut vol = open_with(&vhd, faults);
-    let scan = vol.scan(false, &mut |_, _| {}).unwrap();
+    let scan = vol.scan(false, &mut |_, _| true).unwrap();
     let out = std::env::temp_dir().join(format!("totality-damage-records-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let mut right = 0;
@@ -214,7 +214,7 @@ fn unreadable_data_is_counted() {
     let Data::Runs(runs) = &victim.data else { unreachable!() };
     let at = runs[0].lcn.unwrap() * 4096 + 4096;
     let mut vol = open_with(&vhd, vec![(at, 512, Kind::Fail)]);
-    let scan = vol.scan(false, &mut |_, _| {}).unwrap();
+    let scan = vol.scan(false, &mut |_, _| true).unwrap();
     let f = scan.items.iter().find(|f| f.path == victim.path).unwrap();
     let out = std::env::temp_dir().join(format!("totality-damage-bad-{}", std::process::id()));
     let r = vol.recover(f, &out.join("f.bin")).unwrap();
@@ -240,7 +240,7 @@ fn a_wiped_partition_table_is_searched() {
     assert_eq!(found[0].offset, offset);
     assert!(found[0].len.abs_diff(len) <= 1 << 20, "{} vs {len}", found[0].len);
     let mut vol = Volume::open(|| mk().map(|s| Slice::new(s, found[0].offset, found[0].len))).unwrap();
-    let scan = vol.scan(false, &mut |_, _| {}).unwrap();
+    let scan = vol.scan(false, &mut |_, _| true).unwrap();
     let n = scan.items.iter().filter(|f| f.deleted && !f.is_dir && want.contains_key(&f.path)).count();
     assert_eq!(n, want.len());
 }
@@ -253,7 +253,7 @@ fn overwritten_after_delete() {
         let Some((vhd, deleted)) = lab(name) else { continue };
         let want = expected(&deleted);
         let mut vol = open_with(&vhd, vec![]);
-        let scan = vol.scan(false, &mut |_, _| {}).unwrap();
+        let scan = vol.scan(false, &mut |_, _| true).unwrap();
         let out = std::env::temp_dir().join(format!("totality-damage-over-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         let (mut right, mut wrong, mut says_overwritten) = (0, 0, 0);

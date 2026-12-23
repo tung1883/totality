@@ -195,8 +195,8 @@ impl<S: Source> Apfs<S> {
         &mut self.src
     }
 
-    /// Reads every block of the container. `progress(done, total)` is in bytes.
-    pub fn scan(&mut self, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Scan> {
+    /// Reads every block of the container. `progress(done, total)` is in bytes; it returns false to cancel.
+    pub fn scan(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
         let total = self.src.len() / self.bs * self.bs;
         let bs = self.bs as usize;
         let mut nodes: Vec<Node> = Vec::new();
@@ -217,7 +217,9 @@ impl<S: Source> Apfs<S> {
                 }
             }
             off += n as u64;
-            progress(off, total);
+            if !progress(off, total) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
         }
         Ok(self.assemble(nodes))
     }

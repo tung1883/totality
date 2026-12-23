@@ -2273,11 +2273,12 @@ $('#rcScan').onclick = async () => {
   const source = $('#rcSource').value;
   if (!source || RC.busy) return;
   RC.source = source; RC.busy = true; RC.picks.clear();
-  $('#rcResults').style.display = 'none'; $('#rcOut').innerHTML = ''; $('#rcScan').disabled = true;
+  $('#rcResults').style.display = 'none'; $('#rcOut').innerHTML = ''; $('#rcScan').disabled = true; $('#rcCancel').style.display = '';
   rcStatus('Starting…', 0);
   try { RC.id = await call('recover_scan_start', { source, partition: null, deep: $('#rcDeep').checked, carve: $('#rcCarve').checked }); }
-  catch (e) { RC.busy = false; $('#rcScan').disabled = false; rcStatus(''); fail(e); }
+  catch (e) { RC.busy = false; $('#rcScan').disabled = false; $('#rcCancel').style.display = 'none'; rcStatus(''); fail(e); }
 };
+$('#rcCancel').onclick = () => { if (RC.id != null) { call('recover_cancel', { id: RC.id }).catch(() => { }); rcStatus('Stopping…'); } };
 async function rcLoad() {
   if (RC.id == null) return;
   const word = $('#rcRating').value;
@@ -2304,28 +2305,29 @@ $('#rcGo').onclick = async () => {
   const dest = await T.dialog.open({ directory: true, title: 'Recover to (a folder on another drive)' }).catch(() => null);
   if (!dest) return;
   RC.busy = true; $('#rcGo').disabled = true; $('#rcOut').innerHTML = ''; rcStatus('Copying…', 0);
+  $('#rcCancel').style.display = '';
   try { await call('recover_copy_start', { id: RC.id, picks: [...RC.picks], dest, partition: null }); }
-  catch (e) { RC.busy = false; $('#rcGo').disabled = false; rcStatus(''); fail(e); }
+  catch (e) { RC.busy = false; $('#rcGo').disabled = false; $('#rcCancel').style.display = 'none'; rcStatus(''); fail(e); }
 };
 (async function rcEvents() {
   const mine = e => e.payload && e.payload.id === RC.id;
   await T.event.listen('recover:progress', e => { if (mine(e)) rcStatus(e.payload.stage + ' … ' + e.payload.pct + ' %', e.payload.pct); });
   await T.event.listen('recover:done', async e => {
     if (!mine(e)) return;
-    RC.busy = false; $('#rcScan').disabled = false;
+    RC.busy = false; $('#rcScan').disabled = false; $('#rcCancel').style.display = 'none';
     const p = e.payload;
-    if (!p.ok) { rcStatus(''); $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
+    if (!p.ok) { rcStatus(p.cancelled ? 'Cancelled.' : ''); if (!p.cancelled) $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
     rcStatus(`Found ${p.deleted} deleted file${p.deleted === 1 ? '' : 's'}${p.damaged ? ` (${p.damaged} damaged records skipped)` : ''}.`);
     $('#rcResults').style.display = ''; await rcLoad();
   });
   await T.event.listen('recover:copy', e => { if (mine(e)) rcStatus(`Copying ${e.payload.done} of ${e.payload.total} …`, Math.round(100 * e.payload.done / Math.max(1, e.payload.total))); });
   await T.event.listen('recover:copied', e => {
     if (!mine(e)) return;
-    RC.busy = false; $('#rcGo').disabled = false; rcStatus('');
+    RC.busy = false; $('#rcGo').disabled = false; $('#rcCancel').style.display = 'none'; rcStatus('');
     const p = e.payload;
     if (!p.ok) { $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
     const bad = (p.problems || []).map(x => `<div>${esc(x.path)} — ${esc(x.why)}</div>`).join('');
-    $('#rcOut').innerHTML = `<div><b>${p.whole}</b> copied${p.damaged ? `, <b>${p.damaged}</b> copied but damaged or suspect inside` : ''}${p.failed ? `, <b>${p.failed}</b> failed` : ''}.</div>${bad}`;
+    $('#rcOut').innerHTML = `<div><b>${p.whole}</b> copied${p.damaged ? `, <b>${p.damaged}</b> copied but damaged or suspect inside` : ''}${p.failed ? `, <b>${p.failed}</b> failed` : ''}${p.cancelled ? '. Stopped early: the rest was not copied' : ''}.</div>${bad}`;
   });
 })();
 

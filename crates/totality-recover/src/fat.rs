@@ -273,6 +273,31 @@ impl<S: Source> Fat<S> {
         out
     }
 
+    /// The first `need` free clusters from `first` on, in order, as runs, and how many in-use clusters lay in between. A deleted
+    /// file's own clusters are free again, and a live file's are not, so a file that was stored around live files comes out
+    /// whole; two deleted files that were interleaved cannot be told apart this way (the result is only ever called `likely`).
+    fn free_walk(&self, first: u32, need: u64) -> Option<(Vec<Run>, u64)> {
+        let mut runs: Vec<Run> = Vec::new();
+        let (mut got, mut skipped) = (0u64, 0u64);
+        let mut c = first;
+        while got < need {
+            if !self.valid(c) {
+                return None;
+            }
+            if self.entry(c) == 0 {
+                match runs.last_mut() {
+                    Some(r) if r.lcn.unwrap() + r.len == c as u64 => r.len += 1,
+                    _ => runs.push(Run { vcn: got, lcn: Some(c as u64), len: 1 }),
+                }
+                got += 1;
+            } else {
+                skipped += 1;
+            }
+            c += 1;
+        }
+        Some((runs, skipped))
+    }
+
     fn rate(&self, runs: &[Run], live: bool) -> (Rating, String) {
         if live {
             return (Rating::Intact, String::new());
@@ -356,10 +381,23 @@ impl<S: Source> Fat<S> {
                     let need = (e.size as u64).div_ceil(self.cluster);
                     if e.first as u64 + need > self.clusters as u64 + 2 {
                         (Data::Unsupported("runs past the end of the volume"), Rating::Unknown, "the first cluster plus the size leave the volume".into())
-                    } else {
+                    } else if self.entry(e.first) != 0 {
+                        // the first cluster belongs to another file now: the start of the file is gone
                         let runs = vec![Run { vcn: 0, lcn: Some(e.first as u64), len: need }];
                         let (r, n) = self.rate(&runs, false);
                         (Data::Runs(runs), r, n)
+                    } else {
+                        match self.free_walk(e.first, need) {
+                            Some((runs, skipped)) => {
+                                let note = if skipped == 0 {
+                                    "FAT keeps only the first cluster of a deleted file; the rest is assumed to follow it".to_string()
+                                } else {
+                                    format!("FAT keeps only the first cluster of a deleted file; the next free clusters are assumed to be the rest, skipping {skipped} that other files use")
+                                };
+                                (Data::Runs(runs), Rating::Likely, note)
+                            }
+                            None => (Data::Unsupported("not enough free clusters after the first"), Rating::Unknown, "there are fewer free clusters after the first one than the file needs".into()),
+                        }
                     }
                 };
                 scan.items.push(Found { id, path, name: e.name, size: e.size as u64, mtime: e.mtime, is_dir: false, deleted, rating, note, data });
@@ -462,6 +500,51 @@ mod tests {
         let r = v.recover(gone, &dir.join("gone.txt")).unwrap();
         assert_eq!(r.missing, 0);
         assert_eq!(std::fs::read(dir.join("gone.txt")).unwrap(), vec![b'g'; 900]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn set12(d: &mut [u8], c: usize, v: u16) {
+        let at = 512 + c + c / 2;
+        let cur = u16::from_le_bytes([d[at], d[at + 1]]);
+        let new = if c.is_multiple_of(2) { (cur & 0xF000) | v } else { (cur & 0x000F) | (v << 4) };
+        d[at..at + 2].copy_from_slice(&new.to_le_bytes());
+    }
+
+    /// A deleted file stored in clusters 4, 6 and 7 with a live file in cluster 5 between them: skipping the live cluster
+    /// gives the whole file back, where reading three clusters in a row would give part of the live file instead.
+    #[test]
+    fn a_deleted_file_stored_around_a_live_one() {
+        let mut d = floppy();
+        let root = 512 * 3;
+        // the deleted entry: first cluster 4, 1500 bytes (three clusters of 512)
+        d[root + 32 + 0x1A..root + 32 + 0x1C].copy_from_slice(&4u16.to_le_bytes());
+        d[root + 32 + 0x1C..root + 32 + 0x20].copy_from_slice(&1500u32.to_le_bytes());
+        // a live file of one cluster at 5
+        let e = root + 64;
+        d[e..e + 11].copy_from_slice(b"LIVE    TXT");
+        d[e + 0x1A..e + 0x1C].copy_from_slice(&5u16.to_le_bytes());
+        d[e + 0x1C..e + 0x20].copy_from_slice(&300u32.to_le_bytes());
+        set12(&mut d, 5, 0xFFF);
+        let data = |c: usize| 2048 + (c - 2) * 512;
+        d[data(4)..data(4) + 512].fill(b'a');
+        d[data(5)..data(5) + 300].fill(b'L');
+        d[data(6)..data(6) + 512].fill(b'b');
+        d[data(7)..data(7) + 476].fill(b'c');
+
+        let mut v = Fat::open(Mem(d)).unwrap();
+        let scan = v.scan().unwrap();
+        let gone = scan.items.iter().find(|f| f.deleted).expect("the deleted file");
+        assert_eq!(gone.rating, Rating::Likely);
+        assert!(gone.note.contains("skipping 1"), "{}", gone.note);
+        let dir = std::env::temp_dir().join(format!("totality-fat-around-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = v.recover(gone, &dir.join("gone.txt")).unwrap();
+        assert_eq!(r.missing, 0);
+        let got = std::fs::read(dir.join("gone.txt")).unwrap();
+        let mut want = vec![b'a'; 512];
+        want.extend(vec![b'b'; 512]);
+        want.extend(vec![b'c'; 476]);
+        assert_eq!(got, want);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

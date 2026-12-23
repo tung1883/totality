@@ -59,7 +59,7 @@ fn run(name: &str, deep: bool) -> Option<Outcome> {
     };
     let want = expected(&deleted);
     let mut vol = open(&vhd);
-    let scan = vol.scan(deep, &mut |_, _| {}).unwrap();
+    let scan = vol.scan(deep, &mut |_, _| true).unwrap();
     let out = std::env::temp_dir().join(format!("totality-recover-test-{name}-{deep}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let (mut right, mut wrong, mut found) = (0, Vec::new(), 0);
@@ -171,7 +171,7 @@ fn carve_all(name: &str) {
     };
     let want = expected(&deleted);
     let mut vol = open(&vhd);
-    let found = vol.carve(&mut |_, _| {}).unwrap();
+    let found = vol.carve(&mut |_, _| true).unwrap();
     let out = std::env::temp_dir().join(format!("totality-recover-carve-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let by_hash: HashMap<&String, &String> = want.iter().map(|(p, (_, h))| (h, p)).collect();
@@ -219,4 +219,26 @@ fn apfs_deleted_folder() {
 #[test]
 fn ntfs_shattered_files() {
     everything_back("ntfs-shattered", false);
+}
+
+/// A file stored between the pieces of a live file: FAT forgot where it lay, but the clusters the live file uses are skipped.
+#[test]
+fn fat32_file_fragmented_around_a_live_file() {
+    everything_back("fat32-fragone", false);
+}
+
+/// A scan stops when its progress callback says so, and says it was cancelled rather than failing.
+#[test]
+fn a_scan_can_be_cancelled() {
+    let Some((vhd, _)) = lab("ntfs-delete") else { return };
+    let mut vol = open(&vhd);
+    let mut calls = 0;
+    let err = vol.scan(true, &mut |_, _| {
+        calls += 1;
+        false
+    });
+    assert_eq!(err.err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
+    assert_eq!(calls, 1, "the scan went on after being told to stop");
+    let err = open(&vhd).carve(&mut |_, _| false);
+    assert_eq!(err.err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
 }

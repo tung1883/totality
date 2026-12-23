@@ -131,6 +131,7 @@ pub fn run(args: &[String]) -> i32 {
                 last = pct;
                 eprint!("\rsearching the whole volume: {pct:3}%");
             }
+            true
         });
         if long {
             eprintln!();
@@ -143,7 +144,10 @@ pub fn run(args: &[String]) -> i32 {
             }
         };
         if o.carve {
-            match vol.carve(&mut |done, total| eprint!("\rsearching free space by file signature: {:3}%", done * 100 / total.max(1))) {
+            match vol.carve(&mut |done, total| {
+            eprint!("\rsearching free space by file signature: {:3}%", done * 100 / total.max(1));
+            true
+        }) {
                 Ok(found) => {
                     eprintln!("\n{} file(s) found by signature", found.len());
                     scan.items.extend(found);

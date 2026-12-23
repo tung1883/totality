@@ -137,8 +137,8 @@ fn zip_kind(d: &[u8]) -> &'static str {
     "zip"
 }
 
-/// Searches the free clusters. `progress(done, total)` is in clusters. Hits are listed as deleted files under `$Carved`.
-pub fn carve<S: Source>(src: &mut S, map: &CarveMap, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Vec<Found>> {
+/// Searches the free clusters. `progress(done, total)` is in clusters; it returns false to cancel. Hits are listed as deleted files under `$Carved`.
+pub fn carve<S: Source>(src: &mut S, map: &CarveMap, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Vec<Found>> {
     let mut found: Vec<Found> = Vec::new();
     let end_of_source = src.len();
     let step = (4 * MIB / map.cluster).max(1);
@@ -200,7 +200,9 @@ pub fn carve<S: Source>(src: &mut S, map: &CarveMap, progress: &mut dyn FnMut(u6
             }
         }
         idx += n;
-        progress(idx, map.count);
+        if !progress(idx, map.count) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
     }
     Ok(found)
 }
