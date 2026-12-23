@@ -2316,7 +2316,7 @@ $('#rcGo').onclick = async () => {
     if (!mine(e)) return;
     RC.busy = false; $('#rcScan').disabled = false; $('#rcCancel').style.display = 'none';
     const p = e.payload;
-    if (!p.ok) { rcStatus(p.cancelled ? 'Cancelled.' : ''); if (!p.cancelled) $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
+    if (!p.ok) { rcStatus(p.cancelled ? (p.resumable ? 'Cancelled. Scanning this drive again goes on from here.' : 'Cancelled.') : ''); if (!p.cancelled) $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
     rcStatus(`Found ${p.deleted} deleted file${p.deleted === 1 ? '' : 's'}${p.damaged ? ` (${p.damaged} damaged records skipped)` : ''}.`);
     $('#rcResults').style.display = ''; await rcLoad();
   });

@@ -51,11 +51,21 @@ impl Service {
         self.inner.recover.scans.lock().unwrap().insert(id, entry.clone());
         let svc = self.clone();
         let cancel = entry.lock().unwrap().cancel.clone();
+        // a long APFS scan saves its progress here, so a stopped or crashed scan can go on from where it was
+        let checkpoint = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&source, partition).hash(&mut h);
+            let dir = self.inner.dir.join("recover");
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join(format!("{:016x}.checkpoint", h.finish()))
+        };
         std::thread::spawn(move || {
             let report = |stage: &str, done: u64, total: u64| svc.emit("recover:progress", json!({ "id": id, "stage": stage, "pct": done * 100 / total.max(1) }));
             let run = || -> std::io::Result<Scan> {
                 let mut vol = totality_recover::volume::open_path(&source, partition)?;
                 let kind = vol.kind();
+                vol.set_checkpoint(&checkpoint, std::time::Duration::from_secs(120));
                 report("reading the file records", 0, 1);
                 let mut last = 101;
                 let mut scan = vol.scan(deep, &mut |d, t| {
@@ -92,7 +102,7 @@ impl Service {
                     svc.emit("recover:done", json!({ "id": id, "ok": true, "count": count, "deleted": deleted, "damaged": damaged }));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
-                    svc.emit("recover:done", json!({ "id": id, "ok": false, "cancelled": true, "error": "Scan cancelled." }));
+                    svc.emit("recover:done", json!({ "id": id, "ok": false, "cancelled": true, "resumable": checkpoint.exists(), "error": "Scan cancelled." }));
                 }
                 Err(e) => {
                     let msg = if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(5) { "Windows refused to open it for reading: run Totality as administrator".to_string() } else { e.to_string() };

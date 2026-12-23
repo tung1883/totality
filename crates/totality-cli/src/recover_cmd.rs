@@ -15,6 +15,10 @@ struct Options {
     deep: bool,
     carve: bool,
     resume: bool,
+    types: Option<PathBuf>,
+    checkpoint: Option<PathBuf>,
+    offset: u64,
+    length: u64,
     save_scan: Option<PathBuf>,
     load_scan: Option<PathBuf>,
     filter: Option<String>,
@@ -22,13 +26,20 @@ struct Options {
     out: Option<PathBuf>,
 }
 
+fn parse_number(v: &str) -> Option<u64> {
+    match v.strip_prefix("0x") {
+        Some(h) => u64::from_str_radix(h, 16).ok(),
+        None => v.parse().ok(),
+    }
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut it = args.iter();
     let mode = it.next().cloned().ok_or("say what to do: list or copy")?;
-    if !matches!(mode.as_str(), "list" | "copy" | "image") {
-        return Err(format!("unknown mode '{mode}': use list, copy or image"));
+    if !matches!(mode.as_str(), "list" | "copy" | "image" | "hex" | "map") {
+        return Err(format!("unknown mode '{mode}': use list, copy, image, hex or map"));
     }
-    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, resume: false, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None };
+    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, resume: false, types: None, checkpoint: None, offset: 0, length: 512, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None };
     while let Some(a) = it.next() {
         match a.as_str() {
             "--image" => o.source = it.next().cloned().ok_or("--image needs a path")?,
@@ -41,6 +52,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--deep" => o.deep = true,
             "--carve" => o.carve = true,
             "--resume" => o.resume = true,
+            "--types" => o.types = Some(PathBuf::from(it.next().ok_or("--types needs a file")?)),
+            "--checkpoint" => o.checkpoint = Some(PathBuf::from(it.next().ok_or("--checkpoint needs a file")?)),
+            "--offset" => o.offset = it.next().and_then(|v| parse_number(v)).ok_or("--offset needs a number (decimal or 0x...)")?,
+            "--length" => o.length = it.next().and_then(|v| parse_number(v)).ok_or("--length needs a number (decimal or 0x...)")?,
             "--save-scan" => o.save_scan = Some(PathBuf::from(it.next().ok_or("--save-scan needs a file")?)),
             "--load-scan" => o.load_scan = Some(PathBuf::from(it.next().ok_or("--load-scan needs a file")?)),
             "--filter" => o.filter = Some(it.next().cloned().ok_or("--filter needs text")?.to_lowercase()),
@@ -101,7 +116,7 @@ fn image(o: &Options) -> i32 {
         eprintln!("error: {why}");
         return 2;
     }
-    let mut src = match FileSource::open(&o.source) {
+    let src = match FileSource::open(&o.source) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: cannot open {}: {e}", o.source);
@@ -149,6 +164,38 @@ fn image(o: &Options) -> i32 {
     }
 }
 
+/// `recover hex`: the bytes at a place on the disk, or on the chosen partition.
+fn hex(o: &Options) -> i32 {
+    use totality_recover::source::Source;
+    let mut whole: Box<dyn Source> = match FileSource::open(&o.source) {
+        Ok(s) => Box::new(s),
+        Err(e) => {
+            eprintln!("error: cannot open {}: {e}", o.source);
+            return 1;
+        }
+    };
+    if let Some(n) = o.partition {
+        let mut probe = FileSource::open(&o.source).unwrap();
+        match totality_recover::source::gpt_partitions(&mut probe).into_iter().find(|p| p.index == n) {
+            Some(p) => whole = Box::new(Slice::new(FileSource::open(&o.source).unwrap(), p.offset, p.len)),
+            None => {
+                eprintln!("error: the disk has no partition {n}");
+                return 1;
+            }
+        }
+    }
+    match totality_recover::view::hexdump(&mut *whole, o.offset, o.length) {
+        Ok(t) => {
+            print!("{t}");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let o = match parse(args) {
         Ok(o) => o,
@@ -159,6 +206,9 @@ pub fn run(args: &[String]) -> i32 {
     };
     if o.mode == "image" {
         return image(&o);
+    }
+    if o.mode == "hex" {
+        return hex(&o);
     }
     if let Some(out) = o.out.as_deref() {
         if let Some(why) = totality_recover::safety::same_disk(&o.source, out) {
@@ -174,6 +224,37 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     eprintln!("{} volume", vol.kind());
+    if let Some(file) = &o.checkpoint {
+        vol.set_checkpoint(file, std::time::Duration::from_secs(120));
+    }
+    let types = match &o.types {
+        Some(file) => match std::fs::read_to_string(file).map_err(|e| e.to_string()).and_then(|t| totality_recover::carve::parse_types(&t)) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("error: {}: {e}", file.display());
+                return 2;
+            }
+        },
+        None => Vec::new(),
+    };
+    if o.mode == "map" {
+        if vol.kind() == "APFS" {
+            if let Err(e) = vol.scan(false, &mut |_, _| true) {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        }
+        return match vol.usage() {
+            Ok(map) => {
+                print!("{}", totality_recover::view::usage_map(&map, 64));
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
+    }
     let mut scan = if let Some(file) = &o.load_scan {
         match std::fs::File::open(file).and_then(|f| totality_recover::save::load(std::io::BufReader::new(f))) {
             Ok(s) => {
@@ -207,7 +288,7 @@ pub fn run(args: &[String]) -> i32 {
             }
         };
         if o.carve {
-            match vol.carve(&mut |done, total| {
+            match vol.carve_with(&types, &mut |done, total| {
             eprint!("\rsearching free space by file signature: {:3}%", done * 100 / total.max(1));
             true
         }) {

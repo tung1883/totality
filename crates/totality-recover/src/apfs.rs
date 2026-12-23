@@ -7,11 +7,13 @@
 //! file from its end) is completed from the extent-reference tree, which names the blocks each file owned.
 //! Encrypted volumes are not supported: their files are reported as such.
 use crate::carve::CarveMap;
+use crate::checkpoint::{self, Line};
 use crate::source::Source;
 use crate::{copy_runs, create_new, Data, Found, Rating, Report, Run, Scan};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const ROOT_DIR: u64 = 2;
 const INODE: u64 = 3;
@@ -173,9 +175,46 @@ fn parse_node(block: &[u8], block_no: u64) -> Option<Node> {
     Some(node)
 }
 
+impl Line for Node {
+    fn write(&self, w: &mut dyn Write) -> io::Result<()> {
+        let kids: Vec<String> = self.children.iter().map(|c| c.to_string()).collect();
+        writeln!(w, "N\t{}\t{}\t{}\t{}\t{}\t{}", self.oid, self.xid, self.root as u8, self.subtype, self.block, kids.join(","))?;
+        for r in &self.recs {
+            match r {
+                Rec::Drec { parent, name, child, is_dir } => writeln!(w, "R\tD\t{parent}\t{}\t{child}\t{}", checkpoint::text(name), *is_dir as u8)?,
+                Rec::Inode { id, private, size } => writeln!(w, "R\tI\t{id}\t{private}\t{}", size.map_or(-1i128, |s| s as i128))?,
+                Rec::Extent { owner, logical, len, phys, crypto } => writeln!(w, "R\tE\t{owner}\t{logical}\t{len}\t{phys}\t{crypto}")?,
+                Rec::Owned { phys, len, owner } => writeln!(w, "R\tO\t{phys}\t{len}\t{owner}")?,
+            }
+        }
+        Ok(())
+    }
+
+    fn read_node(f: &[&str]) -> io::Result<Node> {
+        let n = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).ok_or_else(|| bad("bad node line in the checkpoint"));
+        let children = f.get(6).map(|s| s.split(',').filter(|c| !c.is_empty()).filter_map(|c| c.parse().ok()).collect()).unwrap_or_default();
+        Ok(Node { oid: n(1)?, xid: n(2)?, root: n(3)? != 0, subtype: n(4)? as u32, block: n(5)?, children, recs: Vec::new() })
+    }
+
+    fn read_record(&mut self, f: &[&str]) -> io::Result<()> {
+        let n = |i: usize| f.get(i).and_then(|s| s.parse::<u64>().ok()).ok_or_else(|| bad("bad record in the checkpoint"));
+        let rec = match f.get(1).copied() {
+            Some("D") => Rec::Drec { parent: n(2)?, name: checkpoint::untext(f.get(3).copied().unwrap_or("")), child: n(4)?, is_dir: n(5)? != 0 },
+            Some("I") => Rec::Inode { id: n(2)?, private: n(3)?, size: f.get(4).and_then(|s| s.parse::<i128>().ok()).filter(|v| *v >= 0).map(|v| v as u64) },
+            Some("E") => Rec::Extent { owner: n(2)?, logical: n(3)?, len: n(4)?, phys: n(5)?, crypto: n(6)? },
+            Some("O") => Rec::Owned { phys: n(2)?, len: n(3)?, owner: n(4)? },
+            _ => return Err(bad("unknown record in the checkpoint")),
+        };
+        self.recs.push(rec);
+        Ok(())
+    }
+}
+
 pub struct Apfs<S: Source> {
     src: S,
     bs: u64,
+    /// where a long scan saves its progress, and how often (see `with_checkpoint`)
+    checkpoint: Option<(PathBuf, Duration)>,
     /// blocks that live files and live tree nodes use, one bit per block; filled by `scan`, read by `carve_map`
     used: Option<Vec<u8>>,
 }
@@ -191,7 +230,18 @@ impl<S: Source> Apfs<S> {
         if !(4096..=65536).contains(&bs) || !bs.is_power_of_two() {
             return Err(bad("not an APFS container (bad block size)"));
         }
-        Ok(Apfs { src, bs, used: None })
+        Ok(Apfs { src, bs, used: None, checkpoint: None })
+    }
+
+    /// Saves the progress of `scan` to `path` every `every` and when it is stopped; a later scan with the same path goes on from
+    /// there. The file is removed when a scan finishes.
+    pub fn with_checkpoint(mut self, path: impl Into<PathBuf>, every: Duration) -> Self {
+        self.checkpoint = Some((path.into(), every));
+        self
+    }
+
+    pub fn set_checkpoint(&mut self, path: impl Into<PathBuf>, every: Duration) {
+        self.checkpoint = Some((path.into(), every));
     }
 
     pub fn source(&mut self) -> &mut S {
@@ -205,6 +255,16 @@ impl<S: Source> Apfs<S> {
         let mut nodes: Vec<Node> = Vec::new();
         let mut buf = vec![0u8; CHUNK as usize];
         let mut off = 0u64;
+        if let Some((path, _)) = &self.checkpoint {
+            // a checkpoint of this very container: take up where it stopped
+            if let Ok(saved) = checkpoint::load::<Node>(path) {
+                if saved.total == total && saved.block_size == self.bs && saved.position <= total {
+                    off = saved.position;
+                    nodes = saved.nodes;
+                }
+            }
+        }
+        let mut last_save = Instant::now();
         while off < total {
             let n = (CHUNK.min(total - off) as usize) / bs * bs;
             if self.src.read_at(off, &mut buf[..n]).is_ok() {
@@ -220,9 +280,20 @@ impl<S: Source> Apfs<S> {
                 }
             }
             off += n as u64;
-            if !progress(off, total) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            let go_on = progress(off, total);
+            if let Some((path, every)) = &self.checkpoint {
+                if !go_on || last_save.elapsed() >= *every {
+                    // a checkpoint that cannot be written is not worth stopping for
+                    let _ = checkpoint::save(path, off, total, self.bs, &nodes);
+                    last_save = Instant::now();
+                }
             }
+            if !go_on {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+        }
+        if let Some((path, _)) = &self.checkpoint {
+            let _ = std::fs::remove_file(path);
         }
         let (scan, used) = self.assemble(nodes);
         self.used = Some(used);

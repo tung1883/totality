@@ -3,7 +3,7 @@ use crate::exfat::ExFat;
 use crate::fat::Fat;
 use crate::ntfs::Ntfs;
 use crate::apfs::Apfs;
-use crate::carve::{carve, CarveMap};
+use crate::carve::CarveMap;
 use crate::source::{find_volumes, gpt_partitions, FileSource, Partition, Slice, Source};
 use crate::verify::{verify_file, zero_blocks, Verdict};
 use crate::{copy_span, create_new, Data, Found, Report, Scan};
@@ -71,6 +71,23 @@ impl<S: Source> Volume<S> {
         }
     }
 
+    /// Which clusters are in use (see `view::usage_map`). For APFS the volume has to be scanned first.
+    pub fn usage(&mut self) -> io::Result<CarveMap> {
+        match self {
+            Volume::Ntfs(v) => v.carve_map(),
+            Volume::Fat(v) => v.carve_map(),
+            Volume::ExFat(v) => v.carve_map(),
+            Volume::Apfs(v) => v.carve_map(),
+        }
+    }
+
+    /// Where an APFS scan saves its progress (see `Apfs::with_checkpoint`); other file systems scan too fast to need it.
+    pub fn set_checkpoint(&mut self, path: impl Into<std::path::PathBuf>, every: std::time::Duration) {
+        if let Volume::Apfs(v) = self {
+            v.set_checkpoint(path, every);
+        }
+    }
+
     fn source(&mut self) -> &mut S {
         match self {
             Volume::Ntfs(v) => v.source(),
@@ -82,13 +99,18 @@ impl<S: Source> Volume<S> {
 
     /// Looks for files by their first bytes in the clusters the file system calls free.
     pub fn carve(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Vec<Found>> {
+        self.carve_with(&[], progress)
+    }
+
+    /// [`Volume::carve`], also looking for file types the user defined (see `carve::parse_types`).
+    pub fn carve_with(&mut self, types: &[crate::carve::FileType], progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Vec<Found>> {
         let map: CarveMap = match self {
             Volume::Ntfs(v) => v.carve_map()?,
             Volume::Fat(v) => v.carve_map()?,
             Volume::ExFat(v) => v.carve_map()?,
             Volume::Apfs(v) => v.carve_map()?,
         };
-        carve(self.source(), &map, progress)
+        crate::carve::carve_with(self.source(), &map, types, progress)
     }
 
     /// Copies one file to `dest` (which must not exist), then looks inside the copy.

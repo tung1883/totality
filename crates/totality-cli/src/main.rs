@@ -26,8 +26,12 @@ const USAGE: &str = "usage:
   totality-cli search <source> QUERY...                  index the volume and search it (words, \"phrase\", ext:, size:, date:, folder:, file:)
   totality-cli search --pipe [--json] [--limit N] [--scope everywhere|pc|mac] [--sort name|path|size|date|ext] [--desc] QUERY...
                                                    ask a RUNNING Totality (all PC drives and Mac disks it indexes); exit 0 results, 1 none, 2 Totality not running
-  totality-cli recover list|copy (--image PATH | --disk N) [--partition P] [--deep] [--carve] [--save-scan FILE | --load-scan FILE] [--all] [--filter TEXT] [--rating intact,likely,partly,overwritten,unknown] [--out DIR]
+  totality-cli recover list|copy (--image PATH | --disk N) [--partition P] [--deep] [--carve] [--types FILE] [--checkpoint FILE] [--save-scan FILE | --load-scan FILE] [--all] [--filter TEXT] [--rating intact,likely,partly,overwritten,unknown] [--out DIR]
                                                    lists deleted files of an NTFS volume with a rating of how much is still there, or copies them to DIR (never writes to the source)
+  totality-cli recover hex (--image PATH | --disk N) [--partition P] [--offset N] [--length N]
+                                                   shows the bytes at a place (numbers decimal or 0x...), read-only
+  totality-cli recover map (--image PATH | --disk N) [--partition P] [--deep]
+                                                   shows which parts of the volume are in use
   totality-cli recover image (--image PATH | --disk N) [--partition P] --out FILE [--resume]
                                                    copies a disk or partition into an image file, reading around damage: unreadable sectors become zeros and are listed in FILE.bad.txt; --resume continues a stopped copy
   totality-cli ntfs-compare <drive>                    scan a PC drive from its NTFS file table and by walking, then compare (administrator shell)

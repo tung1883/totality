@@ -5,6 +5,7 @@
 //! checked.
 pub mod apfs;
 pub mod carve;
+pub(crate) mod checkpoint;
 pub mod exfat;
 pub mod fat;
 pub mod image;
@@ -13,6 +14,7 @@ pub mod safety;
 pub mod save;
 pub mod source;
 pub mod verify;
+pub mod view;
 pub mod volume;
 
 use std::path::Path;

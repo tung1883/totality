@@ -271,3 +271,47 @@ fn apfs_signature_search() {
     eprintln!("apfs-carve: {} found by signature, {} of {} files matched", found.len(), matched.len(), want.len());
     assert_eq!(matched.len(), want.len(), "files that the signature search missed: {:?}", want.keys().filter(|p| !matched.contains(*p)).collect::<Vec<_>>());
 }
+
+/// A scan that is stopped saves a checkpoint, and the next run goes on from there and ends with the same list as an
+/// uninterrupted scan.
+#[test]
+fn an_apfs_scan_resumes_from_its_checkpoint() {
+    use std::time::Duration;
+    use totality_recover::apfs::Apfs;
+    let Some((img, _)) = lab("apfs-delete") else { return };
+    let list = |scan: totality_recover::Scan| {
+        let mut v: Vec<String> = scan.items.iter().map(|f| format!("{}|{}|{}|{}", f.path, f.deleted, f.size, f.rating.word())).collect();
+        v.sort();
+        v
+    };
+    let whole = || {
+        let s = FileSource::open(&img).unwrap();
+        let l = totality_recover::source::Source::len(&s);
+        Slice::new(s, 0, l)
+    };
+    let baseline = list(Apfs::open(whole()).unwrap().scan(&mut |_, _| true).unwrap());
+
+    let ckpt = std::env::temp_dir().join(format!("totality-ckpt-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&ckpt);
+    let mut first = Apfs::open(whole()).unwrap().with_checkpoint(&ckpt, Duration::ZERO);
+    let (mut calls, mut stopped_at) = (0, 0);
+    let err = first.scan(&mut |done, _| {
+        calls += 1;
+        stopped_at = done;
+        calls < 40
+    });
+    assert_eq!(err.err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
+    assert!(ckpt.exists(), "no checkpoint was saved when the scan was stopped");
+
+    let mut second = Apfs::open(whole()).unwrap().with_checkpoint(&ckpt, Duration::from_secs(3600));
+    let mut first_seen = None;
+    let resumed = second
+        .scan(&mut |done, _| {
+            first_seen.get_or_insert(done);
+            true
+        })
+        .unwrap();
+    assert!(first_seen.unwrap() > stopped_at, "the resumed scan started again from the beginning ({:?} vs {stopped_at})", first_seen);
+    assert_eq!(list(resumed), baseline, "the resumed scan found something different");
+    assert!(!ckpt.exists(), "the checkpoint was not removed when the scan finished");
+}
