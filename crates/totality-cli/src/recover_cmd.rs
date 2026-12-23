@@ -35,6 +35,8 @@ struct Options {
     data_offset: u64,
     /// use the Nth volume of `recover volumes` (1 is the best) instead of the first that opens
     volume: Option<usize>,
+    /// APFS: look at the volume as it was after this transaction (see `recover versions`)
+    version: Option<u64>,
     /// `sectors`: how to list, which ranges, which unreadable stretches to intersect with
     bytes_unit: bool,
     sector_size: u64,
@@ -55,10 +57,10 @@ fn parse_number(v: &str) -> Option<u64> {
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut it = args.iter();
     let mode = it.next().cloned().ok_or("say what to do: list or copy")?;
-    if !matches!(mode.as_str(), "list" | "copy" | "image" | "hex" | "map" | "raid-detect" | "volumes" | "sectors") {
-        return Err(format!("unknown mode '{mode}': use list, copy, sectors, volumes, image, hex, map or raid-detect"));
+    if !matches!(mode.as_str(), "list" | "copy" | "image" | "hex" | "map" | "raid-detect" | "volumes" | "sectors" | "versions") {
+        return Err(format!("unknown mode '{mode}': use list, copy, sectors, volumes, versions, image, hex, map or raid-detect"));
     }
-    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, resume: false, types: None, checkpoint: None, offset: 0, length: 512, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None, raid: None, stripe: 64 << 10, layout: Layout::Raid5LeftSymmetric, order: None, delay: 1, data_offset: 0, volume: None, bytes_unit: false, sector_size: 512, ranges: None, bad_log: None, csv: false, fat: FatTable::Auto };
+    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, resume: false, types: None, checkpoint: None, offset: 0, length: 512, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None, raid: None, stripe: 64 << 10, layout: Layout::Raid5LeftSymmetric, order: None, delay: 1, data_offset: 0, volume: None, version: None, bytes_unit: false, sector_size: 512, ranges: None, bad_log: None, csv: false, fat: FatTable::Auto };
     while let Some(a) = it.next() {
         match a.as_str() {
             "--raid" => o.raid = Some(it.next().ok_or("--raid needs the disks, separated by commas ('-' for a missing one)")?.split(',').map(|p| (p != "-").then(|| p.to_string())).collect()),
@@ -87,6 +89,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--order" => o.order = Some(it.next().ok_or("--order needs numbers such as 2,0,1")?.split(',').map(|n| n.parse().map_err(|_| format!("'{n}' is not a disk number"))).collect::<Result<_, _>>()?),
             "--volume" => o.volume = Some(it.next().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).ok_or("--volume needs the number of a volume from `recover volumes`, 1 or more")?),
+            "--version" => o.version = Some(it.next().and_then(|v| v.parse().ok()).ok_or("--version needs a transaction number from `recover versions`")?),
             "--unit" => match it.next().map(|s| s.as_str()) {
                 Some("sectors") => o.bytes_unit = false,
                 Some("bytes") => o.bytes_unit = true,
@@ -277,6 +280,34 @@ fn hex(o: &Options) -> i32 {
             1
         }
     }
+}
+
+/// `recover versions`: the states an APFS volume was in, newest first, with how many files each lists.
+fn versions(vol: &mut Volume) -> i32 {
+    if vol.kind() != "APFS" {
+        eprintln!("only APFS keeps earlier states of its file tree to look at; this is {}", vol.kind());
+        return 1;
+    }
+    let list = match vol.versions(&mut |_, _| true) {
+        Ok(l) if !l.is_empty() => l,
+        Ok(_) => {
+            eprintln!("no earlier states found");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    println!("{:>12}  {:>7}  {:>7}", "transaction", "files", "folders");
+    for &x in list.iter().take(30) {
+        match vol.scan_at(x, &mut |_, _| true) {
+            Ok(s) => println!("{x:>12}  {:>7}  {:>7}", s.items.iter().filter(|f| !f.is_dir && !f.deleted).count(), s.items.iter().filter(|f| f.is_dir && !f.deleted).count()),
+            Err(e) => println!("{x:>12}  ({e})"),
+        }
+    }
+    eprintln!("use --version TRANSACTION with list, copy or sectors to work on one of these states");
+    0
 }
 
 /// `recover volumes`: what is on the disk and how good each volume looks.
@@ -518,6 +549,9 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     eprintln!("{} volume", vol.kind());
+    if o.mode == "versions" {
+        return versions(&mut vol);
+    }
     if let Err(e) = vol.set_fat_table(o.fat) {
         eprintln!("error: {e}");
         return 2;
@@ -570,14 +604,18 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         let long = o.deep || vol.kind() == "APFS";
         let mut last = 101;
-        let result = vol.scan(o.deep, &mut |done, total| {
+        let mut report = |done: u64, total: u64| {
             let pct = done * 100 / total.max(1);
             if long && pct != last {
                 last = pct;
                 eprint!("\rsearching the whole volume: {pct:3}%");
             }
             true
-        });
+        };
+        let result = match o.version {
+            Some(x) => vol.scan_at(x, &mut report),
+            None => vol.scan(o.deep, &mut report),
+        };
         if long {
             eprintln!();
         }

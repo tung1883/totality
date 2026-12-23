@@ -158,6 +158,34 @@ impl<S: Source> Volume<S> {
         }
     }
 
+    /// APFS only: the transactions the volume's file tree was written after, newest first (empty for other file systems). Scans the volume first when
+    /// that has not been done.
+    pub fn versions(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Vec<u64>> {
+        match self {
+            Volume::Apfs(v) => {
+                if v.versions().is_empty() {
+                    v.scan(progress)?;
+                }
+                Ok(v.versions())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// APFS only: the volume as it was after the transaction `xid` (see [`Volume::versions`]); files deleted since are live again as far as the
+    /// tree nodes that listed them survive.
+    pub fn scan_at(&mut self, xid: u64, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
+        match self {
+            Volume::Apfs(v) => {
+                if v.versions().is_empty() {
+                    v.scan(progress)?;
+                }
+                v.scan_at(xid)
+            }
+            _ => Err(io::Error::new(io::ErrorKind::Unsupported, "only APFS keeps earlier states of the file tree to look at")),
+        }
+    }
+
     /// Where a long scan saves its progress: the APFS scan and the whole-volume search of NTFS. The others are too fast to need it.
     pub fn set_checkpoint(&mut self, path: impl Into<std::path::PathBuf>, every: std::time::Duration) {
         match self {

@@ -24,7 +24,7 @@ programs can do, not of how well: the lab (`tools/lab/COMPARE.md`) is where resu
 |---|---|---|---|
 | Quick listing of deleted entries | yes | yes | yes |
 | Whole-disk scan, jumping order, resumable log | yes (confirmed in the decompile) | "deep scan" | yes: jumping order, checkpoint for NTFS and APFS, the next piece read ahead while the last is parsed |
-| Several "volume versions" with quality columns | yes | no | **volumes found on a disk are ranked by a quality measure** (`recover volumes`, `--volume N`); **no per-version view of one volume** (APFS keeps older trees merged into one listing, not as separate versions) |
+| Several "volume versions" with quality columns | yes | no | **volumes found on a disk are ranked by a quality measure** (`recover volumes`, `--volume N`); **APFS: the earlier states of a volume** (`recover versions`, `--version N`: files deleted since are live again as far as their tree nodes survive). Other file systems keep one state. |
 | NTFS `BAAD` records, `INDX` blocks | yes (confirmed) | no | yes, **including names left in the slack of index blocks** |
 | NTFS `$LogFile` | yes (option) | no | **images of file records and index pages found inside it** (not read as a log: no replay) |
 | NTFS shifted MFT records, extra found, technical records | yes (options) | no | partly (the whole-volume search finds shifted records); no option set |

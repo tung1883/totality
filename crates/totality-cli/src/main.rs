@@ -34,6 +34,8 @@ const USAGE: &str = "usage:
                                                    the same on a RAID set made of disk images or disks ('-' for a missing disk)
   totality-cli recover volumes (--image PATH | --disk N) [--deep]
                                                    lists the volumes on a disk with how good each looks (files found, how many sampled files come out whole); --volume N picks one in the other commands
+  totality-cli recover versions (--image PATH | --disk N)
+                                                   APFS: the earlier states of the volume (a transaction number each, with its file count); --version N with list, copy or sectors works on one
   totality-cli recover sectors (--image PATH | --disk N | --raid ...) [--volume N] [--all] [--filter TEXT] [--unit sectors|bytes] [--sector-size 512] [--ranges A-B,...] [--bad-log FILE.bad.txt] [--format text|csv]
                                                    where each file lies on the disk: for a partial clone, or only the files touching some sectors or the unreadable stretches of an image copy
   totality-cli recover raid-detect --raid DISK,DISK,...

@@ -62,6 +62,7 @@ enum Rec {
     Owned { phys: u64, len: u64, owner: u64 },
 }
 
+#[derive(Clone)]
 struct Node {
     oid: u64,
     xid: u64,
@@ -217,6 +218,8 @@ pub struct Apfs<S: Source> {
     checkpoint: Option<(PathBuf, Duration)>,
     /// blocks that live files and live tree nodes use, one bit per block; filled by `scan`, read by `carve_map`
     used: Option<Vec<u8>>,
+    /// every tree node the last `scan` found, kept so that the volume can be looked at as of an earlier transaction without reading the disk again
+    nodes: Vec<Node>,
 }
 
 impl<S: Source> Apfs<S> {
@@ -230,7 +233,7 @@ impl<S: Source> Apfs<S> {
         if !(4096..=65536).contains(&bs) || !bs.is_power_of_two() {
             return Err(bad("not an APFS container (bad block size)"));
         }
-        Ok(Apfs { src, bs, used: None, checkpoint: None })
+        Ok(Apfs { src, bs, used: None, checkpoint: None, nodes: Vec::new() })
     }
 
     /// Saves the progress of `scan` to `path` every `every` and when it is stopped; a later scan with the same path goes on from
@@ -299,7 +302,29 @@ impl<S: Source> Apfs<S> {
         if let Some((path, _)) = &self.checkpoint {
             let _ = std::fs::remove_file(path);
         }
-        let (scan, used) = self.assemble(nodes);
+        let (scan, used) = self.assemble(&nodes);
+        self.nodes = nodes;
+        self.used = Some(used);
+        Ok(scan)
+    }
+
+    /// The transactions after which the file tree was written, newest first: each is a state the volume was in, and still can be looked at while
+    /// the nodes of it have not been reused. Known after `scan`.
+    pub fn versions(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.nodes.iter().filter(|n| n.subtype == FS_TREE && n.root).map(|n| n.xid).collect();
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        v.dedup();
+        v
+    }
+
+    /// The volume as it was after transaction `xid`: what a scan lists when only the tree nodes written up to then are looked at, so the files
+    /// deleted later are live again (as far as their nodes survive). Needs a `scan` first, which reads the disk; this does not.
+    pub fn scan_at(&mut self, xid: u64) -> io::Result<Scan> {
+        if self.nodes.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "scan the volume first"));
+        }
+        let kept: Vec<Node> = self.nodes.iter().filter(|n| n.xid <= xid).cloned().collect();
+        let (scan, used) = self.assemble(&kept);
         self.used = Some(used);
         Ok(scan)
     }
@@ -310,7 +335,7 @@ impl<S: Source> Apfs<S> {
         Ok(CarveMap { start: 0, cluster: self.bs, count: self.src.len() / self.bs, used })
     }
 
-    fn assemble(&self, nodes: Vec<Node>) -> (Scan, Vec<u8>) {
+    fn assemble(&self, nodes: &[Node]) -> (Scan, Vec<u8>) {
         let bs = self.bs;
         // every version of every tree object, newest first
         let mut versions: HashMap<(u32, u64), Vec<usize>> = HashMap::new();
@@ -374,7 +399,7 @@ impl<S: Source> Apfs<S> {
         let mut extents: HashMap<u64, ExtentMap> = HashMap::new();
         let mut owned: HashMap<u64, HashMap<u64, (u64, u64)>> = HashMap::new(); // owner -> phys -> (xid, len)
         let mut drecs: HashMap<DrecKey, (u64, bool)> = HashMap::new();
-        for n in &nodes {
+        for n in nodes {
             for r in &n.recs {
                 match r {
                     Rec::Inode { id, .. } => {

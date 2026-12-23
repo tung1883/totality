@@ -373,3 +373,31 @@ fn sector_lists_hold_what_recovery_writes() {
         assert!(same_as_original > 0 || name == "fat32-frag", "{name}: no sector list held an original file");
     }
 }
+
+/// An APFS volume can be looked at as it was after an earlier transaction: before the folder was deleted its files were live.
+#[test]
+fn apfs_earlier_versions_show_the_deleted_files_as_live() {
+    let Some((img, deleted)) = lab("apfs-delete") else { return };
+    let want = expected(&deleted);
+    let mut vol = Volume::open(|| FileSource::open(&img).map(|s| {
+        let len = totality_recover::source::Source::len(&s);
+        Slice::new(s, 0, len)
+    }))
+    .unwrap();
+    let now = vol.scan(false, &mut |_, _| true).unwrap();
+    let gone_now = now.items.iter().filter(|f| f.deleted && !f.is_dir && want.contains_key(&f.path)).count();
+    assert!(gone_now > 0);
+    let versions = vol.versions(&mut |_, _| true).unwrap();
+    assert!(versions.len() >= 2, "an APFS volume that was written to has several states: {versions:?}");
+    // some earlier state has them live: the files that were deleted are listed, not deleted, with the same bytes
+    let mut best = 0;
+    for &x in &versions {
+        let s = vol.scan_at(x, &mut |_, _| true).unwrap();
+        best = best.max(s.items.iter().filter(|f| !f.deleted && !f.is_dir && want.contains_key(&f.path)).count());
+    }
+    eprintln!("apfs-delete: {gone_now} files deleted now; in the best earlier state {best} of them are live; {} states", versions.len());
+    assert!(best >= gone_now, "an earlier state must show every deleted file as live ({best} of {gone_now})");
+    // and the state before the first of the newest ones is a plain listing too: no state shows more deleted files than exist
+    let oldest = vol.scan_at(*versions.last().unwrap(), &mut |_, _| true).unwrap();
+    assert!(oldest.items.len() <= now.items.len() + gone_now);
+}
