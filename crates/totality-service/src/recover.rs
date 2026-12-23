@@ -47,6 +47,8 @@ pub struct ScanOptions {
     pub fat: Option<String>,
     /// the volume lies on a RAID set (then `source` is only a label)
     pub raid: Option<RaidOptions>,
+    /// NTFS: also list alternate data streams (`file:stream`)
+    pub streams: Option<bool>,
     /// file types for the signature search, in the text format of `recover make-type` (one per line)
     pub types: Option<String>,
 }
@@ -81,6 +83,7 @@ fn open_with(source: &str, partition: Option<usize>, o: &ScanOptions) -> std::io
     } else {
         totality_recover::volume::open_path_based(source, partition)?
     };
+    vol.set_streams(o.streams.unwrap_or(false));
     if let Some(f) = &o.fat {
         let which = match f.as_str() {
             "1" => FatTable::First,

@@ -57,9 +57,9 @@ programs can do, not of how well: the lab (`tools/lab/COMPARE.md`) is where resu
 |---|---|---|---|
 | Destination on the same disk as the source | warns | warns | **refuses** (`safety.rs`) |
 | Sector list of a file's fragments | yes (also HTML lists) | no | **yes** (`recover sectors`: sectors or bytes, text or CSV, only inside given ranges, only files touching the unreadable stretches of an image's `.bad.txt`); no HTML |
-| NTFS alternate data streams | Pro | no | **no** |
+| NTFS alternate data streams | Pro | no | **yes** (`--streams`, listed as `file:stream`; off by default because most downloads carry a tiny `Zone.Identifier`) |
 | Partition table search and restore | yes | no | searches (GPT, boot sectors, ext/HFS+/btrfs by structure); never writes, by design |
-| Imaging a failing disk | log, resume, several passes, reverse copy | image to VHD | log, resume, narrowed bad sectors; **no reverse or several passes** |
+| Imaging a failing disk | log, resume, several passes, reverse copy | image to VHD | log, resume, narrowed bad sectors, `--passes N`, `--reverse` (a solid bad zone is skipped in the first pass and retried sector by sector later) |
 | Disk editor with templates, cluster map | yes | no | text hex view and usage map only |
 | Secure delete (wipe) | fill sectors | yes | not in scope |
 | iPod drives | no | yes | not in scope |
@@ -77,7 +77,7 @@ usage map (`recover hex`, `recover map`), and saving and loading a scan to a fil
 Ahead: ratings that never claim more than was checked, a content check on every recovered file, no writes to the source (and a refusal
 to write to the same disk), btrfs/ext/HFS+/APFS older-copy recovery, bad sectors narrowed to the sector, RAID read errors rebuilt from parity.
 
-Still behind: ReFS, UDF on rewritable media (above), mbox, NTFS alternate streams, joining fragments in the signature search, reverse and multi-pass imaging,
+Still behind: ReFS, UDF on rewritable media (above), mbox, joining fragments in the signature search,
 the disk editor, E01 images, arbitrary custom RAID striping.
 
 What was verified on real (Windows- or macOS-made) volumes and what only on synthetic ones is listed in `docs/development.md` (Tests).

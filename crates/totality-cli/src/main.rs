@@ -48,8 +48,9 @@ const USAGE: &str = "usage:
                                                    shows the bytes at a place (numbers decimal or 0x...), read-only
   totality-cli recover map (--image PATH | --disk N) [--partition P] [--deep]
                                                    shows which parts of the volume are in use
-  totality-cli recover image (--image PATH | --disk N) [--partition P] --out FILE [--resume]
-                                                   copies a disk or partition into an image file, reading around damage: unreadable sectors become zeros and are listed in FILE.bad.txt; --resume continues a stopped copy
+  totality-cli recover scan|recover ... --streams: NTFS also lists alternate data streams as file:stream
+  totality-cli recover image (--image PATH | --disk N) [--partition P] --out FILE [--resume | --passes N [--reverse]]
+                                                   copies a disk or partition into an image file, reading around damage: unreadable sectors become zeros and are listed in FILE.bad.txt; --resume continues a stopped copy; --passes N goes over a failing drive N times (bad stretches are left for the later passes, which retry them more often), --reverse reads from the end of the disk and then against the direction of the pass before
   totality-cli ntfs-compare <drive>                    scan a PC drive from its NTFS file table and by walking, then compare (administrator shell)
 <source> is --image PATH or --disk N [--partition P]; disks need an elevated shell.";
 

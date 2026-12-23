@@ -33,6 +33,11 @@ struct Options {
     order: Option<Vec<usize>>,
     delay: u64,
     data_offset: u64,
+    /// `image`: how many times the disk is gone over, and whether it is read from its end
+    passes: u32,
+    reverse: bool,
+    /// NTFS: list alternate data streams too
+    streams: bool,
     /// use the Nth volume of `recover volumes` (1 is the best) instead of the first that opens
     volume: Option<usize>,
     /// APFS: look at the volume as it was after this transaction (see `recover versions`)
@@ -60,7 +65,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if !matches!(mode.as_str(), "list" | "copy" | "image" | "hex" | "map" | "raid-detect" | "volumes" | "sectors" | "versions") {
         return Err(format!("unknown mode '{mode}': use list, copy, sectors, volumes, versions, image, hex, map or raid-detect"));
     }
-    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, resume: false, types: None, checkpoint: None, offset: 0, length: 512, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None, raid: None, stripe: 64 << 10, layout: Layout::Raid5LeftSymmetric, order: None, delay: 1, data_offset: 0, volume: None, version: None, bytes_unit: false, sector_size: 512, ranges: None, bad_log: None, csv: false, fat: FatTable::Auto };
+    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, resume: false, types: None, checkpoint: None, offset: 0, length: 512, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None, raid: None, stripe: 64 << 10, layout: Layout::Raid5LeftSymmetric, order: None, delay: 1, data_offset: 0, passes: 1, reverse: false, streams: false, volume: None, version: None, bytes_unit: false, sector_size: 512, ranges: None, bad_log: None, csv: false, fat: FatTable::Auto };
     while let Some(a) = it.next() {
         match a.as_str() {
             "--raid" => o.raid = Some(it.next().ok_or("--raid needs the disks, separated by commas ('-' for a missing one)")?.split(',').map(|p| (p != "-").then(|| p.to_string())).collect()),
@@ -88,6 +93,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 o.data_offset = num.parse::<u64>().map_err(|_| format!("'{v}' is not a size"))? * mult;
             }
             "--order" => o.order = Some(it.next().ok_or("--order needs numbers such as 2,0,1")?.split(',').map(|n| n.parse().map_err(|_| format!("'{n}' is not a disk number"))).collect::<Result<_, _>>()?),
+            "--passes" => o.passes = it.next().and_then(|v| v.parse().ok()).filter(|&n| (1..=20).contains(&n)).ok_or("--passes is a number from 1 to 20")?,
+            "--reverse" => o.reverse = true,
+            "--streams" => o.streams = true,
             "--volume" => o.volume = Some(it.next().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).ok_or("--volume needs the number of a volume from `recover volumes`, 1 or more")?),
             "--version" => o.version = Some(it.next().and_then(|v| v.parse().ok()).ok_or("--version needs a transaction number from `recover versions`")?),
             "--unit" => match it.next().map(|s| s.as_str()) {
@@ -222,7 +230,7 @@ fn image(o: &Options) -> i32 {
         }
     }
     let mut last = 101;
-    let result = totality_recover::image::copy_image(&mut *whole, out, o.resume, &mut |done, total| {
+    let result = totality_recover::image::copy_image_with(&mut *whole, out, o.resume, totality_recover::image::ImageOptions { passes: o.passes, reverse: o.reverse }, &mut |done, total| {
         let pct = done * 100 / total.max(1);
         if pct != last {
             last = pct;
@@ -552,6 +560,7 @@ pub fn run(args: &[String]) -> i32 {
     if o.mode == "versions" {
         return versions(&mut vol);
     }
+    vol.set_streams(o.streams);
     if let Err(e) = vol.set_fat_table(o.fat) {
         eprintln!("error: {e}");
         return 2;

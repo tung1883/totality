@@ -169,6 +169,8 @@ struct Parsed {
     mtime: i64,
     data: Data,
     note: String,
+    /// named data streams (alternate data streams): name, data, size; read only when the scan was asked for them
+    streams: Vec<(String, Data, u64)>,
 }
 
 pub struct Ntfs<S: Source> {
@@ -182,6 +184,8 @@ pub struct Ntfs<S: Source> {
     mft_bitmap: Vec<u8>,
     /// where the whole-volume search saves its progress, and how often (see `set_checkpoint`)
     checkpoint: Option<(std::path::PathBuf, std::time::Duration)>,
+    /// also list the alternate data streams of files (`file.txt:stream`)
+    streams: bool,
 }
 
 impl<S: Source> Ntfs<S> {
@@ -217,7 +221,7 @@ impl<S: Source> Ntfs<S> {
         if !(1024..=65536).contains(&record_size) || total_clusters == 0 || mft_lcn >= total_clusters {
             return Err(bad("bad NTFS boot sector values"));
         }
-        let mut vol = Ntfs { src, cluster, record_size, total_clusters, mft_runs: Vec::new(), mft_len: 0, mft_bitmap: Vec::new(), checkpoint: None };
+        let mut vol = Ntfs { src, cluster, record_size, total_clusters, mft_runs: Vec::new(), mft_len: 0, mft_bitmap: Vec::new(), checkpoint: None, streams: false };
         // record 0 describes the file table itself
         let mut rec = vec![0u8; record_size];
         vol.src.read_at(mft_lcn * cluster, &mut rec)?;
@@ -251,6 +255,11 @@ impl<S: Source> Ntfs<S> {
     pub fn carve_map(&mut self) -> io::Result<CarveMap> {
         let used = self.bitmap()?;
         Ok(CarveMap { start: 0, cluster: self.cluster, count: self.total_clusters, used })
+    }
+
+    /// List the alternate data streams of files too, as `file.txt:stream`. Off by default: nearly every downloaded file has a tiny `Zone.Identifier` one.
+    pub fn set_streams(&mut self, on: bool) {
+        self.streams = on;
     }
 
     pub fn source(&mut self) -> &mut S {
@@ -299,6 +308,7 @@ impl<S: Source> Ntfs<S> {
         let (mut mtime, mut size) = (0i64, 0u64);
         let mut data = Data::None;
         let mut note = String::new();
+        let mut streams: Vec<(String, Data, u64)> = Vec::new();
         let list = attrs(rec);
         let has_list = list.iter().any(|a| a.ty == ATTR_LIST);
         for a in &list {
@@ -321,6 +331,28 @@ impl<S: Source> Ntfs<S> {
                     };
                     if name.as_ref().is_none_or(|n| rank(ns) < rank(n.0)) {
                         name = Some((ns, parent & 0x0000_FFFF_FFFF_FFFF, (parent >> 48) as u16, text));
+                    }
+                }
+                DATA if a.name_len != 0 => {
+                    let off = u16_at(a.raw, 0x0A)? as usize;
+                    let units: Vec<u16> = (0..a.name_len as usize).map(|i| u16_at(a.raw, off + i * 2)).collect::<io::Result<_>>()?;
+                    let name = String::from_utf16_lossy(&units);
+                    if a.nonres {
+                        if a.flags & 0x4001 != 0 {
+                            streams.push((name, Data::Unsupported("a compressed or encrypted stream"), u64_at(a.raw, 0x30)?));
+                        } else {
+                            let first = u16_at(a.raw, 0x20)? as usize;
+                            let d = match parse_runs(a.raw.get(first..).unwrap_or(&[]), u64_at(a.raw, 0x10)?, self.total_clusters) {
+                                Ok(runs) => Data::Runs(runs),
+                                Err(_) => Data::Unsupported("damaged list of data runs"),
+                            };
+                            streams.push((name, d, u64_at(a.raw, 0x30)?));
+                        }
+                    } else {
+                        let (len, voff) = (u32_at(a.raw, 0x10)? as usize, u16_at(a.raw, 0x14)? as usize);
+                        if let Some(b) = a.raw.get(voff..voff + len) {
+                            streams.push((name, Data::Resident(b.to_vec()), len as u64));
+                        }
                     }
                 }
                 DATA if a.name_len == 0 && !matches!(data, Data::Unsupported(_)) => {
@@ -365,7 +397,7 @@ impl<S: Source> Ntfs<S> {
                 _ => {}
             }
         }
-        Ok(Parsed { number, seq, lsn: u64_at(rec, 8)?, stray: false, repaired: false, from_log: false, in_use: flags & 1 != 0, is_dir: flags & 2 != 0, base, name: name.map(|n| (n.1, n.2, n.3)), has_list, size, mtime, data, note })
+        Ok(Parsed { number, seq, lsn: u64_at(rec, 8)?, stray: false, repaired: false, from_log: false, in_use: flags & 1 != 0, is_dir: flags & 2 != 0, base, name: name.map(|n| (n.1, n.2, n.3)), has_list, size, mtime, data, note, streams })
     }
 
     /// The cluster bitmap: bit set means in use.
@@ -552,7 +584,8 @@ impl<S: Source> Ntfs<S> {
             }
             let Some((_, _, name)) = &p.name else { continue };
             let path = self.path_of(p, &parsed, &by_number);
-            let (rating, mut note) = match &p.data {
+            let rate = |data: &Data| -> (Rating, String) {
+                match data {
                 Data::None | Data::Resident(_) | Data::Span { .. } => (Rating::Intact, String::new()),
                 Data::Unsupported(why) => (Rating::Unknown, why.to_string()),
                 // a file the table still lists keeps its clusters: that they are all in use says nothing about it
@@ -575,7 +608,9 @@ impl<S: Source> Ntfs<S> {
                     let note = if taken > 0 { format!("{taken} of {total} clusters are in use now") } else { String::new() };
                     (r, note)
                 }
+            }
             };
+            let (rating, mut note) = rate(&p.data);
             if note.is_empty() {
                 note = p.note.clone();
             }
@@ -585,6 +620,13 @@ impl<S: Source> Ntfs<S> {
             }
             if p.repaired {
                 note = format!("the file's record failed its check values or is marked damaged, and was read anyway{}{}", if note.is_empty() { "" } else { "; " }, note);
+            }
+            if self.streams {
+                for (sname, sdata, ssize) in &p.streams {
+                    let (srating, mut snote) = rate(sdata);
+                    snote = format!("an alternate data stream of {name}{}{}", if snote.is_empty() { "" } else { "; " }, snote);
+                    items.push(Found { id: p.number, path: format!("{path}:{sname}"), name: format!("{name}:{sname}"), size: *ssize, mtime: p.mtime, is_dir: false, deleted: !p.in_use || p.stray, rating: if p.repaired && srating == Rating::Intact { Rating::Likely } else { srating }, note: snote, data: sdata.clone() });
+                }
             }
             items.push(Found { id: p.number, path, name: name.clone(), size: p.size, mtime: p.mtime, is_dir: p.is_dir, deleted: !p.in_use || p.stray, rating, note, data: p.data.clone() });
         }

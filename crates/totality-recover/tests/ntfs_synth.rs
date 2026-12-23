@@ -909,3 +909,77 @@ fn a_record_that_lies_where_another_number_belongs_is_not_listed() {
     assert_eq!(scan.items.iter().filter(|f| f.name == "real.txt").count(), 1, "listed once, at its own number");
     assert!(scan.damaged_records >= 1, "the copy counts as damaged");
 }
+
+// ---- alternate data streams ----
+
+#[test]
+fn streams_are_listed_only_when_asked_for_and_come_back_whole() {
+    let mut im = NtfsImage::new();
+    let d = im.add_dir(5, "docs");
+    let f = im.add_file(d, "a.txt", b"main data");
+    im.add_stream(f, "Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=3\r\n");
+    let big = body(9000, 6);
+    im.add_stream(f, "big", &big);
+    let mut v = Ntfs::open(im.source()).unwrap();
+    let off = v.scan().unwrap();
+    assert!(off.items.iter().all(|x| !x.name.contains(':')), "streams are off by default");
+    v.set_streams(true);
+    let on = v.scan().unwrap();
+    let small = find(&on.items, "docs/a.txt:Zone.Identifier").clone();
+    assert_eq!((small.size, small.deleted, small.rating), (26, false, Rating::Intact));
+    assert!(small.note.contains("alternate data stream"));
+    let long = find(&on.items, "docs/a.txt:big").clone();
+    assert_eq!(long.size, 9000);
+    assert_eq!(recover_to_bytes(&mut v, &small).0, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+    assert!(recover_to_bytes(&mut v, &long).0 == big);
+    // the file itself is unchanged by having streams
+    assert_eq!(recover_to_bytes(&mut v, find(&on.items, "docs/a.txt")).0, b"main data");
+    assert_eq!(on.items.len(), off.items.len() + 2);
+}
+
+#[test]
+fn the_streams_of_a_deleted_file_are_deleted_too() {
+    let mut im = NtfsImage::new();
+    let f = im.add_file(5, "gone.txt", b"x");
+    let big = body(7000, 2);
+    im.add_stream(f, "meta", &big);
+    im.delete(f);
+    let mut v = Ntfs::open(im.source()).unwrap();
+    v.set_streams(true);
+    let scan = v.scan().unwrap();
+    let s = find(&scan.items, "gone.txt:meta").clone();
+    assert!(s.deleted);
+    assert_eq!(s.rating, Rating::Intact, "{}", s.note);
+    assert!(recover_to_bytes(&mut v, &s).0 == big);
+}
+
+#[test]
+fn streams_are_found_through_the_common_door() {
+    use totality_recover::volume::Volume;
+    let mut im = NtfsImage::new();
+    let f = im.add_file(5, "a.txt", b"x");
+    im.add_stream(f, "s", b"stream");
+    let img = im.finish();
+    let mut v = Volume::open(|| Ok(MemSource(img.clone()))).unwrap();
+    v.set_streams(true);
+    assert!(v.scan(false, &mut |_, _| true).unwrap().items.iter().any(|x| x.path == "a.txt:s"));
+}
+
+#[test]
+fn damage_to_a_stream_never_panics() {
+    let mut im = NtfsImage::new();
+    let f = im.add_file(5, "a.txt", b"x");
+    im.add_stream(f, "small", b"abc");
+    im.add_stream(f, "large", &body(5000, 1));
+    let img = im.finish();
+    let rec = NtfsImage::record_offset(f);
+    for i in (0..RECORD).step_by(3) {
+        let mut b = img.clone();
+        b[rec + i] ^= 0xFF;
+        if let Ok(mut v) = Ntfs::open(MemSource(b)) {
+            v.set_streams(true);
+            let _ = v.scan();
+            let _ = v.scan_deep(&mut |_, _| true);
+        }
+    }
+}

@@ -158,6 +158,13 @@ impl<S: Source> Volume<S> {
         }
     }
 
+    /// NTFS: also list the alternate data streams of files (as `file.txt:stream`); other file systems ignore it. Call before scanning.
+    pub fn set_streams(&mut self, on: bool) {
+        if let Volume::Ntfs(v) = self {
+            v.set_streams(on);
+        }
+    }
+
     /// APFS only: the transactions the volume's file tree was written after, newest first (empty for other file systems). Scans the volume first when
     /// that has not been done.
     pub fn versions(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Vec<u64>> {

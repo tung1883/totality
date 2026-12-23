@@ -386,6 +386,69 @@ impl NtfsImage {
         number
     }
 
+    /// Adds an alternate data stream (a named `$DATA` attribute) to the file whose record is `number`: resident when small, else in clusters.
+    pub fn add_stream(&mut self, number: u64, name: &str, data: &[u8]) {
+        let at = Self::record_offset(number);
+        let mut rec = self.bytes[at..at + RECORD].to_vec();
+        let usa = u16::from_le_bytes([rec[4], rec[5]]) as usize;
+        for i in 1..1 + RECORD / 512 {
+            let end = i * 512;
+            rec[end - 2] = rec[usa + i * 2];
+            rec[end - 1] = rec[usa + i * 2 + 1];
+        }
+        let used = u32::from_le_bytes(rec[0x18..0x1C].try_into().unwrap()) as usize;
+        let marker = used - 8;
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let attr = if data.len() <= 300 {
+            let value_at = align8(0x18 + units.len() * 2);
+            let mut a = vec![0u8; align8(value_at + data.len())];
+            put32(&mut a, 0, 0x80);
+            let al = a.len() as u32;
+            put32(&mut a, 4, al);
+            a[9] = units.len() as u8;
+            put16(&mut a, 0x0A, 0x18);
+            put16(&mut a, 0x0E, 9);
+            put32(&mut a, 0x10, data.len() as u32);
+            put16(&mut a, 0x14, value_at as u16);
+            for (i, u) in units.iter().enumerate() {
+                put16(&mut a, 0x18 + i * 2, *u);
+            }
+            a[value_at..value_at + data.len()].copy_from_slice(data);
+            a
+        } else {
+            let n = (data.len() as u64).div_ceil(CLUSTER);
+            let first = self.allocate(n);
+            self.bytes[(first * CLUSTER) as usize..][..data.len()].copy_from_slice(data);
+            let runs = encode_runs(&[(n, first)]);
+            let runs_at = align8(0x40 + units.len() * 2);
+            let mut a = vec![0u8; align8(runs_at + runs.len())];
+            put32(&mut a, 0, 0x80);
+            let al = a.len() as u32;
+            put32(&mut a, 4, al);
+            a[8] = 1;
+            a[9] = units.len() as u8;
+            put16(&mut a, 0x0A, 0x40);
+            put16(&mut a, 0x0E, 9);
+            put64(&mut a, 0x18, n - 1);
+            put16(&mut a, 0x20, runs_at as u16);
+            put64(&mut a, 0x28, n * CLUSTER);
+            put64(&mut a, 0x30, data.len() as u64);
+            put64(&mut a, 0x38, data.len() as u64);
+            for (i, u) in units.iter().enumerate() {
+                put16(&mut a, 0x40 + i * 2, *u);
+            }
+            a[runs_at..runs_at + runs.len()].copy_from_slice(&runs);
+            a
+        };
+        assert!(marker + attr.len() + 8 <= RECORD - 8, "the record has no room for the stream");
+        rec[marker..marker + attr.len()].copy_from_slice(&attr);
+        let end = marker + attr.len();
+        put32(&mut rec, end, 0xFFFF_FFFF);
+        put32(&mut rec, 0x18, (end + 8) as u32);
+        fixup(&mut rec);
+        self.bytes[at..at + RECORD].copy_from_slice(&rec);
+    }
+
     /// Gives record 2 (`$LogFile`) the data `bytes`, in clusters of its own.
     pub fn set_logfile(&mut self, bytes: &[u8]) {
         let n = (bytes.len() as u64).div_ceil(CLUSTER).max(1);
