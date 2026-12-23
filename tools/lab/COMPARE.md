@@ -18,6 +18,7 @@ Suggested disks, each chosen for a different situation:
 | `ntfs-formatreal` | quick format of a disk full of real files |
 | `ntfs-overwritten`, `fat32-overwritten`, `exfat-overwritten` | deleted, then the free space was filled |
 | `apfs-delete` | deleted folder on APFS (Recuva cannot read APFS) |
+| `ntfs-compressed` | every file compressed by NTFS (`compact /c`), some deleted: made with `make-lab.ps1 -Name ntfs-compressed -Fs ntfs -SizeMB 128 -Scenario delete-compressed` (elevated) |
 
 Steps:
 1. Make the disks visible, read-only: `.\tools\lab\compare-mount.ps1 -Lab D:\lab -Disks ntfs-delete,fat32-delete,...`
@@ -27,6 +28,9 @@ Steps:
    Recover to a different disk than the one scanned (the lab disk is read-only anyway).
 3. When done: `.\tools\lab\compare-mount.ps1 -Lab D:\lab -Detach`
 4. Score all tools: `python tools\lab\compare.py D:\lab`
+
+On `ntfs-compressed` the `extra` column is high (38) and is not junk: `compact /c` rewrote every file, so the freed clusters hold the old uncompressed copies, and the signature
+search finds them (all 52 `$Carved` files there are byte-identical to files of the manifest). The scorer counts a file that is not in the deleted list as extra.
 
 Columns: `right` identical bytes; `damaged` the tool wrote a file but the bytes differ; `silent` damaged and the tool gave no
 sign of it (for Totality a rating below intact or a warning counts as a sign; the other tools' output carries none);

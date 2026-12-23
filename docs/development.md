@@ -41,6 +41,41 @@ Some tests read `*.img` files from `APFS_TEST_DIR` (default `D:\VM`). If the fil
 
       cargo test --release -p totality-index -- --ignored search_1m --nocapture     1M names, median must stay < 50 ms
       cargo test --release -p totality-win -- --ignored walk_100k --nocapture       100k files walked (items per second printed)
+      cargo test --release -p totality-recover --test perf -- --ignored --nocapture  recovery: signature search and NTFS scan
+
+  Recovery measurements (release build, in-memory images, 22 Dec 2026):
+
+  | what | result |
+  |---|---|
+  | signature search over a formatted 256 MiB disk of 100 PNGs, whole free space read per hit (before) | 11,796 MiB read (46x the disk), 3.3 s |
+  | the same with a read window that starts at 1 MiB and grows fourfold (after) | 356 MiB read (1.4x), 0.28 s; the default test `carving_does_not_read_far_more_than_the_disk` keeps it under 3x |
+  | NTFS scan, 200,000 files in 1000 folders, file table in 100 or in 140 pieces | 245 ms either way |
+  | NTFS scan, one file of 4 million clusters plus 100,000 one-cluster files | 180 ms; the file alone 2.6 ms (40 million clusters: 25 ms) |
+
+  The NTFS numbers show that run lookups and the per-cluster rating count are not bottlenecks (a file table record holds about 140 runs
+  at most), so neither was changed.
+
+  Read-ahead in the whole-volume search (`how_much_could_read_ahead_hide`): parsing costs 1.86 ms per MiB (536 MB/s), so the most a read-ahead
+  can hide, against a disk reading at the given speed, is: HDD sequential 1.28x, HDD in the scan's jumping order 1.13x, SATA SSD 1.93x, NVMe
+  1.18x. It was built (a `prefetch` hint on `Source`, honoured by `RawFile`, given by `scan_deep` and the signature search) because the SATA SSD case
+  clears the 1.3x gate. Not measured: a cold physical disk (the OS cache hides it on this machine). On the cached lab images the scans did not
+  get slower (33 ms and 19 ms for a deep scan of 128 MB). RAID detection (5 disks, RAID 6, 128 MB each, 35,640 settings): 34 s with only a
+  signature test of the start, 5.9 s with the start test, then a check that the parity matches the data, then scoring; run with
+  `TOTALITY_RAID_TRACE=1` to see where the time goes.
+
+  What was checked on real volumes (lab disks made by Windows and macOS, `LAB_DIR`) and what only on images built in memory (`testkit`):
+
+  | feature | real volumes | built in memory only |
+  |---|---|---|
+  | signature search, new file types | lab totals unchanged | the types' own formats |
+  | `INDX` slack | no effect on healthy lab volumes (none found: their folders are small) | the parser, its refusals, its damage handling |
+  | `$LogFile` images | no effect on healthy lab volumes | the carving |
+  | FAT1/FAT2 choice | zeroing half of FAT1 on the three lab FAT32 volumes: same files, and without the choice the result differs | the rules |
+  | boot sector copies | zeroed first sector on NTFS, FAT32 and exFAT lab volumes: same files | NTFS |
+  | NTFS compressed files | `ntfs-compressed` lab disk (`compact /c`, 17 files deleted): 17 of 17 identical, 4 of them really LZNT1-shrunk (31–37% of their size); the decoder also against ten streams made by Windows' compressor | run lists, units and damage cases |
+  | RAID 5, RAID 6, detection | arrays built by a separate script from `ntfs-real.vhd`: settings found, 45 of 45 manifest files identical with two of five disks missing | every layout, every one and two lost disks, delay, offset, JBOD |
+  | sector lists | NTFS, FAT32, exFAT, APFS lab volumes: the sectors equal what recovery writes for 114 files, and are the original file for 111 of them (the other three are fragmented FAT files, whose chain FAT forgets) | every driver with a builder |
+  | RAID 6 placement | as md's source describes it (from memory of that source) | the reference splitter in the test follows the same description, so it cannot catch a misreading of it |
 
 ## Command line
 

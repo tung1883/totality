@@ -15,7 +15,7 @@ param(
     [ValidateSet("ntfs", "fat32", "exfat")][string]$Fs = "ntfs",
     [int]$SizeMB = 256,
     [int]$Seed = 1,
-    [ValidateSet("delete-files", "delete-folder", "delete-fragmented", "delete-one-fragmented", "delete-then-write", "quick-format", "quick-format-sim")][string]$Scenario = "delete-files",
+    [ValidateSet("delete-files", "delete-compressed", "delete-folder", "delete-fragmented", "delete-one-fragmented", "delete-then-write", "quick-format", "quick-format-sim")][string]$Scenario = "delete-files",
     [int]$DeletePercent = 30,
     [int]$FillPercent = 40,
     # size of the pieces the two big files are written in turns; small pieces shatter them (NTFS then needs an attribute list)
@@ -165,6 +165,19 @@ try {
     $deleted = [Collections.Generic.List[string]]::new()
     switch ($Scenario) {
         "delete-files" {
+            foreach ($f in $files) {
+                if ($rng.Next(100) -lt $DeletePercent) {
+                    Remove-Item -LiteralPath (Join-Path $root ($f.Path -replace '/', '\')) -Force
+                    $deleted.Add("F`t$($f.Path)`t$($f.Size)`t$($f.Hash)")
+                }
+            }
+        }
+        "delete-compressed" {
+            # NTFS only: compress every file (compact /c rewrites each one as LZNT1 units), then delete some. The manifest hashes are of the
+            # uncompressed bytes, so a recovered file is right only if the units were decompressed correctly.
+            if ($Fs -ne "ntfs") { throw "delete-compressed needs -Fs ntfs" }
+            & compact.exe /c /s:"$root" /i /q | Out-Null
+            Write-VolumeCache -DriveLetter $letter
             foreach ($f in $files) {
                 if ($rng.Next(100) -lt $DeletePercent) {
                     Remove-Item -LiteralPath (Join-Path $root ($f.Path -replace '/', '\')) -Force
