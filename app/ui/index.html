@@ -493,7 +493,7 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 #ovRecover .rcRow{display:grid;grid-template-columns:24px 1fr 84px 92px;gap:8px;align-items:center;padding:4px 10px;font-size:12.5px;border-bottom:1px solid var(--stroke)}
 #ovRecover .rcRow.h{position:sticky;top:0;background:var(--glass3);font-weight:600}#ovRecover .rcRow .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ovRecover .rcRow .r{font-weight:600}#ovRecover .r.intact{color:var(--green,#4caf50)}#ovRecover .r.likely{color:var(--a2)}#ovRecover .r.partly{color:var(--amber)}#ovRecover .r.overwritten,#ovRecover .r.unknown{color:var(--dim)}
-#ovRecover .rcOut{max-height:120px;overflow:auto;font-size:12.5px;line-height:1.5}#ovRecover .rcOut:empty{display:none}#ovRecover .rcList{height:260px}#ovRecover .chk{display:inline-flex;align-items:center;gap:8px}
+#ovRecover details.rcmore{border:1px solid var(--stroke);border-radius:9px;padding:6px 10px;display:flex;flex-direction:column;gap:8px}#ovRecover details.rcmore>summary{cursor:pointer;font-size:12.5px;font-weight:600}#ovRecover textarea.text{font-family:inherit;resize:vertical;min-height:3.2em}#ovRecover .rcpro.pre{white-space:pre-line}#ovRecover .rcOut{max-height:120px;overflow:auto;font-size:12.5px;line-height:1.5}#ovRecover .rcOut:empty{display:none}#ovRecover .rcList{height:260px}#ovRecover .chk{display:inline-flex;align-items:center;gap:8px}
 </style>
 <link rel="stylesheet" href="totality.css">
 </head>
@@ -699,6 +699,21 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div class="rcline"><select class="text" id="rcSource"></select><button class="btn" id="rcImage">Disk image…</button></div>
   <div class="rcline"><label class="chk"><input type="checkbox" id="rcDeep"> Search the whole volume (slower; finds records the file system no longer lists)</label></div>
   <div class="rcline"><label class="chk"><input type="checkbox" id="rcCarve"> Also search free space by file type (finds files after a format; names are made up)</label></div>
+  <details class="rcmore" id="rcMore"><summary>More options: volume, earlier states, RAID, own file types</summary>
+    <div class="rcline"><button class="btn" id="rcFindVol" title="Lists the volumes found on the drive or image, with how good each looks">Find volumes</button><select class="text" id="rcVolume"><option value="">The first volume that opens</option></select></div>
+    <div class="rcline"><button class="btn" id="rcFindVer" title="APFS keeps earlier states of its file tree: files deleted since are there again">Earlier states (APFS)</button><select class="text" id="rcVersion"><option value="">The latest state</option></select></div>
+    <div class="rcline"><span class="rcpro">FAT allocation table</span><select class="text" id="rcFat" style="flex:0 0 auto;min-width:230px"><option value="auto">The better of the two copies</option><option value="1">The first copy</option><option value="2">The second copy</option></select></div>
+    <div class="rcline"><label class="chk"><input type="checkbox" id="rcRaidOn"> The volume is on a RAID set (the drive above is then not used)</label></div>
+    <div id="rcRaidBox" style="display:none;flex-direction:column;gap:8px">
+      <div class="rcline"><textarea class="text" id="rcRaidDisks" rows="3" placeholder="One disk or disk image per line; a - for a disk that is gone"></textarea><button class="btn" id="rcRaidAdd">Add images…</button></div>
+      <div class="rcline"><select class="text" id="rcRaidLayout"></select><input class="text" id="rcRaidStripe" value="64K" style="flex:0 0 5.5em;min-width:0" title="Size of one chunk (stripe)"><input class="text" id="rcRaidOrder" placeholder="Disk order, e.g. 2,0,1" style="flex:0 0 11em;min-width:0"></div>
+      <div class="rcline"><input class="text" id="rcRaidOffset" placeholder="Data offset (e.g. 1M)" style="min-width:0"><input class="text" id="rcRaidDelay" placeholder="Parity delay (rows)" style="min-width:0"><button class="btn" id="rcRaidDetect">Work out the settings</button></div>
+      <div class="rcpro pre" id="rcRaidInfo"></div>
+    </div>
+    <div class="rcline"><textarea class="text" id="rcTypes" rows="3" placeholder="Own file types for the signature search, one per line: ext=xyz magic=48454144 footer=464F4F54"></textarea></div>
+    <div class="rcline"><input class="text" id="rcTypeExt" placeholder="Extension of the samples" style="flex:0 0 11em;min-width:0"><button class="btn" id="rcMakeType" title="Makes the type from the start and end the sample files have in common">Make from sample files…</button><button class="btn" id="rcTestType">Test on a file…</button></div>
+    <div class="rcpro pre" id="rcTypeInfo"></div>
+  </details>
   <div class="rcline"><button class="btn primary" id="rcScan">Scan</button><button class="btn" id="rcCancel" style="display:none">Cancel</button><span class="rcpro" id="rcStatus"></span></div>
   <div class="bar" id="rcBarBox" style="display:none"><i id="rcBar"></i></div>
   <div class="rcOut" id="rcOut"></div>
@@ -707,13 +722,18 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
       <select class="text" id="rcRating" style="flex:0 0 auto;min-width:190px"><option value="intact,likely">Likely whole</option><option value="intact,likely,partly">Also partly overwritten</option><option value="">All</option></select>
       <label class="chk"><input type="checkbox" id="rcDeleted" checked> Deleted only</label></div>
     <div class="rcList" id="rcList"></div>
-    <div class="rcline"><span class="rcpro" id="rcCount"></span><span style="flex:1"></span><button class="btn" id="rcAll">Select all shown</button><button class="btn primary" id="rcGo">Recover selected…</button></div>
+    <div class="rcline"><span class="rcpro" id="rcCount"></span><span style="flex:1"></span><button class="btn" id="rcWhere" title="Where the selected files lie on the disk, for a partial clone or to see which touch unreadable sectors">Where on the disk…</button><button class="btn" id="rcAll">Select all shown</button><button class="btn primary" id="rcGo">Recover selected…</button></div>
+    <div id="rcWhereBox" style="display:none;flex-direction:column;gap:8px">
+      <div class="rcline"><select class="text" id="rcWhereUnit" style="flex:0 0 auto;min-width:120px"><option value="sectors">In sectors</option><option value="bytes">In bytes</option></select><label class="chk"><input type="checkbox" id="rcWhereCsv"> CSV</label><span style="flex:1"></span><button class="btn" id="rcWhereCopy">Copy</button></div>
+      <textarea class="text" id="rcWhereText" rows="8" readonly></textarea>
+    </div>
   </div>
 </div></div></div>
 <div class="overlay" id="ovMount"><div class="dlg"><h3>Mount as drive</h3><div class="dbody" id="mountBody"></div>
   <div class="foot"><button class="btn" id="mountClose">Close</button><button class="btn primary" id="mountGo">Install WinFsp…</button></div></div></div>
 
 <script src="listops.js"></script>
+<script src="recoveropts.js"></script>
 <script src="app.js"></script>
 <script src="quickactions.js"></script>
 <script src="appshell.js"></script>

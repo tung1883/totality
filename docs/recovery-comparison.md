@@ -64,6 +64,14 @@ programs can do, not of how well: the lab (`tools/lab/COMPARE.md`) is where resu
 | Secure delete (wipe) | fill sectors | yes | not in scope |
 | iPod drives | no | yes | not in scope |
 
+## Where each feature can be used
+
+The library does everything above, and `totality-cli recover ...` has an option or a command for each feature. The app's "Recover deleted files"
+dialog reaches the recovery features through "More options": the volume to read (with a list of the volumes found and how good each looks), an
+earlier state of an APFS volume, the FAT table, a RAID set (with detection of its settings), own file types (made from sample files, tested on a
+file), and a "where on the disk" list of the chosen files. What only the command line has: imaging a disk (`recover image`), the hex view and the
+usage map (`recover hex`, `recover map`), and saving and loading a scan to a file.
+
 ## Where this leaves Totality
 
 Ahead: ratings that never claim more than was checked, a content check on every recovered file, no writes to the source (and a refusal

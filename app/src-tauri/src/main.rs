@@ -64,6 +64,41 @@ fn recover_scan_start(s: St, source: String, partition: Option<usize>, deep: boo
 }
 
 #[tauri::command(async)]
+fn recover_scan_start_with(s: St, source: String, partition: Option<usize>, deep: bool, carve: bool, options: Option<serde_json::Value>) -> SResult<u64> {
+    s.svc.recover_scan_start_with(source, partition, deep, carve, options.unwrap_or(serde_json::Value::Null))
+}
+
+#[tauri::command(async)]
+fn recover_volumes_start(s: St, source: String, deep: bool) -> SResult<u64> {
+    s.svc.recover_volumes_start(source, deep)
+}
+
+#[tauri::command(async)]
+fn recover_raid_detect_start(s: St, disks: Vec<Option<String>>) -> SResult<u64> {
+    s.svc.recover_raid_detect_start(disks)
+}
+
+#[tauri::command(async)]
+fn recover_versions_start(s: St, source: String, partition: Option<usize>, options: Option<serde_json::Value>) -> SResult<u64> {
+    s.svc.recover_versions_start(source, partition, options.unwrap_or(serde_json::Value::Null))
+}
+
+#[tauri::command(async)]
+fn recover_sectors_start(s: St, id: u64, picks: Vec<usize>, unit: String, sector_size: u64, csv: bool) -> SResult<u64> {
+    s.svc.recover_sectors_start(id, picks, unit, sector_size, csv)
+}
+
+#[tauri::command(async)]
+fn recover_make_type(s: St, ext: String, dir: String) -> SResult<serde_json::Value> {
+    s.svc.recover_make_type(&ext, &dir)
+}
+
+#[tauri::command(async)]
+fn recover_test_type(s: St, types: String, file: String) -> SResult<serde_json::Value> {
+    s.svc.recover_test_type(&types, &file)
+}
+
+#[tauri::command(async)]
 fn recover_items(s: St, id: u64, text: String, ratings: Vec<String>, deleted_only: bool, offset: usize, limit: usize) -> SResult<serde_json::Value> {
     s.svc.recover_items(id, &text, &ratings, deleted_only, offset, limit)
 }
@@ -689,6 +724,13 @@ fn main() {
             open_default_apps_settings,
             open_with_dialog,
             recover_scan_start,
+            recover_scan_start_with,
+            recover_volumes_start,
+            recover_raid_detect_start,
+            recover_versions_start,
+            recover_sectors_start,
+            recover_make_type,
+            recover_test_type,
             recover_items,
             recover_copy_start,
             recover_cancel,

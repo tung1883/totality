@@ -316,3 +316,19 @@ fn a_file_type_is_made_from_samples_tested_and_used_in_a_scan() {
         assert_eq!(wait_for(&l.rx, "recover:done")["ok"], true);
     }
 }
+
+/// The RAID layouts the dialog offers (app/ui/recoveropts.js) and the ones the library reads must be the same list: a name that one side
+/// has and the other does not would fail only when a person picks it.
+#[test]
+fn the_layouts_the_dialog_offers_are_the_ones_the_library_knows() {
+    use totality_recover::raid::Layout;
+    let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/ui/recoveropts.js")).unwrap();
+    let from = js.find("const LAYOUTS = [").expect("the list of layouts");
+    let list = &js[from..from + js[from..].find("];").unwrap()];
+    let names: Vec<&str> = list.split("['").skip(1).map(|s| s.split('\'').next().unwrap()).collect();
+    assert_eq!(names.len(), 12, "{names:?}");
+    for n in &names {
+        let l = Layout::from_name(n).unwrap_or_else(|| panic!("the dialog offers '{n}', which the library does not know"));
+        assert_eq!(l.name(), *n);
+    }
+}

@@ -2238,7 +2238,7 @@ async function autoOpenDisks(show) {
 /* ---------- recover deleted files ---------- */
 /* Scans a drive or image read-only (the Rust side does the work and sends recover:* events), lists what was deleted with a
    rating of how much is still there, and copies the chosen files to a folder on another drive. */
-const RC = { id: null, source: '', picks: new Set(), shown: [], busy: false };
+const RC = { id: null, source: '', picks: new Set(), shown: [], busy: false, volumes: [], volId: null, verId: null, raidId: null };
 function rcSources() {
   const out = [];
   for (const l of S.locs || []) {
@@ -2269,13 +2269,77 @@ $('#rcImage').onclick = async () => {
   if (![...sel.options].some(o => o.value === f)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(f)}">${esc(f)}</option>`);
   sel.value = f;
 };
-$('#rcScan').onclick = async () => {
+/* the "More options" part of the dialog: its form becomes the options of the scan (logic and tests in recoveropts.js) */
+$('#rcRaidLayout').innerHTML = RO.LAYOUTS.map(l => `<option value="${l[0]}">${esc(l[1])}</option>`).join('');
+const rcRaidField = { layout: '#rcRaidLayout', stripe: '#rcRaidStripe', orderText: '#rcRaidOrder', dataOffset: '#rcRaidOffset', delay: '#rcRaidDelay' };
+function rcForm() {
+  const vol = $('#rcVolume').value;
+  return {
+    volume: vol === '' ? null : RC.volumes[+vol], version: $('#rcVersion').value, fat: $('#rcFat').value, types: $('#rcTypes').value,
+    raid: { on: $('#rcRaidOn').checked, disksText: $('#rcRaidDisks').value, layout: $('#rcRaidLayout').value, stripe: $('#rcRaidStripe').value, orderText: $('#rcRaidOrder').value, dataOffset: $('#rcRaidOffset').value, delay: $('#rcRaidDelay').value },
+  };
+}
+$('#rcRaidOn').onchange = () => { $('#rcRaidBox').style.display = $('#rcRaidOn').checked ? 'flex' : 'none'; };
+$('#rcRaidAdd').onclick = async () => {
+  const f = await T.dialog.open({ multiple: true, title: 'The disk images of the RAID set' }).catch(() => null);
+  if (!f) return;
+  const t = $('#rcRaidDisks');
+  t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + (Array.isArray(f) ? f : [f]).join('\n');
+};
+$('#rcRaidDetect').onclick = async () => {
+  const d = RO.parseDisks($('#rcRaidDisks').value);
+  if (d.error) return toast(d.error);
+  $('#rcRaidInfo').textContent = 'Trying the likely settings. This reads the disks many times and takes a while…'; $('#rcRaidDetect').disabled = true;
+  try { RC.raidId = await call('recover_raid_detect_start', { disks: d.disks }); }
+  catch (e) { $('#rcRaidDetect').disabled = false; $('#rcRaidInfo').textContent = ''; fail(e); }
+};
+$('#rcFindVol').onclick = async () => {
   const source = $('#rcSource').value;
-  if (!source || RC.busy) return;
+  if (!source) return toast('Choose a drive or an image first');
+  $('#rcFindVol').disabled = true;
+  try { RC.volId = await call('recover_volumes_start', { source, deep: false }); } catch (e) { $('#rcFindVol').disabled = false; fail(e); }
+};
+$('#rcFindVer').onclick = async () => {
+  const source = $('#rcSource').value;
+  if (!source) return toast('Choose a drive or an image first');
+  const b = RO.buildOptions({ ...rcForm(), version: '' });
+  if (b.error) return toast(b.error);
+  $('#rcFindVer').disabled = true;
+  try { RC.verId = await call('recover_versions_start', { source, partition: null, options: b.options }); } catch (e) { $('#rcFindVer').disabled = false; fail(e); }
+};
+$('#rcMakeType').onclick = async () => {
+  const ext = $('#rcTypeExt').value.trim();
+  if (!ext) return toast('Say the extension of the sample files first');
+  const dir = await T.dialog.open({ directory: true, title: 'A folder with sample files of one type (two or more)' }).catch(() => null);
+  if (!dir) return;
+  try { const r = await call('recover_make_type', { ext, dir }); const t = $('#rcTypes'); t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + r.line; $('#rcTypeInfo').textContent = `Made from ${r.samples} samples.`; }
+  catch (e) { $('#rcTypeInfo').textContent = (e && e.message) || String(e); }
+};
+$('#rcTestType').onclick = async () => {
+  if (!$('#rcTypes').value.trim()) return toast('Write or make a file type first');
+  const file = await T.dialog.open({ multiple: false, title: 'A file of the type' }).catch(() => null);
+  if (!file) return;
+  try { $('#rcTypeInfo').textContent = RO.typeTestText(await call('recover_test_type', { types: $('#rcTypes').value, file })); }
+  catch (e) { $('#rcTypeInfo').textContent = (e && e.message) || String(e); }
+};
+$('#rcWhere').onclick = async () => {
+  if (!RC.picks.size) return toast('Select something first');
+  $('#rcWhereBox').style.display = 'flex'; $('#rcWhereText').value = 'Working it out…';
+  try { await call('recover_sectors_start', { id: RC.id, picks: [...RC.picks], unit: $('#rcWhereUnit').value, sectorSize: 512, csv: $('#rcWhereCsv').checked }); }
+  catch (e) { $('#rcWhereText').value = ''; fail(e); }
+};
+$('#rcWhereUnit').onchange = $('#rcWhereCsv').onchange = () => { if ($('#rcWhereBox').style.display !== 'none') $('#rcWhere').onclick(); };
+$('#rcWhereCopy').onclick = () => { navigator.clipboard.writeText($('#rcWhereText').value).then(() => toast('Copied'), () => { }); };
+$('#rcScan').onclick = async () => {
+  const raidOn = $('#rcRaidOn').checked;
+  const source = raidOn ? '' : $('#rcSource').value;
+  if ((!source && !raidOn) || RC.busy) return;
+  const built = RO.buildOptions(rcForm());
+  if (built.error) { toast(built.error); return; }
   RC.source = source; RC.busy = true; RC.picks.clear();
   $('#rcResults').style.display = 'none'; $('#rcOut').innerHTML = ''; $('#rcScan').disabled = true; $('#rcCancel').style.display = '';
   rcStatus('Starting…', 0);
-  try { RC.id = await call('recover_scan_start', { source, partition: null, deep: $('#rcDeep').checked, carve: $('#rcCarve').checked }); }
+  try { RC.id = await call('recover_scan_start_with', { source, partition: null, deep: $('#rcDeep').checked, carve: $('#rcCarve').checked, options: built.options }); }
   catch (e) { RC.busy = false; $('#rcScan').disabled = false; $('#rcCancel').style.display = 'none'; rcStatus(''); fail(e); }
 };
 $('#rcCancel').onclick = () => { if (RC.id != null) { call('recover_cancel', { id: RC.id }).catch(() => { }); rcStatus('Stopping…'); } };
@@ -2319,6 +2383,35 @@ $('#rcGo').onclick = async () => {
     if (!p.ok) { rcStatus(p.cancelled ? (p.resumable ? 'Cancelled. Scanning this drive again goes on from here.' : 'Cancelled.') : ''); if (!p.cancelled) $('#rcOut').innerHTML = `<div class="note">${esc(p.error)}</div>`; return; }
     rcStatus(`Found ${p.deleted} deleted file${p.deleted === 1 ? '' : 's'}${p.damaged ? ` (${p.damaged} damaged records skipped)` : ''}.`);
     $('#rcResults').style.display = ''; await rcLoad();
+  });
+  await T.event.listen('recover:volumes', e => {
+    if (e.payload.id !== RC.volId) return;
+    $('#rcFindVol').disabled = false;
+    if (!e.payload.ok) return toast(e.payload.error);
+    RC.volumes = e.payload.volumes;
+    $('#rcVolume').innerHTML = '<option value="">The first volume that opens</option>' + RC.volumes.map((v, i) => `<option value="${i}">${esc(RO.volumeLabel(v))}</option>`).join('');
+    if (!RC.volumes.length) toast('No volume found');
+  });
+  await T.event.listen('recover:versions', e => {
+    if (e.payload.id !== RC.verId) return;
+    $('#rcFindVer').disabled = false;
+    if (!e.payload.ok) return toast(e.payload.error);
+    if (!e.payload.versions.length) return toast(`${e.payload.kind} keeps no earlier states to look at; only APFS does`);
+    $('#rcVersion').innerHTML = '<option value="">The latest state</option>' + e.payload.versions.map(v => `<option value="${v.xid}">${esc(RO.versionLabel(v))}</option>`).join('');
+  });
+  await T.event.listen('recover:raid', e => {
+    if (e.payload.id !== RC.raidId) return;
+    $('#rcRaidDetect').disabled = false;
+    if (!e.payload.ok) { $('#rcRaidInfo').textContent = e.payload.error; return; }
+    const s = e.payload.settings;
+    if (!s.length) { $('#rcRaidInfo').textContent = 'No setting gave a volume that could be read. Check the disks and how many there are.'; return; }
+    const f = RO.raidFields(s[0]);
+    for (const k of Object.keys(rcRaidField)) $(rcRaidField[k]).value = f[k];
+    $('#rcRaidInfo').textContent = 'Likeliest, now filled in: ' + RO.raidLabel(s[0]) + (s.length > 1 ? '\nOthers: ' + s.slice(1, 3).map(RO.raidLabel).join('; ') : '');
+  });
+  await T.event.listen('recover:sectors', e => {
+    if (!mine(e)) return;
+    $('#rcWhereText').value = e.payload.ok ? e.payload.text + (e.payload.skipped ? `\n(${e.payload.skipped} file${e.payload.skipped === 1 ? '' : 's'} left out: the data cannot be copied by this version)` : '') : e.payload.error;
   });
   await T.event.listen('recover:copy', e => { if (mine(e)) rcStatus(`Copying ${e.payload.done} of ${e.payload.total} …`, Math.round(100 * e.payload.done / Math.max(1, e.payload.total))); });
   await T.event.listen('recover:copied', e => {
