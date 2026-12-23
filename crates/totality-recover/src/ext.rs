@@ -5,6 +5,7 @@
 //! * ext2 keeps the block pointers of the deleted inode; ext4 empties the extent list's count but leaves the first extents
 //!   where they were, and sets the size to zero;
 //! * the journal (ext3 and ext4) holds older copies of inode table blocks, from before the delete.
+//!
 //! A file rebuilt from leftovers is never rated better than `Likely`.
 use crate::carve::CarveMap;
 use crate::source::Source;

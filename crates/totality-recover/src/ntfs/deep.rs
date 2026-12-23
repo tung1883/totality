@@ -99,7 +99,7 @@ fn strict_entry(b: &[u8], at: usize) -> Option<(IndxEntry, usize)> {
     let len = u16_at(b, at + 8).ok()? as usize;
     let key_len = u16_at(b, at + 10).ok()? as usize;
     let flags = u16_at(b, at + 12).ok()?;
-    if flags & 2 != 0 || len < 0x52 || len > 0x260 || len % 8 != 0 || at + len > BLOCK || key_len < 0x42 || 0x10 + key_len > len {
+    if flags & 2 != 0 || !(0x52..=0x260).contains(&len) || !len.is_multiple_of(8) || at + len > BLOCK || key_len < 0x42 || 0x10 + key_len > len {
         return None;
     }
     let k = at + 0x10;

@@ -564,7 +564,7 @@ impl Fat12Image {
         for copy in 0..self.fats {
             let at = Self::fat_off(copy) + c + c / 2;
             let cur = u16::from_le_bytes([self.bytes[at], self.bytes[at + 1]]);
-            let new = if c % 2 == 0 { (cur & 0xF000) | v } else { (cur & 0x000F) | (v << 4) };
+            let new = if c.is_multiple_of(2) { (cur & 0xF000) | v } else { (cur & 0x000F) | (v << 4) };
             self.bytes[at..at + 2].copy_from_slice(&new.to_le_bytes());
         }
     }
@@ -659,9 +659,9 @@ impl Fat12Image {
         loop {
             let at = Self::fat_off(0) + c + c / 2;
             let raw = u16::from_le_bytes([self.bytes[at], self.bytes[at + 1]]);
-            let v = if c % 2 == 0 { raw & 0xFFF } else { raw >> 4 } as usize;
+            let v = if c.is_multiple_of(2) { raw & 0xFFF } else { raw >> 4 } as usize;
             self.set_fat(c, 0);
-            if v >= 0xFF8 || v < 2 {
+            if !(2..0xFF8).contains(&v) {
                 break;
             }
             c = v;
@@ -954,13 +954,16 @@ impl ExtImage {
 
 /// A small HFS+ volume: 4 KB blocks, a catalog B-tree with 512-byte nodes (so a few records already fill a leaf), an allocation
 /// bitmap, an extents overflow file, files from block 16. The tree is one level of leaves: no index nodes.
+/// An extents overflow record: the file, the block of the file it starts at, and its extents.
+type OverflowRecord = (u32, u32, Vec<(u32, u32)>);
+
 pub struct HfsImage {
     pub bytes: Vec<u8>,
     recs: Vec<(u32, Vec<u8>)>,
     removed: Vec<u32>,
     abandoned: Vec<usize>,
     freed: Vec<u32>,
-    overflow: Vec<(u32, u32, Vec<(u32, u32)>)>,
+    overflow: Vec<OverflowRecord>,
     next_id: u32,
     next_block: u32,
     /// where each record ended up: (leaf node, index in it)

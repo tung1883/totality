@@ -47,6 +47,10 @@ impl Fork {
     }
 }
 
+/// An extent: first block and number of blocks; and all the overflow extents of every file, by file id, with the first block each record starts at.
+type Extent = (u32, u32);
+type Overflow = HashMap<u32, Vec<(u32, Vec<Extent>)>>;
+
 struct Rec {
     parent: u32,
     name: String,
@@ -159,7 +163,7 @@ impl<S: Source> Hfs<S> {
     fn parse_record(&self, b: &[u8], strict: bool) -> Option<Rec> {
         let key_len = be16(b, 0) as usize;
         let name_len = be16(b, 6) as usize;
-        if key_len < 6 || key_len > 516 || (strict && key_len != 6 + name_len * 2) || 2 + key_len > b.len() || name_len > 255 || 8 + name_len * 2 > b.len() {
+        if !(6..=516).contains(&key_len) || (strict && key_len != 6 + name_len * 2) || 2 + key_len > b.len() || name_len > 255 || 8 + name_len * 2 > b.len() {
             return None;
         }
         let units: Vec<u16> = (0..name_len).map(|i| be16(b, 8 + i * 2)).collect();
@@ -235,8 +239,8 @@ impl<S: Source> Hfs<S> {
     }
 
     /// Extents beyond the eighth, from the extents overflow file: `(file id, first block) -> extents`.
-    fn overflow_extents(&mut self) -> HashMap<u32, Vec<(u32, Vec<(u32, u32)>)>> {
-        let mut out: HashMap<u32, Vec<(u32, Vec<(u32, u32)>)>> = HashMap::new();
+    fn overflow_extents(&mut self) -> Overflow {
+        let mut out: Overflow = HashMap::new();
         let ov = self.overflow.clone();
         let Some(head) = self.node(&ov, 0, self.ov_node_size) else { return out };
         let mut n = be32(&head, 14 + 0x0A) as u64;

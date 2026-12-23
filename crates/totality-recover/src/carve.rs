@@ -135,7 +135,7 @@ fn header_len(ext: &str, d: &[u8]) -> Option<usize> {
         }
         "exe" => {
             let pe = u32::from_le_bytes(d.get(0x3C..0x40)?.try_into().unwrap()) as usize;
-            if pe < 0x40 || pe > 0x1000 || d.get(pe..pe + 4)? != b"PE\0\0" {
+            if !(0x40..=0x1000).contains(&pe) || d.get(pe..pe + 4)? != b"PE\0\0" {
                 return None;
             }
             let (n, opt) = (u16::from_le_bytes(d.get(pe + 6..pe + 8)?.try_into().unwrap()) as usize, u16::from_le_bytes(d.get(pe + 20..pe + 22)?.try_into().unwrap()) as usize);
@@ -681,7 +681,11 @@ impl Sig {
 
 /// Checks one candidate type at cluster `ci`: where the file would end, and its first bytes. Types that state their length in
 /// the header (and MP4, which is walked box by box) never read the file itself; the others read as far as the type allows.
-fn probe<S: Source>(src: &mut S, map: &CarveMap, ci: u64, ext: &str, max: u64, custom: Option<&FileType>, types: &[FileType], end_of_source: u64) -> Option<(usize, Vec<u8>)> {
+/// One type that matches the start of a file: its extension, the longest file looked for, and the user's definition (None for a built-in).
+type Candidate<'a> = (String, u64, Option<&'a FileType>);
+
+fn probe<S: Source>(src: &mut S, map: &CarveMap, ci: u64, cand: &Candidate, types: &[FileType], end_of_source: u64) -> Option<(usize, Vec<u8>)> {
+    let (ext, max, custom) = (cand.0.as_str(), cand.1, cand.2);
     let first = map.start + ci * map.cluster;
     let mut clusters = 0u64;
     while ci + clusters < map.count && clusters * map.cluster < max && !map.is_used(ci + clusters) {
@@ -769,13 +773,13 @@ pub fn carve_with<S: Source>(src: &mut S, map: &CarveMap, types: &[FileType], pr
             }
             let head = &buf[(k * map.cluster) as usize..((k + 1) * map.cluster) as usize];
             // every type whose start matches, built-in ones first; the first that holds up wins
-            let mut candidates: Vec<(String, u64, Option<&FileType>)> = SIGS.iter().filter(|s| head.get(s.at..s.at + s.magic.len()) == Some(s.magic)).map(|s| (s.ext.to_string(), s.max, None)).collect();
+            let mut candidates: Vec<Candidate> = SIGS.iter().filter(|s| head.get(s.at..s.at + s.magic.len()) == Some(s.magic)).map(|s| (s.ext.to_string(), s.max, None)).collect();
             // a custom signature may reach 4096 bytes into the file, past the first cluster
             let head_at = (k * map.cluster) as usize;
             let head4k = &buf[head_at..buf.len().min(head_at + HEAD)];
             candidates.extend(types.iter().filter(|t| t.matches(head4k)).map(|t| (t.ext.clone(), t.max, Some(t))));
             let first = map.start + ci * map.cluster;
-            let hit = candidates.iter().find_map(|(sig_ext, sig_max, custom)| probe(src, map, ci, sig_ext, *sig_max, *custom, types, end_of_source).map(|(len, start)| (sig_ext.clone(), *custom, len, start)));
+            let hit = candidates.iter().find_map(|cand| probe(src, map, ci, cand, types, end_of_source).map(|(len, start)| (cand.0.clone(), cand.2, len, start)));
             match hit {
                 Some((sig_ext, custom, len, start)) => {
                     let ext: String = if custom.is_some() { sig_ext.clone() } else if sig_ext == "zip" { zip_kind(&start[..start.len().min(len)]).to_string() } else { refine_ext(&sig_ext, &start).unwrap_or_else(|| sig_ext.clone()) };
