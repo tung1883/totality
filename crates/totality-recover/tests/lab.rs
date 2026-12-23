@@ -401,3 +401,78 @@ fn apfs_earlier_versions_show_the_deleted_files_as_live() {
     let oldest = vol.scan_at(*versions.last().unwrap(), &mut |_, _| true).unwrap();
     assert!(oldest.items.len() <= now.items.len() + gone_now);
 }
+
+/// `ntfs-streams` (make-lab.ps1, scenario streams-and-slack): a real NTFS volume with alternate data streams, deleted files whose records
+/// survive, and 200 deleted names of which about 150 lost their file record to new files and are left only in the folder's index pages.
+#[test]
+fn ntfs_streams_and_names_left_in_folder_indexes() {
+    let Some((vhd, deleted)) = lab("ntfs-streams") else {
+        eprintln!("skipped: no lab disk 'ntfs-streams' (set LAB_DIR)");
+        return;
+    };
+    let dir = vhd.parent().unwrap();
+    let manifest = expected(&dir.join("ntfs-streams.manifest.tsv"));
+    let gone = expected(&deleted);
+    // S, path, stream, size, sha256, deleted
+    let streams: Vec<(String, u64, String, bool)> = std::fs::read_to_string(dir.join("ntfs-streams.streams.tsv"))
+        .unwrap()
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|p| p.len() == 6)
+        .map(|p| (format!("{}:{}", p[1], p[2]), p[3].parse().unwrap(), p[4].to_string(), p[5] == "1"))
+        .collect();
+    assert!(streams.len() >= 10, "{} streams in the manifest", streams.len());
+
+    let mut vol = open(&vhd);
+    // without the switch no stream is listed
+    let plain = vol.scan(true, &mut |_, _| true).unwrap();
+    assert!(plain.items.iter().all(|f| !f.path.contains(':')), "streams are listed although they were not asked for");
+    vol.set_streams(true);
+    let scan = vol.scan(true, &mut |_, _| true).unwrap();
+    let out = std::env::temp_dir().join(format!("totality-lab-streams-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let hash_after = |vol: &mut Volume<Slice<FileSource>>, f: &totality_recover::Found| {
+        let dest = out.join(f.path.replace(':', "_"));
+        vol.recover(f, &dest).unwrap();
+        format!("{:x}", Sha256::digest(std::fs::read(&dest).unwrap()))
+    };
+
+    // every stream: found, with the right bytes; those of deleted files are deleted
+    for (path, size, hash, was_deleted) in &streams {
+        let f = scan.items.iter().find(|f| &f.path == path).unwrap_or_else(|| panic!("the stream {path} was not listed"));
+        assert_eq!(f.size, *size, "{path}");
+        assert_eq!(f.deleted, *was_deleted, "{path}");
+        assert_eq!(&hash_after(&mut vol, f), hash, "{path}: the stream came out different");
+    }
+
+    // a name is only listed if some file of this disk had it (nothing invented from bytes that only look like an entry)
+    let mut known: std::collections::HashSet<String> = manifest.keys().chain(gone.keys()).map(|p| p.rsplit('/').next().unwrap().to_string()).collect();
+    known.extend(streams.iter().map(|s| s.0.rsplit('/').next().unwrap().to_string()));
+    for f in scan.items.iter().filter(|f| !f.is_dir && !f.path.starts_with("System Volume Information") && !f.path.starts_with("$RECYCLE.BIN")) {
+        assert!(known.contains(&f.name) || f.name.starts_with('$') || f.name.starts_with('.'), "'{}' ({}) never existed on this disk", f.name, f.path);
+    }
+
+    // the 200-odd deleted names of the folder `many`: by record (the data comes back whole) or by the name left in the folder's index
+    let (mut by_record, mut by_name, mut missing) = (0, 0, 0);
+    for (path, (size, hash)) in gone.iter().filter(|(p, _)| p.starts_with("many/")) {
+        let name = path.rsplit('/').next().unwrap();
+        match scan.items.iter().find(|f| f.deleted && f.name == name) {
+            Some(f) if matches!(f.data, totality_recover::Data::Unsupported(_)) => {
+                assert_eq!(f.size, *size, "{name}: the size in the folder's index");
+                assert!(f.path.starts_with("many/"), "{name} was placed under {}", f.path);
+                assert_eq!(f.rating, Rating::Unknown, "{name}");
+                by_name += 1;
+            }
+            Some(f) => {
+                assert_eq!(&hash_after(&mut vol, f), hash, "{name}: came out different (rated {:?})", f.rating);
+                by_record += 1;
+            }
+            None => missing += 1,
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    eprintln!("many/: {by_record} by record, {by_name} by the name left in the index, {missing} not found");
+    assert!(by_record > 20, "{by_record} deleted files came back with their data");
+    assert!(by_name > 80, "{by_name} deleted names found only through the folder's index (the disk leaves about 140)");
+    assert!((by_record + by_name) * 100 >= (by_record + by_name + missing) * 80, "too few of the deleted names were found");
+}

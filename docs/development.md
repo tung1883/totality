@@ -68,8 +68,9 @@ Some tests read `*.img` files from `APFS_TEST_DIR` (default `D:\VM`). If the fil
   | feature | real volumes | built in memory only |
   |---|---|---|
   | signature search, new file types | lab totals unchanged | the types' own formats |
-  | `INDX` slack | no effect on healthy lab volumes (none found: their folders are small) | the parser, its refusals, its damage handling |
-  | `$LogFile` images | no effect on healthy lab volumes | the carving |
+  | `INDX` slack | `ntfs-streams` lab disk (`streams-and-slack`: 300 files in one folder, 200 deleted, 150 new files taking over the freed records): of 203 deleted names, 53 come back with identical data from their records and 143 more by the name left in the folder's index; 7 are not found; no name that never existed is listed. The first version of the parser found none of the 143: real NTFS overwrites the first 16 bytes of a dropped entry with the end marker, so its header is gone and only the key is intact. Entries are now judged by their key | the parser, its refusals, its damage handling |
+  | `$LogFile` images | on the same disk the log holds 38 index pages and 2 whole file records; they add no name beyond what records and slack give, and no false item (every listed name existed). Coverage by the log alone is not shown | the carving |
+  | NTFS alternate data streams | `ntfs-streams`: all 10 streams of live and deleted files identical (small resident ones and 20–50 KB ones in clusters); not listed unless `--streams` | the parser, damage cases |
   | FAT1/FAT2 choice | zeroing half of FAT1 on the three lab FAT32 volumes: same files, and without the choice the result differs | the rules |
   | boot sector copies | zeroed first sector on NTFS, FAT32 and exFAT lab volumes: same files | NTFS |
   | NTFS compressed files | `ntfs-compressed` lab disk (`compact /c`, 17 files deleted): 17 of 17 identical, 4 of them really LZNT1-shrunk (31–37% of their size); the decoder also against ten streams made by Windows' compressor | run lists, units and damage cases |

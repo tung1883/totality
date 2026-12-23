@@ -58,3 +58,5 @@ Reading it honestly:
 - Sleuth Kit gives no sign that a file is wrong except `(realloc)`; Totality flags every wrong file.
 - PhotoRec only recognises known file types, so the lab's random-content files are invisible to it, and it loses names and folders. On the
   disks with real JPG, PNG, ZIP, PDF and DOCX it recovered 8 or 9 of 14. Its thousands of extra files are fragments it took for files.
+
+`ntfs-streams` (scenario `streams-and-slack`) is checked by `crates/totality-recover/tests/lab.rs` (`ntfs_streams_and_names_left_in_folder_indexes`), not by `compare.py`: its ground truth includes names with no data to compare, and alternate streams.

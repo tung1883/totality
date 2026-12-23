@@ -673,6 +673,60 @@ fn a_stale_name_of_a_file_whose_record_survives_is_not_listed_twice() {
     assert!(matches!(g[0].data, Data::Runs(_)));
 }
 
+/// What a folder really leaves: the end marker is written over the first 16 bytes of the last dropped entry, so its file number and lengths are
+/// gone and only its key is left. Found on a real volume (lab disk `ntfs-streams`); the name is still worth listing, without a file number.
+#[test]
+fn an_entry_whose_header_the_end_marker_overwrote_is_listed_by_its_key() {
+    let mut im = NtfsImage::new();
+    let d = im.add_dir(5, "docs");
+    let img = im.finish();
+    let mut blk = indx_block_with_slack(d, &[(41, 1, "live.txt", 4, false)], &[(40, 3, "dropped_name.txt", 1234, false)]);
+    // the end marker of the list sits where the stale entry's header begins: write it there (what removing the entry does)
+    let first_slack = SLACK0 + 0x68; // where the slack of an empty list starts, and the live entry of 0x68 bytes
+    assert_eq!(&blk[first_slack - 0x10 + 8..first_slack - 0x10 + 14], &[0x10, 0, 0, 0, 2, 0], "the layout this test assumes");
+    // stale entry starts at `first_slack`: overwrite its 16 header bytes the way the marker would
+    blk[first_slack..first_slack + 16].fill(0);
+    blk[first_slack + 8] = 0x10;
+    blk[first_slack + 12] = 2;
+    let mut image = img.clone();
+    put_block(&mut image, 200, &blk);
+    let mut v = Ntfs::open(MemSource(image)).unwrap();
+    let deep = v.scan_deep(&mut |_, _| true).unwrap();
+    let f = deep.items.iter().find(|f| f.name == "dropped_name.txt").expect("the name is listed although its header is gone");
+    assert_eq!((f.size, f.deleted, f.rating), (1234, true, Rating::Unknown));
+    assert!(f.path.starts_with("docs/"), "{}", f.path);
+    assert!(f.note.contains("left over"), "{}", f.note);
+    // the same name once, however often the block repeats it
+    assert_eq!(deep.items.iter().filter(|f| f.name == "dropped_name.txt").count(), 1);
+}
+
+/// A header that does not agree with its key (zero sequence, a system file number, an odd length) is not trusted for the file number: the name is
+/// still listed when the key itself is sound, and the file number then stays unknown.
+#[test]
+fn a_damaged_header_costs_the_file_number_not_the_name() {
+    let mut im = NtfsImage::new();
+    let d = im.add_dir(5, "docs");
+    let img = im.finish();
+    let good = indx_block_with_slack(d, &[], &[(40, 3, "ok.txt", 10, false)]);
+    let cases: Vec<(&str, Box<dyn Fn(&mut Vec<u8>)>)> = vec![
+        ("a sequence number of zero", Box::new(|b| {
+            b[SLACK0 + 6] = 0;
+            b[SLACK0 + 7] = 0;
+        })),
+        ("a system file number", Box::new(|b| b[SLACK0] = 5)),
+        ("a length that is not a multiple of 8", Box::new(|b| b[SLACK0 + 8] |= 1)),
+    ];
+    for (what, hurt) in cases {
+        let mut blk = good.clone();
+        hurt(&mut blk);
+        let mut image = img.clone();
+        put_block(&mut image, 200, &blk);
+        let deep = Ntfs::open(MemSource(image)).unwrap().scan_deep(&mut |_, _| true).unwrap();
+        let f = deep.items.iter().find(|f| f.name == "ok.txt").unwrap_or_else(|| panic!("{what}: the name is lost"));
+        assert_eq!(f.id, 0, "{what}: the file number must not be taken from a header that disagrees with its key");
+    }
+}
+
 #[test]
 fn bytes_that_only_look_a_little_like_entries_are_not_listed() {
     let mut im = NtfsImage::new();
@@ -683,12 +737,6 @@ fn bytes_that_only_look_a_little_like_entries_are_not_listed() {
         ("a control character in the name", Box::new(|b| b[SLACK0 + 0x10 + 0x42] = 7)),
         ("a time before 1995", Box::new(|b| b[SLACK0 + 0x10 + 0x08 + 7] = 0)),
         ("a time after 2040", Box::new(|b| b[SLACK0 + 0x10 + 0x10 + 7] = 0x7F)),
-        ("a sequence number of zero", Box::new(|b| {
-            b[SLACK0 + 6] = 0;
-            b[SLACK0 + 7] = 0;
-        })),
-        ("a system file number", Box::new(|b| b[SLACK0] = 5)),
-        ("a length that is not a multiple of 8", Box::new(|b| b[SLACK0 + 8] |= 1)),
         ("the DOS name space", Box::new(|b| b[SLACK0 + 0x10 + 0x41] = 2)),
         ("a size larger than the allocation", Box::new(|b| {
             b[SLACK0 + 0x10 + 0x28..SLACK0 + 0x10 + 0x30].copy_from_slice(&5u64.to_le_bytes());

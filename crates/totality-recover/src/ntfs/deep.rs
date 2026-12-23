@@ -78,43 +78,52 @@ pub(super) fn parse_indx(block: &mut [u8]) -> Option<Vec<IndxEntry>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Entries lying in the slack of a block, from `from` to its end. Removing an entry moves the later ones down, so what was the end of the list
-/// keeps its old bytes. An entry is taken only when every field is consistent, since this reads bytes the file system considers free.
+/// Entries lying in the slack of a block, from `from` to its end. Removing an entry moves the later ones down and writes the end marker (16 bytes)
+/// after them, so what was the end of the list keeps its old bytes, except that the marker lands on the first 16 bytes of the last old entry:
+/// its file number and lengths are gone while its key (folder, times, sizes, name) is intact. So an entry is judged by its key, and its
+/// header only supplies the file number when it is still whole. An entry is taken only when every field is consistent, since this reads
+/// bytes the file system considers free.
 fn slack_entries(block: &[u8], from: usize) -> Vec<IndxEntry> {
     let mut out = Vec::new();
-    let mut s = (from + 7) & !7;
-    while s + 0x52 <= BLOCK {
-        match strict_entry(block, s) {
-            Some((e, len)) => {
+    let mut k = (from + 7) & !7;
+    while k + 0x42 <= BLOCK {
+        match stale_key(block, k) {
+            Some((mut e, len)) => {
+                if let Some((number, seq)) = whole_header(block, k - 0x10, len) {
+                    (e.number, e.seq) = (number, seq);
+                }
                 out.push(e);
-                s += len;
+                k += len;
             }
-            None => s += 8,
+            None => k += 8,
         }
     }
     out
 }
 
-fn strict_entry(b: &[u8], at: usize) -> Option<(IndxEntry, usize)> {
-    let len = u16_at(b, at + 8).ok()? as usize;
-    let key_len = u16_at(b, at + 10).ok()? as usize;
-    let flags = u16_at(b, at + 12).ok()?;
-    if flags & 2 != 0 || !(0x52..=0x260).contains(&len) || !len.is_multiple_of(8) || at + len > BLOCK || key_len < 0x42 || 0x10 + key_len > len {
-        return None;
-    }
-    let k = at + 0x10;
-    let name_len = b[k + 0x40] as usize;
-    if name_len == 0 || 0x42 + name_len * 2 > key_len || !matches!(b[k + 0x41], 0 | 1 | 3) {
+/// The file number and sequence of the entry header at `at` when it is whole: lengths that agree with the key behind it, not the end marker.
+fn whole_header(b: &[u8], at: usize, len: usize) -> Option<(u64, u16)> {
+    let (hlen, key_len, flags) = (u16_at(b, at + 8).ok()? as usize, u16_at(b, at + 10).ok()? as usize, u16_at(b, at + 12).ok()?);
+    let reference = u64_at(b, at).ok()?;
+    let (number, seq) = (reference & 0x0000_FFFF_FFFF_FFFF, (reference >> 48) as u16);
+    (flags & 2 == 0 && hlen == len && key_len + 0x10 <= len && number >= 16 && number <= u32::MAX as u64 && seq != 0).then_some((number, seq))
+}
+
+/// A file-name key at `k` (the bytes behind an entry's 16-byte header), judged on its own; the entry's length when it is one. The file
+/// number of the returned entry is 0: the caller reads it from the header when that survived.
+fn stale_key(b: &[u8], k: usize) -> Option<(IndxEntry, usize)> {
+    let name_len = *b.get(k + 0x40)? as usize;
+    let len = (0x52 + name_len * 2 + 7) & !7;
+    if name_len == 0 || k - 0x10 + len > BLOCK || !matches!(b[k + 0x41], 0 | 1 | 3) {
         return None;
     }
     let units: Vec<u16> = (0..name_len).map(|i| u16::from_le_bytes([b[k + 0x42 + i * 2], b[k + 0x43 + i * 2]])).collect();
     if units.iter().any(|&u| u < 0x20 || u == 0x2F || u == 0x5C || u == 0xFFFF) {
         return None;
     }
-    let reference = u64_at(b, at).ok()?;
-    let (number, seq) = (reference & 0x0000_FFFF_FFFF_FFFF, (reference >> 48) as u16);
-    let parent = u64_at(b, k).ok()? & 0x0000_FFFF_FFFF_FFFF;
-    if number < 16 || number > u32::MAX as u64 || seq == 0 || parent < 5 || parent > u32::MAX as u64 {
+    let parent = u64_at(b, k).ok()?;
+    let (parent, parent_seq) = (parent & 0x0000_FFFF_FFFF_FFFF, (parent >> 48) as u16);
+    if parent < 5 || parent > u32::MAX as u64 || parent_seq == 0 {
         return None;
     }
     for t in 0..4 {
@@ -123,11 +132,11 @@ fn strict_entry(b: &[u8], at: usize) -> Option<(IndxEntry, usize)> {
         }
     }
     let (alloc, size) = (u64_at(b, k + 0x28).ok()?, u64_at(b, k + 0x30).ok()?);
-    if alloc > 0 && size > alloc {
+    if (alloc > 0 && size > alloc) || alloc > 1 << 50 || size > 1 << 50 {
         return None;
     }
     Some((
-        IndxEntry { number, seq, parent, name: String::from_utf16(&units).ok()?, size, mtime: filetime_to_unix(u64_at(b, k + 0x10).ok()?), is_dir: u32_at(b, k + 0x38).ok()? & 0x1000_0000 != 0, stale: true },
+        IndxEntry { number: 0, seq: 0, parent, name: String::from_utf16(&units).ok()?, size, mtime: filetime_to_unix(u64_at(b, k + 0x10).ok()?), is_dir: u32_at(b, k + 0x38).ok()? & 0x1000_0000 != 0, stale: true },
         len,
     ))
 }
@@ -136,13 +145,25 @@ fn strict_entry(b: &[u8], at: usize) -> Option<(IndxEntry, usize)> {
 /// size and time are known and the data cannot be located.
 pub(super) fn add_named_only(items: &mut Vec<Found>, parsed: &[Parsed], by_number: &HashMap<u64, usize>, indx: Vec<IndxEntry>) {
     let mut seen: HashSet<(u64, u16)> = HashSet::new();
+    let mut seen_names: HashSet<(u64, String)> = HashSet::new();
+    // what the records and the entries that still list a file already say, by folder and name (for entries whose file number is gone)
+    let known_names: HashSet<(u64, String)> = parsed.iter().filter_map(|p| p.name.as_ref().map(|(parent, _, n)| (*parent, n.to_lowercase()))).collect();
+    let listed: HashSet<(u64, String)> = indx.iter().filter(|e| !e.stale).map(|e| (e.parent, e.name.to_lowercase())).collect();
     let mut entries: Vec<IndxEntry> = Vec::new();
     // entries the folder still lists come before the leftovers, and among leftovers the one with the newest time: the first of a file wins
     let mut indx = indx;
-    indx.sort_by_key(|e| (e.stale, std::cmp::Reverse(e.mtime)));
+    indx.sort_by_key(|e| (e.stale, e.number == 0, std::cmp::Reverse(e.mtime)));
     for e in indx {
+        if e.number == 0 {
+            let key = (e.parent, e.name.to_lowercase());
+            if !known_names.contains(&key) && !listed.contains(&key) && seen_names.insert(key) {
+                entries.push(e);
+            }
+            continue;
+        }
         let known = by_number.get(&e.number).map(|&i| &parsed[i]).is_some_and(|p| p.seq == e.seq || (!p.in_use && p.seq == e.seq.wrapping_add(1)));
-        if !known && seen.insert((e.number, e.seq)) {
+        if !known && seen.insert((e.number, e.seq)) && !seen_names.contains(&(e.parent, e.name.to_lowercase())) {
+            seen_names.insert((e.parent, e.name.to_lowercase()));
             entries.push(e);
         }
     }

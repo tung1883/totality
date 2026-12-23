@@ -15,7 +15,7 @@ param(
     [ValidateSet("ntfs", "fat32", "exfat")][string]$Fs = "ntfs",
     [int]$SizeMB = 256,
     [int]$Seed = 1,
-    [ValidateSet("delete-files", "delete-compressed", "delete-folder", "delete-fragmented", "delete-one-fragmented", "delete-then-write", "quick-format", "quick-format-sim")][string]$Scenario = "delete-files",
+    [ValidateSet("delete-files", "delete-compressed", "streams-and-slack", "delete-folder", "delete-fragmented", "delete-one-fragmented", "delete-then-write", "quick-format", "quick-format-sim")][string]$Scenario = "delete-files",
     [int]$DeletePercent = 30,
     [int]$FillPercent = 40,
     # size of the pieces the two big files are written in turns; small pieces shatter them (NTFS then needs an attribute list)
@@ -184,6 +184,60 @@ try {
                     $deleted.Add("F`t$($f.Path)`t$($f.Size)`t$($f.Hash)")
                 }
             }
+        }
+        "streams-and-slack" {
+            # NTFS only.
+            if ($Fs -ne "ntfs") { throw "streams-and-slack needs -Fs ntfs" }
+            # slack: 300 files with long names in one folder (its index no longer fits in the file record), 200 deleted, then 150 new files
+            # that take over the freed file records
+            New-Item -ItemType Directory -Force (Join-Path $root "many"), (Join-Path $root "churn") | Out-Null
+            $made = @()
+            for ($i = 0; $i -lt 300; $i++) {
+                $rel = "many/an_entry_with_a_fairly_long_name_{0:D4}.txt" -f $i
+                $data = New-Text (200 + $rng.Next(200))
+                [IO.File]::WriteAllBytes((Join-Path $root ($rel -replace '/', '\')), $data)
+                $made += [pscustomobject]@{ Path = $rel; Size = $data.Length; Hash = (Hex $sha.ComputeHash($data)) }
+            }
+            Write-VolumeCache -DriveLetter $letter
+            foreach ($m in $made) {
+                $manifest.Add("F`t$($m.Path)`t$($m.Size)`t$($m.Hash)")
+                if ($rng.Next(100) -lt 67) {
+                    Remove-Item -LiteralPath (Join-Path $root ($m.Path -replace '/', '\')) -Force
+                    $deleted.Add("F`t$($m.Path)`t$($m.Size)`t$($m.Hash)")
+                }
+            }
+            for ($i = 0; $i -lt 150; $i++) {
+                $rel = "churn/new_file_{0:D4}.txt" -f $i
+                $data = New-Text (200 + $rng.Next(200))
+                [IO.File]::WriteAllBytes((Join-Path $root ($rel -replace '/', '\')), $data)
+                $manifest.Add("F`t$rel`t$($data.Length)`t$(Hex $sha.ComputeHash($data))")
+            }
+            $manifest.Add("D`tmany`t0`t"); $manifest.Add("D`tchurn`t0`t")
+            # Streams: S, path, stream, size, sha256 of the bytes, deleted (1 when the file that holds it was deleted). Done after the new files
+            # below, so the records of the files deleted here are not taken over.
+            $streams = [Collections.Generic.List[string]]::new()
+            $toDelete = @()
+            $k = 0
+            foreach ($f in @($files)) {
+                if ($f.Path -like "archive_*") { continue }
+                $k++; if ($k % 4 -ne 0) { continue }
+                $p = Join-Path $root ($f.Path -replace '/', '\')
+                $gone = ($k % 12 -eq 0)
+                foreach ($s in @(@("note", 80), @("blob", (20000 + $rng.Next(30000))))) {
+                    $text = [Text.Encoding]::ASCII.GetString((New-Text $s[1]))
+                    Set-Content -LiteralPath $p -Stream $s[0] -Value $text -NoNewline -Encoding ASCII
+                    $bytes = [Text.Encoding]::ASCII.GetBytes($text)
+                    $streams.Add("S`t$($f.Path)`t$($s[0])`t$($bytes.Length)`t$(Hex $sha.ComputeHash($bytes))`t$([int]$gone)")
+                }
+                if ($gone) { $toDelete += $f }
+            }
+            # the data must be on the disk before the files go: a file deleted while its data is still in the cache never gets it written
+            Write-VolumeCache -DriveLetter $letter
+            foreach ($f in $toDelete) {
+                Remove-Item -LiteralPath (Join-Path $root ($f.Path -replace '/', '\')) -Force
+                $deleted.Add("F`t$($f.Path)`t$($f.Size)`t$($f.Hash)")
+            }
+            [IO.File]::WriteAllLines((Join-Path $Out "$Name.streams.tsv"), $streams)
         }
         "delete-folder" {
             $top = $tops[$rng.Next($tops.Count)]
