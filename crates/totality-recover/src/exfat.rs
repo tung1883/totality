@@ -55,8 +55,16 @@ impl<S: Source> ExFat<S> {
     pub fn open(mut src: S) -> io::Result<ExFat<S>> {
         let mut b = [0u8; 512];
         src.read_at(0, &mut b)?;
-        if &b[3..11] != b"EXFAT   " || b[510] != 0x55 || b[511] != 0xAA {
-            return Err(bad("not an exFAT volume"));
+        let is_boot = |b: &[u8; 512]| &b[3..11] == b"EXFAT   " && b[510] == 0x55 && b[511] == 0xAA;
+        if !is_boot(&b) {
+            // the boot region is written twice: the second copy starts at sector 12
+            let mut copy = [0u8; 512];
+            let found = [512u64, 4096].iter().any(|&bps| src.read_at(12 * bps, &mut copy).is_ok() && is_boot(&copy) && (1u64 << copy[0x6C].min(63)) == bps);
+            if found {
+                b = copy;
+            } else {
+                return Err(bad("not an exFAT volume"));
+            }
         }
         let (bps_shift, spc_shift) = (b[0x6C] as u32, b[0x6D] as u32);
         if !(9..=12).contains(&bps_shift) || bps_shift + spc_shift > 25 {
@@ -98,6 +106,10 @@ impl<S: Source> ExFat<S> {
             return Err(bad("the allocation bitmap could not be read"));
         }
         Ok(CarveMap { start: self.heap_start, cluster: self.cluster, count: self.clusters as u64, used: self.bitmap.clone() })
+    }
+
+    pub(crate) fn geometry(&self) -> (u64, i64) {
+        (self.cluster, self.heap_start as i64 - 2 * self.cluster as i64)
     }
 
     pub fn source(&mut self) -> &mut S {
@@ -332,6 +344,11 @@ impl<S: Source> ExFat<S> {
         match &f.data {
             Data::None | Data::Span { .. } => {}
             Data::Resident(bytes) => out.write_all(bytes)?,
+            Data::Compressed { .. } => {
+                drop(out);
+                let _ = std::fs::remove_file(dest);
+                return Err(io::Error::new(io::ErrorKind::Unsupported, format!("{}: compressed data belongs to NTFS only", f.name)));
+            }
             Data::Unsupported(why) => {
                 drop(out);
                 let _ = std::fs::remove_file(dest);

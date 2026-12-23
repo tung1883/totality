@@ -26,8 +26,22 @@ const USAGE: &str = "usage:
   totality-cli search <source> QUERY...                  index the volume and search it (words, \"phrase\", ext:, size:, date:, folder:, file:)
   totality-cli search --pipe [--json] [--limit N] [--scope everywhere|pc|mac] [--sort name|path|size|date|ext] [--desc] QUERY...
                                                    ask a RUNNING Totality (all PC drives and Mac disks it indexes); exit 0 results, 1 none, 2 Totality not running
-  totality-cli recover list|copy (--image PATH | --disk N) [--partition P] [--deep] [--carve] [--types FILE] [--checkpoint FILE] [--save-scan FILE | --load-scan FILE] [--all] [--filter TEXT] [--rating intact,likely,partly,overwritten,unknown] [--out DIR]
-                                                   lists deleted files of an NTFS volume with a rating of how much is still there, or copies them to DIR (never writes to the source)
+  totality-cli recover list|copy (--image PATH | --disk N) [--partition P] [--fat 1|2|auto] [--deep] [--carve] [--types FILE] [--checkpoint FILE] [--save-scan FILE | --load-scan FILE] [--all] [--filter TEXT] [--rating intact,likely,partly,overwritten,unknown] [--out DIR]
+                                                   lists deleted files with a rating of how much is still there, or copies them to DIR (never writes to the source).
+                                                   NTFS, FAT, exFAT, ext2/3/4, HFS+, btrfs, APFS; --deep also searches the whole volume for what the file system no longer lists;
+                                                   --fat chooses the copy of a FAT volume's allocation table (default: the better one)
+  totality-cli recover list|copy --raid DISK,DISK,... [--layout left-symmetric|left-asymmetric|right-symmetric|right-asymmetric|raid0|raid1] [--stripe 64K] [--order 1,2,0] ...
+                                                   the same on a RAID set made of disk images or disks ('-' for a missing disk)
+  totality-cli recover volumes (--image PATH | --disk N) [--deep]
+                                                   lists the volumes on a disk with how good each looks (files found, how many sampled files come out whole); --volume N picks one in the other commands
+  totality-cli recover sectors (--image PATH | --disk N | --raid ...) [--volume N] [--all] [--filter TEXT] [--unit sectors|bytes] [--sector-size 512] [--ranges A-B,...] [--bad-log FILE.bad.txt] [--format text|csv]
+                                                   where each file lies on the disk: for a partial clone, or only the files touching some sectors or the unreadable stretches of an image copy
+  totality-cli recover raid-detect --raid DISK,DISK,...
+                                                   tries the likely settings of a RAID set and prints the best ones
+  totality-cli recover make-type --ext NAME[,NAME] --samples DIR [--out FILE]
+                                                   makes a file type for the signature search from sample files (the common start, the common end)
+  totality-cli recover test-type --types FILE --file PATH
+                                                   says whether the types in FILE match a file and where they would end it
   totality-cli recover hex (--image PATH | --disk N) [--partition P] [--offset N] [--length N]
                                                    shows the bytes at a place (numbers decimal or 0x...), read-only
   totality-cli recover map (--image PATH | --disk N) [--partition P] [--deep]

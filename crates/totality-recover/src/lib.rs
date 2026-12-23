@@ -4,15 +4,24 @@
 //! rating that says how much of its data is still where the file system left it; the rating never claims more than was
 //! checked.
 pub mod apfs;
+pub mod btrfs;
 pub mod carve;
 pub(crate) mod checkpoint;
 pub mod exfat;
+pub mod ext;
 pub mod fat;
+pub mod hfs;
+pub mod fragments;
 pub mod image;
+pub(crate) mod jump;
+pub mod lznt1;
+pub(crate) mod gf256;
 pub mod ntfs;
 pub mod safety;
+pub mod raid;
 pub mod save;
 pub mod source;
+pub mod testkit;
 pub mod verify;
 pub mod view;
 pub mod volume;
@@ -64,6 +73,9 @@ pub enum Data {
     Resident(Vec<u8>),
     /// In clusters of the volume.
     Runs(Vec<Run>),
+    /// NTFS compressed file: the runs (in clusters) as the file system stores them, in units of `unit` clusters. A unit with a sparse
+    /// tail holds LZNT1-compressed data in its allocated clusters; a fully allocated unit is stored as it is (see [`lznt1`]).
+    Compressed { runs: Vec<Run>, unit: u32 },
     /// One piece at a byte offset of the source, found by its signature (see [`carve`]).
     Span { offset: u64 },
     /// Cannot be copied by this version, and why.
@@ -97,6 +109,8 @@ pub struct Scan {
     pub records: u64,
     /// Records that looked like file records but failed their own checks (not listed in `items`).
     pub damaged_records: u64,
+    /// Bytes the scan could not read (a damaged disk); it went on around them.
+    pub unreadable_bytes: u64,
 }
 
 /// What a copy did.

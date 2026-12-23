@@ -1,5 +1,6 @@
 //! NTFS: lists the files of the master file table, deleted ones included, rates them against the cluster bitmap and
 //! copies them out. Read-only.
+mod deep;
 use crate::carve::CarveMap;
 use crate::source::Source;
 use crate::{create_new, Data, Found, Rating, Report, Run, Scan};
@@ -155,6 +156,8 @@ struct Parsed {
     stray: bool,
     /// the record failed its check values and was read anyway
     repaired: bool,
+    /// an image of the record found inside the file system's log, not in the file table or in free space
+    from_log: bool,
     in_use: bool,
     is_dir: bool,
     /// non-zero in a record that continues another one; such records carry no name of their own
@@ -177,14 +180,23 @@ pub struct Ntfs<S: Source> {
     mft_len: u64,
     /// which records the file table says are in use (empty when it could not be read)
     mft_bitmap: Vec<u8>,
+    /// where the whole-volume search saves its progress, and how often (see `set_checkpoint`)
+    checkpoint: Option<(std::path::PathBuf, std::time::Duration)>,
 }
 
 impl<S: Source> Ntfs<S> {
     pub fn open(mut src: S) -> io::Result<Ntfs<S>> {
         let mut boot = [0u8; 512];
         src.read_at(0, &mut boot)?;
-        if &boot[3..11] != b"NTFS    " || boot[510] != 0x55 || boot[511] != 0xAA {
-            return Err(bad("not an NTFS volume (no NTFS boot sector)"));
+        let is_boot = |b: &[u8; 512]| &b[3..11] == b"NTFS    " && b[510] == 0x55 && b[511] == 0xAA;
+        if !is_boot(&boot) {
+            // the volume keeps a copy of its boot sector in its last sector
+            let mut copy = [0u8; 512];
+            if src.len() >= 1024 && src.read_at(src.len() - 512, &mut copy).is_ok() && is_boot(&copy) {
+                boot = copy;
+            } else {
+                return Err(bad("not an NTFS volume (no NTFS boot sector)"));
+            }
         }
         let bps = u16_at(&boot, 0x0B)? as u64;
         let spc = match boot[0x0D] {
@@ -205,7 +217,7 @@ impl<S: Source> Ntfs<S> {
         if !(1024..=65536).contains(&record_size) || total_clusters == 0 || mft_lcn >= total_clusters {
             return Err(bad("bad NTFS boot sector values"));
         }
-        let mut vol = Ntfs { src, cluster, record_size, total_clusters, mft_runs: Vec::new(), mft_len: 0, mft_bitmap: Vec::new() };
+        let mut vol = Ntfs { src, cluster, record_size, total_clusters, mft_runs: Vec::new(), mft_len: 0, mft_bitmap: Vec::new(), checkpoint: None };
         // record 0 describes the file table itself
         let mut rec = vec![0u8; record_size];
         vol.src.read_at(mft_lcn * cluster, &mut rec)?;
@@ -243,6 +255,11 @@ impl<S: Source> Ntfs<S> {
 
     pub fn source(&mut self) -> &mut S {
         &mut self.src
+    }
+
+    /// Cluster `c` lies at byte `base + c * unit` of the volume.
+    pub(crate) fn geometry(&self) -> (u64, i64) {
+        (self.cluster, 0)
     }
 
     pub fn cluster_size(&self) -> u64 {
@@ -311,7 +328,21 @@ impl<S: Source> Ntfs<S> {
                         if a.flags & 0x4000 != 0 {
                             data = Data::Unsupported("encrypted");
                         } else if a.flags & 0x0001 != 0 {
-                            data = Data::Unsupported("compressed");
+                            // compressed: the compression unit is 2^n clusters, n at 0x22; the size stored on disk is at 0x40
+                            let unit_log = u16_at(a.raw, 0x22)?;
+                            size = u64_at(a.raw, 0x30)?;
+                            let off = u16_at(a.raw, 0x20)? as usize;
+                            match parse_runs(a.raw.get(off..).unwrap_or(&[]), u64_at(a.raw, 0x10)?, self.total_clusters) {
+                                Ok(runs) if (1..=12).contains(&unit_log) => {
+                                    data = Data::Compressed { runs, unit: 1 << unit_log };
+                                    note = format!("compressed by NTFS: {} bytes of data stored in {} bytes", size, u64_at(a.raw, 0x40).unwrap_or(0));
+                                }
+                                Ok(_) => data = Data::Unsupported("a compressed file with a damaged compression unit size"),
+                                Err(e) => {
+                                    data = Data::Unsupported("damaged list of data runs");
+                                    note = e.to_string();
+                                }
+                            }
                         } else {
                             size = u64_at(a.raw, 0x30)?;
                             let off = u16_at(a.raw, 0x20)? as usize;
@@ -334,7 +365,7 @@ impl<S: Source> Ntfs<S> {
                 _ => {}
             }
         }
-        Ok(Parsed { number, seq, lsn: u64_at(rec, 8)?, stray: false, repaired: false, in_use: flags & 1 != 0, is_dir: flags & 2 != 0, base, name: name.map(|n| (n.1, n.2, n.3)), has_list, size, mtime, data, note })
+        Ok(Parsed { number, seq, lsn: u64_at(rec, 8)?, stray: false, repaired: false, from_log: false, in_use: flags & 1 != 0, is_dir: flags & 2 != 0, base, name: name.map(|n| (n.1, n.2, n.3)), has_list, size, mtime, data, note })
     }
 
     /// The cluster bitmap: bit set means in use.
@@ -357,55 +388,7 @@ impl<S: Source> Ntfs<S> {
     /// Reads the file table the volume uses now.
     pub fn scan(&mut self) -> io::Result<Scan> {
         let (parsed, records, damaged) = self.collect()?;
-        self.finish(parsed, records, damaged)
-    }
-
-    /// Reads the file table, then looks at every 512 bytes of the whole volume for file records that are not part of it
-    /// any more: the old table after a quick format, records left behind when the table moved. A record of the live
-    /// table always wins over a stray copy; between stray copies the newer one (larger log sequence number) wins.
-    /// `progress(done, total)` is called now and then, in bytes; it returns false to cancel.
-    pub fn scan_deep(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
-        let (mut parsed, records, mut damaged) = self.collect()?;
-        let live: std::collections::HashSet<u64> = parsed.iter().map(|p| p.number).collect();
-        let mut stray: HashMap<u64, Parsed> = HashMap::new();
-        let total = self.total_clusters * self.cluster;
-        let rs = self.record_size;
-        let mut buf = vec![0u8; (4 * CHUNK) as usize + rs];
-        let mut off = 0u64;
-        while off < total {
-            let n = ((4 * CHUNK) + rs as u64).min(total - off) as usize;
-            if self.src.read_at(off, &mut buf[..n]).is_err() {
-                off += 4 * CHUNK;
-                continue; // an unreadable stretch: go on with the next one
-            }
-            let mut at = 0usize;
-            while at + rs <= n && (at as u64) < 4 * CHUNK {
-                if &buf[at..at + 4] == b"FILE" {
-                    let mut rec = buf[at..at + rs].to_vec();
-                    match (u32_at(&rec, 0x2C), unfix(&mut rec)) {
-                        (Ok(number), Ok(())) => {
-                            let number = number as u64;
-                            if !live.contains(&number) {
-                                if let Ok(mut p) = self.parse(number, &rec) {
-                                    p.stray = true;
-                                    if stray.get(&number).is_none_or(|old| p.lsn > old.lsn) {
-                                        stray.insert(number, p);
-                                    }
-                                }
-                            }
-                        }
-                        _ => damaged += 1,
-                    }
-                }
-                at += 512;
-            }
-            off += 4 * CHUNK;
-            if !progress(off.min(total), total) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
-        }
-        parsed.extend(stray.into_values());
-        self.finish(parsed, records, damaged)
+        self.finish(parsed, records, damaged, Vec::new())
     }
 
     /// A file with very many pieces keeps part of its run list in other records, named by its attribute list. Reads those and
@@ -413,6 +396,10 @@ impl<S: Source> Ntfs<S> {
     fn complete(&mut self, p: &mut Parsed, rec: &[u8]) {
         let list = attrs(rec);
         let Some(al) = list.iter().find(|a| a.ty == ATTR_LIST) else { return };
+        if matches!(p.data, Data::Compressed { .. }) {
+            p.data = Data::Unsupported("a compressed file whose run list is split over several records");
+            return;
+        }
         let bytes: io::Result<Vec<u8>> = if !al.nonres {
             (|| {
                 let (len, off) = (u32_at(al.raw, 0x10)? as usize, u16_at(al.raw, 0x14)? as usize);
@@ -547,7 +534,7 @@ impl<S: Source> Ntfs<S> {
         Ok((parsed, records, damaged))
     }
 
-    fn finish(&mut self, parsed: Vec<Parsed>, records: u64, damaged: u64) -> io::Result<Scan> {
+    fn finish(&mut self, parsed: Vec<Parsed>, records: u64, damaged: u64, indx: Vec<deep::IndxEntry>) -> io::Result<Scan> {
         let bitmap = self.bitmap()?;
         let used = |lcn: u64| bitmap.get((lcn / 8) as usize).is_some_and(|b| b >> (lcn % 8) & 1 != 0);
 
@@ -562,7 +549,9 @@ impl<S: Source> Ntfs<S> {
             let (rating, mut note) = match &p.data {
                 Data::None | Data::Resident(_) | Data::Span { .. } => (Rating::Intact, String::new()),
                 Data::Unsupported(why) => (Rating::Unknown, why.to_string()),
-                Data::Runs(runs) => {
+                // a file the table still lists keeps its clusters: that they are all in use says nothing about it
+                Data::Runs(_) | Data::Compressed { .. } if p.in_use && !p.stray => (Rating::Intact, String::new()),
+                Data::Runs(runs) | Data::Compressed { runs, .. } => {
                     let (mut total, mut taken) = (0u64, 0u64);
                     for r in runs {
                         if let Some(l) = r.lcn {
@@ -584,13 +573,17 @@ impl<S: Source> Ntfs<S> {
             if note.is_empty() {
                 note = p.note.clone();
             }
-            let rating = if p.repaired && rating == Rating::Intact { Rating::Likely } else { rating };
+            let rating = if (p.repaired || p.from_log) && rating == Rating::Intact { Rating::Likely } else { rating };
+            if p.from_log {
+                note = format!("an old copy of the file's record found in the file system's log{}{}", if note.is_empty() { "" } else { "; " }, note);
+            }
             if p.repaired {
                 note = format!("the file's record failed its check values or is marked damaged, and was read anyway{}{}", if note.is_empty() { "" } else { "; " }, note);
             }
             items.push(Found { id: p.number, path, name: name.clone(), size: p.size, mtime: p.mtime, is_dir: p.is_dir, deleted: !p.in_use || p.stray, rating, note, data: p.data.clone() });
         }
-        Ok(Scan { items, records, damaged_records: damaged })
+        deep::add_named_only(&mut items, &parsed, &by_number, indx);
+        Ok(Scan { items, records, damaged_records: damaged, unreadable_bytes: 0 })
     }
 
     /// Folder names from the top down. A parent counts only if its record still has the sequence number the child
@@ -617,9 +610,68 @@ impl<S: Source> Ntfs<S> {
                 _ => break,
             }
         }
+        // the folder that went missing is named by its number, so files of the same lost folder stay together
+        parts.push(format!("dir-{parent}"));
         parts.push("$Orphan".into());
         parts.reverse();
         parts.join("/")
+    }
+
+    /// Writes a compressed file unit by unit. A unit is `unit` clusters. Counting its allocated clusters tells how it is stored: none, it is
+    /// zeros; all, it is stored as it is; some (the rest is a sparse tail), it is LZNT1 data. A unit that cannot be read or decompressed is
+    /// written as zeros and counted as missing, so the verdict flags the file.
+    fn copy_compressed(&mut self, runs: &[Run], unit: u32, size: u64, out: &mut std::fs::File) -> io::Result<Report> {
+        let unit = unit as u64;
+        let unit_bytes = unit * self.cluster;
+        let units = size.div_ceil(unit_bytes);
+        if units > 1 << 26 {
+            return Err(bad("a compressed file with an absurd number of units"));
+        }
+        // how many clusters of each unit are allocated, from the run list in one pass
+        let mut allocated = vec![0u16; units as usize];
+        for r in runs.iter().filter(|r| r.lcn.is_some()) {
+            let (mut v, end) = (r.vcn, r.vcn + r.len);
+            while v < end {
+                let u = v / unit;
+                if u >= units {
+                    break;
+                }
+                let upto = end.min((u + 1) * unit);
+                allocated[u as usize] = allocated[u as usize].saturating_add((upto - v) as u16);
+                v = upto;
+            }
+        }
+        let mut report = Report::default();
+        let mut buf = vec![0u8; unit_bytes as usize];
+        for u in 0..units {
+            let n = (size - u * unit_bytes).min(unit_bytes) as usize;
+            let a = allocated[u as usize] as u64;
+            let ok = if a == 0 {
+                buf[..n].fill(0);
+                true
+            } else if a >= unit {
+                self.read_runs(runs, u * unit_bytes, &mut buf[..n]).is_ok()
+            } else {
+                let mut raw = vec![0u8; (a * self.cluster) as usize];
+                match self.read_runs(runs, u * unit_bytes, &mut raw).ok().and_then(|_| crate::lznt1::decompress(&raw, unit_bytes as usize).ok()) {
+                    Some(d) => {
+                        buf[..n].fill(0);
+                        let k = d.len().min(n);
+                        buf[..k].copy_from_slice(&d[..k]);
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if ok {
+                report.written += n as u64;
+            } else {
+                buf[..n].fill(0);
+                report.missing += n as u64;
+            }
+            out.write_all(&buf[..n])?;
+        }
+        Ok(report)
     }
 
     /// Copies one file to `dest` (which must not exist). Parts that cannot be read are written as zeros and counted.
@@ -636,6 +688,11 @@ impl<S: Source> Ntfs<S> {
                 drop(out);
                 let _ = std::fs::remove_file(dest);
                 return Err(io::Error::new(io::ErrorKind::Unsupported, format!("{}: {why}", f.name)));
+            }
+            Data::Compressed { runs, unit } => {
+                let r = self.copy_compressed(runs, *unit, f.size, &mut out)?;
+                report.written = r.written;
+                report.missing = r.missing;
             }
             Data::Runs(runs) => {
                 let mut buf = vec![0u8; CHUNK as usize];

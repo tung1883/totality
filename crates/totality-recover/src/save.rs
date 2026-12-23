@@ -51,14 +51,32 @@ fn rating_from(s: &str) -> Rating {
     }
 }
 
+fn encode_runs(runs: &[Run]) -> String {
+    runs.iter().map(|r| format!("{}:{}:{}", r.vcn, r.lcn.map_or("-".to_string(), |l| l.to_string()), r.len)).collect::<Vec<_>>().join(",")
+}
+
+fn decode_runs(rest: &str) -> io::Result<Vec<Run>> {
+    let mut runs = Vec::new();
+    for part in rest.split(',').filter(|p| !p.is_empty()) {
+        let f: Vec<&str> = part.split(':').collect();
+        if f.len() != 3 {
+            return Err(bad("bad run"));
+        }
+        runs.push(Run {
+            vcn: f[0].parse().map_err(|_| bad("bad run"))?,
+            lcn: if f[1] == "-" { None } else { Some(f[1].parse().map_err(|_| bad("bad run"))?) },
+            len: f[2].parse().map_err(|_| bad("bad run"))?,
+        });
+    }
+    Ok(runs)
+}
+
 fn encode_data(d: &Data) -> String {
     match d {
         Data::None => "none".into(),
         Data::Resident(b) => format!("res:{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
-        Data::Runs(runs) => format!(
-            "runs:{}",
-            runs.iter().map(|r| format!("{}:{}:{}", r.vcn, r.lcn.map_or("-".to_string(), |l| l.to_string()), r.len)).collect::<Vec<_>>().join(",")
-        ),
+        Data::Runs(runs) => format!("runs:{}", encode_runs(runs)),
+        Data::Compressed { runs, unit } => format!("lznt1:{unit};{}", encode_runs(runs)),
         Data::Span { offset } => format!("span:{offset}"),
         Data::Unsupported(why) => format!("unsup:{}", esc(why)),
     }
@@ -81,20 +99,14 @@ fn decode_data(s: &str) -> io::Result<Data> {
             }
             Data::Resident(v)
         }
-        "runs" => {
-            let mut runs = Vec::new();
-            for part in rest.split(',').filter(|p| !p.is_empty()) {
-                let f: Vec<&str> = part.split(':').collect();
-                if f.len() != 3 {
-                    return Err(bad("bad run"));
-                }
-                runs.push(Run {
-                    vcn: f[0].parse().map_err(|_| bad("bad run"))?,
-                    lcn: if f[1] == "-" { None } else { Some(f[1].parse().map_err(|_| bad("bad run"))?) },
-                    len: f[2].parse().map_err(|_| bad("bad run"))?,
-                });
+        "runs" => Data::Runs(decode_runs(rest)?),
+        "lznt1" => {
+            let (unit, runs) = rest.split_once(';').ok_or_else(|| bad("bad compressed data field"))?;
+            let unit: u32 = unit.parse().map_err(|_| bad("bad compression unit"))?;
+            if unit == 0 || unit > 1 << 16 {
+                return Err(bad("bad compression unit"));
             }
-            Data::Runs(runs)
+            Data::Compressed { runs: decode_runs(runs)?, unit }
         }
         "span" => Data::Span { offset: rest.parse().map_err(|_| bad("bad span"))? },
         // the reasons are fixed texts of this program; a text read back is kept for the life of the process
@@ -172,16 +184,18 @@ mod tests {
                 item(3, Data::Runs(vec![Run { vcn: 0, lcn: Some(9), len: 2 }, Run { vcn: 2, lcn: None, len: 1 }])),
                 item(4, Data::Span { offset: 4096 }),
                 item(5, Data::Unsupported("compressed")),
+                item(6, Data::Compressed { runs: vec![Run { vcn: 0, lcn: Some(100), len: 5 }, Run { vcn: 5, lcn: None, len: 11 }], unit: 16 }),
             ],
             records: 10,
             damaged_records: 2,
+            unreadable_bytes: 0,
         };
         let mut bytes = Vec::new();
         save(&scan, &mut bytes).unwrap();
         let back = load(io::Cursor::new(bytes)).unwrap();
         assert_eq!(back.records, 10);
         assert_eq!(back.damaged_records, 2);
-        assert_eq!(back.items.len(), 5);
+        assert_eq!(back.items.len(), scan.items.len());
         for (a, b) in scan.items.iter().zip(&back.items) {
             assert_eq!((a.id, &a.path, &a.name, a.size, a.mtime, a.rating, &a.note), (b.id, &b.path, &b.name, b.size, b.mtime, b.rating, &b.note));
             assert_eq!(format!("{:?}", a.data), format!("{:?}", b.data));

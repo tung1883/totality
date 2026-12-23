@@ -318,3 +318,56 @@ fn records_marked_baad_are_read() {
     let _ = std::fs::remove_dir_all(&out);
     assert_eq!(right, want.len());
 }
+
+/// With the first sector of the volume gone (zeros), the copy of the boot sector the file system keeps must give the same
+/// result as the undamaged volume.
+#[test]
+fn a_lost_boot_sector_costs_nothing() {
+    for name in ["ntfs-delete", "ntfs-real", "fat32-delete", "fat32-real", "exfat-delete", "exfat-real"] {
+        let Some((vhd, _)) = lab(name) else { continue };
+        let whole = open_with(&vhd, vec![]).scan_sync();
+        let (o, _) = partition(&vhd);
+        let hurt = open_with(&vhd, vec![(o, 512, Kind::Zero)]);
+        let got = hurt.scan_sync();
+        assert!(!whole.is_empty());
+        let key = |v: &[totality_recover::Found]| {
+            let mut k: Vec<(String, u64, bool)> = v.iter().map(|f| (f.path.clone(), f.size, f.deleted)).collect();
+            k.sort();
+            k
+        };
+        assert_eq!(key(&got), key(&whole), "{name}: the copy of the boot sector must give the same files");
+    }
+}
+
+/// FAT keeps two copies of its table. With a stretch of the first one gone (zeros), the scan must still give the files of the undamaged volume.
+#[test]
+fn a_damaged_first_fat_costs_nothing() {
+    let mut forced_differs = false;
+    let mut seen = false;
+    for name in ["fat32-delete", "fat32-real", "fat32-frag"] {
+        let Some((vhd, _)) = lab(name) else { continue };
+        let whole = open_with(&vhd, vec![]).scan_sync();
+        let (o, _) = partition(&vhd);
+        let mut probe = FileSource::open(&vhd).unwrap();
+        let mut boot = [0u8; 512];
+        probe.read_at(o, &mut boot).unwrap();
+        let (reserved, fat_sectors) = (u16::from_le_bytes([boot[0x0E], boot[0x0F]]) as u64, u32::from_le_bytes(boot[0x24..0x28].try_into().unwrap()) as u64);
+        assert!(boot[0x10] >= 2, "{name}: a lab FAT32 volume has two tables");
+        // the middle half of the first table
+        let (from, len) = (o + (reserved * 512) + fat_sectors * 512 / 4, fat_sectors * 512 / 2);
+        let hurt = open_with(&vhd, vec![(from, len, Kind::Zero)]);
+        let got = hurt.scan_sync();
+        let key = |v: &[totality_recover::Found]| {
+            let mut k: Vec<(String, u64, bool, String)> = v.iter().map(|f| (f.path.clone(), f.size, f.deleted, format!("{:?}", f.rating))).collect();
+            k.sort();
+            k
+        };
+        assert_eq!(key(&got), key(&whole), "{name}: the second table must make up for the first");
+        // the damage must matter: following the damaged copy changes something on at least one of the disks
+        let mut forced = open_with(&vhd, vec![(from, len, Kind::Zero)]);
+        forced.set_fat_table(totality_recover::fat::FatTable::First).unwrap();
+        forced_differs |= key(&forced.scan_sync()) != key(&whole);
+        seen = true;
+    }
+    assert!(!seen || forced_differs, "the damage was too small to matter: this test would pass without the feature");
+}

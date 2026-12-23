@@ -99,6 +99,14 @@ pub fn verify_bytes(data: &[u8], name: &str) -> Verdict {
         }
     } else if data.starts_with(b"PK\x03\x04") {
         zip(data)
+    } else if let Some(family) = structural_family(data, &ext) {
+        match crate::carve::structural_end(family, data) {
+            Some(end) if end == data.len() => Ok(()),
+            // a program may carry data after its last section (an installer): the structure is fine, the rest is unknown
+            Some(end) if family == "exe" && end < data.len() => return Verdict::Unchecked,
+            Some(end) => Err(format!("the file's own structure ends at byte {end}, but the file has {} bytes", data.len())),
+            None => Err(format!("the {family} structure does not hold together")),
+        }
     } else if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "pdf" | "zip" | "docx" | "xlsx" | "pptx") {
         Err(format!("a .{ext} file that does not start like one"))
     } else if matches!(ext.as_str(), "txt" | "csv" | "md" | "log" | "json" | "xml" | "html" | "htm" | "ini" | "cfg") {
@@ -109,6 +117,25 @@ pub fn verify_bytes(data: &[u8], name: &str) -> Verdict {
     match result {
         Ok(()) => Verdict::Good,
         Err(why) => Verdict::Damaged(why),
+    }
+}
+
+/// Which of the length-carrying families `data` claims to be, by its first bytes (and, for programs, its name).
+fn structural_family(data: &[u8], ext: &str) -> Option<&'static str> {
+    if data.starts_with(b"BM") && ext == "bmp" {
+        Some("bmp")
+    } else if data.starts_with(b"RIFF") && matches!(ext, "wav" | "avi" | "webp") {
+        Some("riff")
+    } else if data.starts_with(b"SQLite format 3\0") {
+        Some("sqlite")
+    } else if data.get(4..8) == Some(b"ftyp") {
+        Some("mp4")
+    } else if data.starts_with(b"OggS") {
+        Some("ogg")
+    } else if data.starts_with(b"MZ") && matches!(ext, "exe" | "dll" | "sys" | "scr") {
+        Some("exe")
+    } else {
+        None
     }
 }
 

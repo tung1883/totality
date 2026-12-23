@@ -65,7 +65,21 @@ pub struct Fat<S: Source> {
     /// FAT16 only: the fixed root folder
     root_start: u64,
     root_len: u64,
-    fat: Vec<u8>,
+    /// the copies of the allocation table (one or two), each with the sectors that could not be read taken from the other copy
+    tables: Vec<Vec<u8>>,
+    /// which of `tables` the scan follows
+    active: usize,
+    /// what was decided about the tables and why, for the user
+    report: String,
+}
+
+/// Which copy of the allocation table to follow. FAT keeps two; after damage they can differ, and the wrong one gives wrong chains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FatTable {
+    /// the one under which more live files have a chain that ends where the file's size says (the first on a tie)
+    Auto,
+    First,
+    Second,
 }
 
 impl<S: Source> Fat<S> {
@@ -73,7 +87,13 @@ impl<S: Source> Fat<S> {
         let mut b = [0u8; 512];
         src.read_at(0, &mut b)?;
         if b[510] != 0x55 || b[511] != 0xAA || &b[3..11] == b"NTFS    " || &b[3..11] == b"EXFAT   " {
-            return Err(bad("not a FAT volume"));
+            // FAT32 keeps a copy of its boot sector at sector 6
+            let mut copy = [0u8; 512];
+            if src.read_at(6 * 512, &mut copy).is_ok() && copy[510] == 0x55 && copy[511] == 0xAA && &copy[0x52..0x5A] == b"FAT32   " && le16(&copy, 0x0B) == 512 {
+                b = copy;
+            } else {
+                return Err(bad("not a FAT volume"));
+            }
         }
         let bps = le16(&b, 0x0B) as u64;
         let spc = b[0x0D] as u64;
@@ -98,9 +118,32 @@ impl<S: Source> Fat<S> {
         } else {
             Kind::Fat32
         };
-        let mut fat = vec![0u8; (fat_sectors * bps) as usize];
-        src.read_at(reserved * bps, &mut fat)?;
-        Ok(Fat {
+        // every copy of the table, read around damage; a sector one copy cannot give is taken from the other
+        let mut tables: Vec<Vec<u8>> = Vec::new();
+        let mut unreadable: Vec<Vec<(u64, u64)>> = Vec::new();
+        for k in 0..nfats.min(2) {
+            let at = (reserved + k * fat_sectors) * bps;
+            let mut table = vec![0u8; (fat_sectors * bps) as usize];
+            let bad = crate::source::read_best_effort(&mut src, at, &mut table, 512);
+            unreadable.push(bad.into_iter().map(|(o, l)| (o - at, l)).collect());
+            tables.push(table);
+        }
+        if tables.len() == 2 {
+            let (a, b) = tables.split_at_mut(1);
+            let (first, second) = (&mut a[0], &mut b[0]);
+            let covered = |ranges: &[(u64, u64)], o: u64, l: u64| ranges.iter().any(|&(s, n)| s < o + l && o < s + n);
+            for &(o, l) in &unreadable[0] {
+                if !covered(&unreadable[1], o, l) {
+                    first[o as usize..(o + l) as usize].copy_from_slice(&second[o as usize..(o + l) as usize]);
+                }
+            }
+            for &(o, l) in &unreadable[1] {
+                if !covered(&unreadable[0], o, l) {
+                    second[o as usize..(o + l) as usize].copy_from_slice(&first[o as usize..(o + l) as usize]);
+                }
+            }
+        }
+        let mut vol = Fat {
             src,
             kind,
             cluster: bps * spc,
@@ -109,8 +152,62 @@ impl<S: Source> Fat<S> {
             root_cluster: if kind == Kind::Fat32 { le32(&b, 0x2C) } else { 0 },
             root_start: (reserved + nfats * fat_sectors) * bps,
             root_len: root_sectors * bps,
-            fat,
-        })
+            tables,
+            active: 0,
+            report: String::new(),
+        };
+        vol.set_table(FatTable::Auto)?;
+        Ok(vol)
+    }
+
+    /// Chooses the copy of the allocation table to follow (see [`FatTable`]) and says what it found in [`Fat::table_report`].
+    pub fn set_table(&mut self, which: FatTable) -> io::Result<()> {
+        let n = self.tables.len();
+        match which {
+            FatTable::First => {
+                self.active = 0;
+                self.report = "following the first FAT, as asked".into();
+            }
+            FatTable::Second => {
+                if n < 2 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "this volume has only one FAT"));
+                }
+                self.active = 1;
+                self.report = "following the second FAT, as asked".into();
+            }
+            FatTable::Auto if n < 2 => {
+                self.active = 0;
+                self.report = "the volume has one FAT".into();
+            }
+            FatTable::Auto if self.tables[0] == self.tables[1] => {
+                self.active = 0;
+                self.report = "the two FATs are the same".into();
+            }
+            FatTable::Auto => {
+                // follow each copy through the live files and count the chains that hold together
+                let mut score = [0i64; 2];
+                for (i, s) in score.iter_mut().enumerate() {
+                    self.active = i;
+                    if let Ok(scan) = self.scan_inner(false, &mut |_, _| true) {
+                        for f in scan.items.iter().filter(|f| !f.is_dir && !f.deleted) {
+                            *s += if matches!(f.data, Data::Runs(_) | Data::None) { 1 } else { -1 };
+                        }
+                    }
+                }
+                self.active = if score[1] > score[0] { 1 } else { 0 };
+                self.report = format!("the two FATs differ: {} live files have a sound chain under the first, {} under the second; following the {}", score[0], score[1], if self.active == 0 { "first" } else { "second" });
+            }
+        }
+        Ok(())
+    }
+
+    /// What was decided about the two copies of the allocation table, and why.
+    pub fn table_report(&self) -> &str {
+        &self.report
+    }
+
+    fn table(&self) -> &[u8] {
+        &self.tables[self.active]
     }
 
     /// Which clusters are in use, for the signature search.
@@ -122,6 +219,10 @@ impl<S: Source> Fat<S> {
             }
         }
         Ok(CarveMap { start: self.data_start, cluster: self.cluster, count: self.clusters as u64, used })
+    }
+
+    pub(crate) fn geometry(&self) -> (u64, i64) {
+        (self.cluster, self.data_start as i64 - 2 * self.cluster as i64)
     }
 
     pub fn source(&mut self) -> &mut S {
@@ -138,11 +239,11 @@ impl<S: Source> Fat<S> {
 
     fn entry(&self, c: u32) -> u32 {
         match self.kind {
-            Kind::Fat32 => self.fat.get(c as usize * 4..c as usize * 4 + 4).map_or(0x0FFF_FFF7, |x| le32(x, 0) & 0x0FFF_FFFF),
-            Kind::Fat16 => self.fat.get(c as usize * 2..c as usize * 2 + 2).map_or(0xFFF7, |x| le16(x, 0) as u32),
+            Kind::Fat32 => self.table().get(c as usize * 4..c as usize * 4 + 4).map_or(0x0FFF_FFF7, |x| le32(x, 0) & 0x0FFF_FFFF),
+            Kind::Fat16 => self.table().get(c as usize * 2..c as usize * 2 + 2).map_or(0xFFF7, |x| le16(x, 0) as u32),
             Kind::Fat12 => {
                 let at = c as usize + c as usize / 2;
-                self.fat.get(at..at + 2).map_or(0xFF7, |x| {
+                self.table().get(at..at + 2).map_or(0xFF7, |x| {
                     let v = le16(x, 0) as u32;
                     if c.is_multiple_of(2) {
                         v & 0xFFF
@@ -324,6 +425,51 @@ impl<S: Source> Fat<S> {
     }
 
     pub fn scan(&mut self) -> io::Result<Scan> {
+        self.scan_inner(false, &mut |_, _| true)
+    }
+
+    /// [`Fat::scan`], and then a look at every cluster of the volume for folders nothing lists any more (the root folder
+    /// was wiped, or the entry naming the folder was overwritten). They are listed under `$Lost/dir-<cluster>` with
+    /// their contents, deleted entries included. `progress(done, total)` is in bytes; it returns false to cancel.
+    pub fn scan_deep(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
+        self.scan_inner(true, progress)
+    }
+
+    /// Clusters that begin like a folder: a "." entry that names this very cluster, then "..". Returns each with the
+    /// cluster of its parent as ".." says it (0 for the root folder).
+    fn find_folders(&mut self, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Vec<(u32, u32)>> {
+        let per = ((1u64 << 20) / self.cluster).max(1) as u32;
+        let mut buf = vec![0u8; (per as u64 * self.cluster) as usize];
+        let mut found = Vec::new();
+        let mut c = 2u32;
+        let total = self.clusters as u64 * self.cluster;
+        while c < self.clusters + 2 {
+            let n = per.min(self.clusters + 2 - c);
+            let bytes = (n as u64 * self.cluster) as usize;
+            let at = self.offset(c);
+            crate::source::read_best_effort(&mut self.src, at, &mut buf[..bytes], 512);
+            for i in 0..n {
+                let h = &buf[(i as u64 * self.cluster) as usize..][..64];
+                let dot = &h[..32];
+                let dotdot = &h[32..64];
+                let is_dir = |e: &[u8]| e[11] & 0x10 != 0 && e[11] != 0x0F;
+                if dot[0] == b'.' && dot[1..11].iter().all(|&b| b == b' ') && is_dir(dot) && dotdot[..2] == *b".." && dotdot[2..11].iter().all(|&b| b == b' ') && is_dir(dotdot) {
+                    let first = |e: &[u8]| (le16(e, 0x14) as u32) << 16 | le16(e, 0x1A) as u32;
+                    let first = |e: &[u8]| if self.kind == Kind::Fat32 { first(e) } else { le16(e, 0x1A) as u32 };
+                    if first(dot) == c + i {
+                        found.push((c + i, first(dotdot)));
+                    }
+                }
+            }
+            c += n;
+            if !progress((c as u64 - 2) * self.cluster, total) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+        }
+        Ok(found)
+    }
+
+    fn scan_inner(&mut self, deep: bool, progress: &mut dyn FnMut(u64, u64) -> bool) -> io::Result<Scan> {
         let mut scan = Scan::default();
         let root = if self.kind != Kind::Fat32 {
             let mut buf = vec![0u8; self.root_len as usize];
@@ -336,6 +482,8 @@ impl<S: Source> Fat<S> {
         let mut stack: Vec<(Vec<u8>, String, bool, usize)> = vec![(root, String::new(), false, 0)];
         let mut visited = std::collections::HashSet::new();
         let mut id = 0u64;
+        let mut lost: Option<Vec<(u32, u32)>> = None;
+        loop {
         while let Some((buf, prefix, parent_deleted, depth)) = stack.pop() {
             for e in Self::parse_dir(&buf) {
                 scan.records += 1;
@@ -403,6 +551,34 @@ impl<S: Source> Fat<S> {
                 scan.items.push(Found { id, path, name: e.name, size: e.size as u64, mtime: e.mtime, is_dir: false, deleted, rating, note, data });
             }
         }
+            if !deep {
+                break;
+            }
+            if lost.is_none() {
+                lost = Some(self.find_folders(progress)?);
+            }
+            // a folder found by its first cluster that no listing reached: start a new tree there. A folder whose parent is
+            // also unlisted is left for the parent's own entries to reach; if they do not, the next round takes it.
+            let all: std::collections::HashSet<u32> = lost.as_ref().unwrap().iter().map(|l| l.0).collect();
+            let unreached: Vec<(u32, u32)> = lost.as_ref().unwrap().iter().copied().filter(|l| !visited.contains(&l.0)).collect();
+            let roots: Vec<(u32, u32)> = if unreached.iter().any(|l| !all.contains(&l.1) || !unreached.iter().any(|u| u.0 == l.1)) {
+                unreached.iter().copied().filter(|l| !unreached.iter().any(|u| u.0 == l.1)).collect()
+            } else {
+                unreached.iter().copied().take(1).collect() // a loop of folders pointing at each other: break it anywhere
+            };
+            if roots.is_empty() {
+                break;
+            }
+            for (c, _) in roots {
+                visited.insert(c);
+                let list = self.chain(c).unwrap_or_else(|| vec![c]);
+                if let Ok(sub) = self.read_clusters(&list) {
+                    // listed by nothing: a folder whose own clusters are free is a deleted one
+                    let gone = self.entry(c) == 0;
+                    stack.push((sub, format!("$Lost/dir-{c}"), gone, 1));
+                }
+            }
+        }
         Ok(scan)
     }
 
@@ -413,6 +589,11 @@ impl<S: Source> Fat<S> {
         match &f.data {
             Data::None | Data::Span { .. } => {}
             Data::Resident(bytes) => out.write_all(bytes)?,
+            Data::Compressed { .. } => {
+                drop(out);
+                let _ = std::fs::remove_file(dest);
+                return Err(io::Error::new(io::ErrorKind::Unsupported, format!("{}: compressed data belongs to NTFS only", f.name)));
+            }
             Data::Unsupported(why) => {
                 drop(out);
                 let _ = std::fs::remove_file(dest);

@@ -108,6 +108,12 @@ fn ntfs_deleted_files() {
     everything_back("ntfs-delete", false);
 }
 
+/// Files that NTFS stored compressed (made with `make-lab.ps1 -Name ntfs-compressed -Fs ntfs -Scenario delete-compressed`, elevated).
+#[test]
+fn ntfs_compressed_files() {
+    everything_back("ntfs-compressed", false);
+}
+
 #[test]
 fn ntfs_deleted_folder() {
     everything_back("ntfs-folder", false);
@@ -314,4 +320,56 @@ fn an_apfs_scan_resumes_from_its_checkpoint() {
     assert!(first_seen.unwrap() > stopped_at, "the resumed scan started again from the beginning ({:?} vs {stopped_at})", first_seen);
     assert_eq!(list(resumed), baseline, "the resumed scan found something different");
     assert!(!ckpt.exists(), "the checkpoint was not removed when the scan finished");
+}
+
+/// The sector list of a file must hold exactly the bytes that recovering the file writes (and, where the lab knows the original, the original).
+/// On volumes Windows and macOS made, for every file system the lab has.
+#[test]
+fn sector_lists_hold_what_recovery_writes() {
+    use std::io::{Read, Seek, SeekFrom};
+    for name in ["ntfs-delete", "ntfs-real", "fat32-delete", "fat32-real", "fat32-frag", "exfat-delete", "exfat-real", "apfs-delete"] {
+        let Some((img, deleted)) = lab(name) else { continue };
+        let want = expected(&deleted);
+        let mut probe = FileSource::open(&img).unwrap();
+        let parts = gpt_partitions(&mut probe);
+        let (mut vol, base) = parts
+            .iter()
+            .find_map(|p| Volume::open(|| FileSource::open(&img).map(|s| Slice::new(s, p.offset, p.len))).ok().map(|v| (v, p.offset)))
+            .unwrap_or_else(|| {
+                let len = totality_recover::source::Source::len(&probe);
+                (Volume::open(|| FileSource::open(&img).map(|s| Slice::new(s, 0, len))).unwrap_or_else(|e| panic!("{name}: {e}")), 0)
+            });
+        let scan = vol.scan(false, &mut |_, _| true).unwrap();
+        let mut disk = std::fs::File::open(&img).unwrap();
+        let out = std::env::temp_dir().join(format!("totality-sectors-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let (mut same_as_recovery, mut same_as_original) = (0, 0);
+        for f in scan.items.iter().filter(|f| f.deleted && !f.is_dir && f.size > 0 && matches!(f.data, totality_recover::Data::Runs(_))) {
+            let frags = vol.fragments(f).unwrap();
+            let mut bytes = Vec::new();
+            for fr in &frags {
+                disk.seek(SeekFrom::Start(base + fr.offset)).unwrap();
+                let mut part = vec![0u8; fr.len as usize];
+                disk.read_exact(&mut part).unwrap();
+                bytes.extend(part);
+            }
+            let dest = out.join(&f.path);
+            let report = vol.recover(f, &dest).unwrap();
+            if report.missing > 0 {
+                continue;
+            }
+            let written = std::fs::read(&dest).unwrap();
+            assert!(bytes == written, "{name}: the sectors of {} are not what recovery writes ({} against {} bytes)", f.path, bytes.len(), written.len());
+            same_as_recovery += 1;
+            if let Some((_, hash)) = want.get(&f.path) {
+                if &format!("{:x}", Sha256::digest(&bytes)) == hash {
+                    same_as_original += 1;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&out);
+        eprintln!("{name}: {same_as_recovery} sector lists equal what recovery writes, {same_as_original} of them are the original file");
+        assert!(same_as_recovery > 0, "{name}: nothing was checked");
+        assert!(same_as_original > 0 || name == "fat32-frag", "{name}: no sector list held an original file");
+    }
 }

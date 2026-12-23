@@ -244,6 +244,10 @@ impl<S: Source> Apfs<S> {
         self.checkpoint = Some((path.into(), every));
     }
 
+    pub(crate) fn geometry(&self) -> (u64, i64) {
+        (self.bs, 0)
+    }
+
     pub fn source(&mut self) -> &mut S {
         &mut self.src
     }
@@ -564,6 +568,11 @@ impl<S: Source> Apfs<S> {
         match &f.data {
             Data::None | Data::Span { .. } => {}
             Data::Resident(b) => out.write_all(b)?,
+            Data::Compressed { .. } => {
+                drop(out);
+                let _ = std::fs::remove_file(dest);
+                return Err(io::Error::new(io::ErrorKind::Unsupported, format!("{}: compressed data belongs to NTFS only", f.name)));
+            }
             Data::Unsupported(why) => {
                 drop(out);
                 let _ = std::fs::remove_file(dest);
