@@ -7,6 +7,7 @@ pub mod apfs;
 pub mod carve;
 pub mod exfat;
 pub mod fat;
+pub mod image;
 pub mod ntfs;
 pub mod safety;
 pub mod save;

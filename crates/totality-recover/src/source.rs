@@ -87,6 +87,15 @@ impl Source for FileSource {
     }
 }
 
+impl<S: Source + ?Sized> Source for Box<S> {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> io::Result<()> {
+        (**self).read_at(off, buf)
+    }
+}
+
 /// A window onto another source, for one partition.
 pub struct Slice<S: Source> {
     inner: S,

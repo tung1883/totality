@@ -6,6 +6,7 @@
 //! everything else that was listed in older versions. A file whose extent records were removed first (macOS deletes a big
 //! file from its end) is completed from the extent-reference tree, which names the blocks each file owned.
 //! Encrypted volumes are not supported: their files are reported as such.
+use crate::carve::CarveMap;
 use crate::source::Source;
 use crate::{copy_runs, create_new, Data, Found, Rating, Report, Run, Scan};
 use std::collections::{HashMap, HashSet};
@@ -175,6 +176,8 @@ fn parse_node(block: &[u8], block_no: u64) -> Option<Node> {
 pub struct Apfs<S: Source> {
     src: S,
     bs: u64,
+    /// blocks that live files and live tree nodes use, one bit per block; filled by `scan`, read by `carve_map`
+    used: Option<Vec<u8>>,
 }
 
 impl<S: Source> Apfs<S> {
@@ -188,7 +191,7 @@ impl<S: Source> Apfs<S> {
         if !(4096..=65536).contains(&bs) || !bs.is_power_of_two() {
             return Err(bad("not an APFS container (bad block size)"));
         }
-        Ok(Apfs { src, bs })
+        Ok(Apfs { src, bs, used: None })
     }
 
     pub fn source(&mut self) -> &mut S {
@@ -221,10 +224,18 @@ impl<S: Source> Apfs<S> {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
             }
         }
-        Ok(self.assemble(nodes))
+        let (scan, used) = self.assemble(nodes);
+        self.used = Some(used);
+        Ok(scan)
     }
 
-    fn assemble(&self, nodes: Vec<Node>) -> Scan {
+    /// The free blocks for a signature search: everything the live files and tree nodes of the last `scan` do not use.
+    pub fn carve_map(&self) -> io::Result<CarveMap> {
+        let used = self.used.clone().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "scan the volume before searching its free space"))?;
+        Ok(CarveMap { start: 0, cluster: self.bs, count: self.src.len() / self.bs, used })
+    }
+
+    fn assemble(&self, nodes: Vec<Node>) -> (Scan, Vec<u8>) {
         let bs = self.bs;
         // every version of every tree object, newest first
         let mut versions: HashMap<(u32, u64), Vec<usize>> = HashMap::new();
@@ -348,6 +359,20 @@ impl<S: Source> Apfs<S> {
             (i > 0 && reach[i - 1] > a) || live_blocks.get(j).is_some_and(|&x| x < b)
         };
 
+        let mut used = vec![0u8; ((self.src.len() / bs) as usize).div_ceil(8)];
+        let mut mark = |a: u64, b: u64| {
+            for blk in a..b {
+                if let Some(byte) = used.get_mut((blk / 8) as usize) {
+                    *byte |= 1 << (blk % 8);
+                }
+            }
+        };
+        for &(a, b) in &live_ext {
+            mark(a, b);
+        }
+        for &blk in &live_blocks {
+            mark(blk, blk + 1);
+        }
         let mut scan = Scan { records: nodes.len() as u64, damaged_records: missing, ..Scan::default() };
         for ((parent, name, child), (_, is_dir)) in &drecs {
             if *parent == PRIVATE_DIR && named.contains(child) {
@@ -367,7 +392,7 @@ impl<S: Source> Apfs<S> {
             }
             scan.items.push(Found { id: *child, path, name: name.clone(), size, mtime: 0, is_dir: *is_dir, deleted: !live, rating, note, data });
         }
-        scan
+        (scan, used)
     }
 
     /// The runs of a file, from its extent records plus, for a deleted file, the blocks the ownership tree names.

@@ -514,32 +514,32 @@ impl<S: Source> Ntfs<S> {
             for i in 0..take {
                 let rec = &mut buf[i * self.record_size..(i + 1) * self.record_size];
                 let number = n + i as u64;
-                match &rec[..4] {
-                    b"FILE" => {
-                        records += 1;
-                        let clean = match unfix_lenient(rec) {
-                            Ok(c) => c,
-                            Err(_) => {
-                                damaged += 1;
-                                continue;
-                            }
-                        };
-                        match self.parse(number, rec) {
-                            Ok(mut p) => {
-                                p.repaired = !clean;
-                                if p.has_list && p.base == 0 {
-                                    self.complete(&mut p, rec);
-                                }
-                                if !self.mft_bitmap.is_empty() && !self.mft_bitmap.get((number / 8) as usize).is_some_and(|b| b >> (number % 8) & 1 != 0) {
-                                    p.in_use = false;
-                                }
-                                parsed.push(p)
-                            }
-                            Err(_) => damaged += 1,
+                let baad = &rec[..4] == b"BAAD"; // chkdsk's mark on a record it found damaged: DMDE uses such records, so does this
+                if baad {
+                    rec[..4].copy_from_slice(b"FILE");
+                }
+                if &rec[..4] == b"FILE" {
+                    records += 1;
+                    let clean = match unfix_lenient(rec) {
+                        Ok(c) => c,
+                        Err(_) => {
+                            damaged += 1;
+                            continue;
                         }
+                    };
+                    match self.parse(number, rec) {
+                        Ok(mut p) => {
+                            p.repaired = !clean || baad;
+                            if p.has_list && p.base == 0 {
+                                self.complete(&mut p, rec);
+                            }
+                            if !self.mft_bitmap.is_empty() && !self.mft_bitmap.get((number / 8) as usize).is_some_and(|b| b >> (number % 8) & 1 != 0) {
+                                p.in_use = false;
+                            }
+                            parsed.push(p)
+                        }
+                        Err(_) => damaged += 1,
                     }
-                    b"BAAD" => damaged += 1,
-                    _ => {}
                 }
             }
             n += take as u64;
@@ -586,7 +586,7 @@ impl<S: Source> Ntfs<S> {
             }
             let rating = if p.repaired && rating == Rating::Intact { Rating::Likely } else { rating };
             if p.repaired {
-                note = format!("the file's record failed its check values and was read anyway{}{}", if note.is_empty() { "" } else { "; " }, note);
+                note = format!("the file's record failed its check values or is marked damaged, and was read anyway{}{}", if note.is_empty() { "" } else { "; " }, note);
             }
             items.push(Found { id: p.number, path, name: name.clone(), size: p.size, mtime: p.mtime, is_dir: p.is_dir, deleted: !p.in_use || p.stray, rating, note, data: p.data.clone() });
         }

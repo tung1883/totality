@@ -15,6 +15,10 @@ fn lab(name: &str) -> Option<(PathBuf, PathBuf)> {
     (vhd.exists() && deleted.exists()).then_some((vhd, deleted))
 }
 
+fn hash_of(path: &std::path::Path) -> String {
+    format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()))
+}
+
 fn expected(path: &PathBuf) -> HashMap<String, (u64, String)> {
     std::fs::read_to_string(path)
         .unwrap()
@@ -241,4 +245,29 @@ fn a_scan_can_be_cancelled() {
     assert_eq!(calls, 1, "the scan went on after being told to stop");
     let err = open(&vhd).carve(&mut |_, _| false);
     assert_eq!(err.err().map(|e| e.kind()), Some(std::io::ErrorKind::Interrupted));
+}
+
+/// APFS: the files are found by their first bytes in the blocks no live file uses, whether or not old records name them.
+#[test]
+fn apfs_signature_search() {
+    let Some((vhd, deleted)) = lab("apfs-carve") else { return };
+    let want = expected(&deleted);
+    let mut vol = open(&vhd);
+    let scan = vol.scan(false, &mut |_, _| true).unwrap();
+    let _ = scan; // (the records of the deleted files may still be there; the search must find the files by content regardless)
+    let found = vol.carve(&mut |_, _| true).unwrap();
+    let out = std::env::temp_dir().join(format!("totality-recover-apfscarve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let by_hash: HashMap<&String, &String> = want.iter().map(|(p, (_, h))| (h, p)).collect();
+    let mut matched = std::collections::HashSet::new();
+    for f in &found {
+        let r = vol.recover(f, &out.join(&f.path)).unwrap();
+        if let Some(p) = by_hash.get(&hash_of(&out.join(&f.path))) {
+            matched.insert((*p).clone());
+            assert_eq!(r.verdict, Verdict::Good, "{} came out right but did not verify", f.path);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    eprintln!("apfs-carve: {} found by signature, {} of {} files matched", found.len(), matched.len(), want.len());
+    assert_eq!(matched.len(), want.len(), "files that the signature search missed: {:?}", want.keys().filter(|p| !matched.contains(*p)).collect::<Vec<_>>());
 }

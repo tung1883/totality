@@ -14,6 +14,7 @@ struct Options {
     all: bool,
     deep: bool,
     carve: bool,
+    resume: bool,
     save_scan: Option<PathBuf>,
     load_scan: Option<PathBuf>,
     filter: Option<String>,
@@ -24,10 +25,10 @@ struct Options {
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut it = args.iter();
     let mode = it.next().cloned().ok_or("say what to do: list or copy")?;
-    if mode != "list" && mode != "copy" {
-        return Err(format!("unknown mode '{mode}': use list or copy"));
+    if !matches!(mode.as_str(), "list" | "copy" | "image") {
+        return Err(format!("unknown mode '{mode}': use list, copy or image"));
     }
-    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None };
+    let mut o = Options { mode, source: String::new(), partition: None, all: false, deep: false, carve: false, resume: false, save_scan: None, load_scan: None, filter: None, ratings: vec![Rating::Intact, Rating::Likely, Rating::Partly], out: None };
     while let Some(a) = it.next() {
         match a.as_str() {
             "--image" => o.source = it.next().cloned().ok_or("--image needs a path")?,
@@ -39,6 +40,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--all" => o.all = true,
             "--deep" => o.deep = true,
             "--carve" => o.carve = true,
+            "--resume" => o.resume = true,
             "--save-scan" => o.save_scan = Some(PathBuf::from(it.next().ok_or("--save-scan needs a file")?)),
             "--load-scan" => o.load_scan = Some(PathBuf::from(it.next().ok_or("--load-scan needs a file")?)),
             "--filter" => o.filter = Some(it.next().cloned().ok_or("--filter needs text")?.to_lowercase()),
@@ -65,6 +67,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if o.mode == "copy" && o.out.is_none() {
         return Err("copy needs --out DIR (a folder on another drive than the source)".into());
     }
+    if o.mode == "image" && o.out.is_none() {
+        return Err("image needs --out FILE (a file on another drive than the source)".into());
+    }
     Ok(o)
 }
 
@@ -89,6 +94,61 @@ fn safe(path: &str) -> PathBuf {
     p
 }
 
+fn image(o: &Options) -> i32 {
+    use totality_recover::source::Source;
+    let out = o.out.as_deref().unwrap();
+    if let Some(why) = totality_recover::safety::same_disk(&o.source, out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))) {
+        eprintln!("error: {why}");
+        return 2;
+    }
+    let mut src = match FileSource::open(&o.source) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot open {}: {e}", o.source);
+            return 1;
+        }
+    };
+    // a partition of a disk can be imaged alone
+    let mut whole: Box<dyn Source> = Box::new(src);
+    if let Some(n) = o.partition {
+        let mut probe = FileSource::open(&o.source).unwrap();
+        match totality_recover::source::gpt_partitions(&mut probe).into_iter().find(|p| p.index == n) {
+            Some(p) => whole = Box::new(Slice::new(FileSource::open(&o.source).unwrap(), p.offset, p.len)),
+            None => {
+                eprintln!("error: the disk has no partition {n}");
+                return 1;
+            }
+        }
+    }
+    let mut last = 101;
+    let result = totality_recover::image::copy_image(&mut *whole, out, o.resume, &mut |done, total| {
+        let pct = done * 100 / total.max(1);
+        if pct != last {
+            last = pct;
+            eprint!("\rcopying: {pct:3}%");
+        }
+        true
+    });
+    eprintln!();
+    match result {
+        Ok(r) => {
+            let log = out.with_extension("bad.txt");
+            if r.bad.is_empty() {
+                eprintln!("copied {} bytes (from byte {}), no unreadable sectors", r.written, r.started_at);
+                0
+            } else {
+                let _ = std::fs::write(&log, totality_recover::image::bad_log(&r));
+                eprintln!("copied {} bytes; {} bytes could not be read and are zeros in the image; the list is in {}", r.written, r.bad_bytes(), log.display());
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let o = match parse(args) {
         Ok(o) => o,
@@ -97,6 +157,9 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if o.mode == "image" {
+        return image(&o);
+    }
     if let Some(out) = o.out.as_deref() {
         if let Some(why) = totality_recover::safety::same_disk(&o.source, out) {
             eprintln!("error: {why}");

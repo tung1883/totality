@@ -20,6 +20,8 @@ enum Kind {
     Fail,
     /// these bytes read as this value
     Set(u8),
+    /// the first bytes of the range read as these
+    Put([u8; 4]),
 }
 
 struct Fault<S: Source> {
@@ -45,6 +47,15 @@ impl<S: Source> Source for Fault<S> {
                 let v = match k {
                     Kind::Zero => 0,
                     Kind::Set(v) => v,
+                    Kind::Put(bytes) => {
+                        for (i, b) in bytes.iter().enumerate() {
+                            let at = s + i as u64;
+                            if at >= off && at < end {
+                                buf[(at - off) as usize] = *b;
+                            }
+                        }
+                        continue;
+                    }
                     Kind::Fail => continue,
                 };
                 buf[(a - off) as usize..(b - off) as usize].fill(v);
@@ -280,4 +291,30 @@ fn overwritten_after_delete() {
         // zeros. The rating cannot know that; what is inside the copy can, and the checks above insist it says so.
         assert!(right + wrong > 0, "{name}: nothing was found at all");
     }
+}
+
+/// Records chkdsk marked "BAAD" are used like the others (their check values are usually broken too), never rated intact.
+#[test]
+fn records_marked_baad_are_read() {
+    let Some((vhd, deleted)) = lab("ntfs-delete") else { return };
+    let want = expected(&deleted);
+    let all = open_with(&vhd, vec![]).scan_sync();
+    let mft = mft_start(&vhd);
+    let victims: Vec<&totality_recover::Found> = all.iter().filter(|f| f.deleted && !f.is_dir && want.contains_key(&f.path)).take(3).collect();
+    let faults = victims.iter().map(|f| (mft + f.id * 1024, 4, Kind::Put(*b"BAAD"))).collect();
+    let mut vol = open_with(&vhd, faults);
+    let scan = vol.scan(false, &mut |_, _| true).unwrap();
+    let out = std::env::temp_dir().join(format!("totality-damage-baad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let mut right = 0;
+    for f in scan.items.iter().filter(|f| f.deleted && !f.is_dir) {
+        let Some((_, h)) = want.get(&f.path) else { continue };
+        vol.recover(f, &out.join(&f.path)).unwrap();
+        right += (&hash_of(&out.join(&f.path)) == h) as usize;
+        if victims.iter().any(|v| v.path == f.path) {
+            assert!(f.rating != Rating::Intact, "{} came from a BAAD record but is rated intact", f.path);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    assert_eq!(right, want.len());
 }

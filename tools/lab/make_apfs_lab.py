@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Makes an APFS lab image: a container with a folder of known files that was then deleted.
 
-    make_apfs_lab.py TEMPLATE.img OUT_DIR NAME [--seed N]
+    make_apfs_lab.py TEMPLATE.img OUT_DIR NAME [--seed N] [--real] [--no-old-nodes]
+
+--real writes real JPEG, PNG, ZIP, DOCX and PDF files (random pixels and bytes) instead of random data, so the signature search has
+something to find; --no-old-nodes skips putting the old tree nodes back, which leaves only the files' data on the disk.
 
 Totality's own writer reuses blocks at once, so it leaves no old tree nodes behind the way macOS does. To get the same
 situation, the image is saved before the delete, and the file-tree and ownership nodes of that older state are copied into
@@ -40,6 +43,28 @@ def is_tree_node(block):
     return ty & 0xFFFF in (2, 3) and sub in (0x0E, 0x0F) and struct.unpack_from("<Q", block)[0] == fletcher(block)
 
 
+def real_file(rng, ext, size):
+    """A valid file of about `size` bytes with the given format."""
+    import io
+    import zipfile
+    from PIL import Image
+    if ext in ("jpg", "png"):
+        side = max(16, int((size * (1.0 if ext == "jpg" else 0.4) / 3) ** 0.5))
+        img = Image.frombytes("RGB", (side, side), rng.randbytes(side * side * 3))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG" if ext == "jpg" else "PNG", quality=90)
+        return buf.getvalue()
+    if ext in ("zip", "docx"):
+        names = ["a.bin", "b.bin"] if ext == "zip" else ["word/document.xml", "word/styles.xml", "[Content_Types].xml"]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for n in names:
+                z.writestr(n, rng.randbytes(max(64, size // len(names))))
+        return buf.getvalue()
+    body = (" ".join(rng.choice(["alpha", "beta", "report", "budget"]) for _ in range(max(10, size // 7)))).encode()
+    return b"%PDF-1.4\n1 0 obj << /Length " + str(len(body)).encode() + b" >> stream\n" + body + b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n"
+
+
 def run(*args):
     r = subprocess.run([CLI, *args], capture_output=True, text=True)
     if r.returncode != 0:
@@ -49,6 +74,8 @@ def run(*args):
 def main():
     template, out_dir, name = sys.argv[1:4]
     seed = int(sys.argv[sys.argv.index("--seed") + 1]) if "--seed" in sys.argv else 1
+    real = "--real" in sys.argv
+    old_nodes = "--no-old-nodes" not in sys.argv
     rng = random.Random(seed)
     os.makedirs(out_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="apfslab-")
@@ -59,10 +86,12 @@ def main():
         for i in range(24):
             sub = rng.choice(["", "a", "a/b", "c"])
             size = rng.choice([300, 5_000, 40_000, 300_000, 2_500_000]) + rng.randint(0, 999)
-            rel = "/".join(p for p in (top, sub, f"file_{i:03}.dat") if p)
+            ext = rng.choice(["jpg", "png", "zip", "docx", "pdf"]) if real else "dat"
+            rel = "/".join(p for p in (top, sub, f"file_{i:03}.{ext}") if p)
             path = os.path.join(work, *rel.split("/"))
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            data = rng.randbytes(size)
+            data = real_file(rng, ext, size) if real else rng.randbytes(size)
+            size = len(data)
             open(path, "wb").write(data)
             files[rel] = (size, hashlib.sha256(data).hexdigest())
 
@@ -73,10 +102,10 @@ def main():
         shutil.copyfile(final, before)
         run("rm", "--image", final, f"/{top}")
 
-        a = open(before, "rb").read()
+        a = open(before, "rb").read() if old_nodes else b""
         with open(final, "r+b") as f:
             b = f.read()
-            free = [i for i in range(0, len(b), BS) if not any(b[i:i + BS])]
+            free = [i for i in range(0, len(b), BS) if old_nodes and not any(b[i:i + BS])]
             used = 0
             for i in range(0, len(a), BS):
                 blk = a[i:i + BS]

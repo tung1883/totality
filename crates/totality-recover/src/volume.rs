@@ -86,7 +86,7 @@ impl<S: Source> Volume<S> {
             Volume::Ntfs(v) => v.carve_map()?,
             Volume::Fat(v) => v.carve_map()?,
             Volume::ExFat(v) => v.carve_map()?,
-            Volume::Apfs(_) => return Err(io::Error::new(io::ErrorKind::Unsupported, "the signature search is not available for APFS yet")),
+            Volume::Apfs(v) => v.carve_map()?,
         };
         carve(self.source(), &map, progress)
     }
