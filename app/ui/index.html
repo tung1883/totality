@@ -486,14 +486,49 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
 .chk{display:flex;gap:8px;align-items:center;margin-top:10px}
 .tn.dim{opacity:.6}
 .msg{padding:50px;text-align:center;color:var(--muted)}.msg .btn{margin-top:14px}
-#ovRecover .dlg{width:min(940px,94vw)}#ovRecover .dbody{display:flex;flex-direction:column;gap:10px}
-#ovRecover .rcline{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#ovRecover .rcline .text{flex:1;min-width:180px}
-#ovRecover .rcnote{font-size:12.5px;color:var(--dim);line-height:1.45}#ovRecover .rcpro{font-size:12.5px}
-#ovRecover .rcList{height:300px;overflow:auto;border:1px solid var(--stroke);border-radius:9px;background:var(--glass2)}
-#ovRecover .rcRow{display:grid;grid-template-columns:24px 1fr 84px 92px;gap:8px;align-items:center;padding:4px 10px;font-size:12.5px;border-bottom:1px solid var(--stroke)}
-#ovRecover .rcRow.h{position:sticky;top:0;background:var(--glass3);font-weight:600}#ovRecover .rcRow .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#ovRecover .rcRow .r{font-weight:600}#ovRecover .r.intact{color:var(--green,#4caf50)}#ovRecover .r.likely{color:var(--a2)}#ovRecover .r.partly{color:var(--amber)}#ovRecover .r.overwritten,#ovRecover .r.unknown{color:var(--dim)}
-#ovRecover details.rcmore{border:1px solid var(--stroke);border-radius:9px;padding:6px 10px;display:flex;flex-direction:column;gap:8px}#ovRecover details.rcmore>summary{cursor:pointer;font-size:12.5px;font-weight:600}#ovRecover textarea.text{font-family:inherit;resize:vertical;min-height:3.2em}#ovRecover .rcpro.pre{white-space:pre-line}#ovRecover .rcOut{max-height:120px;overflow:auto;font-size:12.5px;line-height:1.5}#ovRecover .rcOut:empty{display:none}#ovRecover .rcList{height:260px}#ovRecover .chk{display:inline-flex;align-items:center;gap:8px}
+/* ---- recover screen: sources | results | inspector ---- */
+#ovRecover .dlg.rcw{width:min(1180px,96vw);height:min(690px,92vh);max-height:none;overflow:hidden}
+.rctop{display:flex;align-items:center;gap:8px;padding:11px 16px;border-bottom:1px solid var(--stroke2)}.rctop h3{margin:0;padding:0;font-size:15px;white-space:nowrap;flex:none}.rctop .rcnote{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}.rctop .btn{flex:none}.rctop .gap{flex:1}
+.rctop input.text{width:220px;padding:6px 11px}
+.rcgrid{flex:1;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr) 290px}
+.rcside{border-right:1px solid var(--stroke2);padding:10px 12px;display:flex;flex-direction:column;gap:3px;overflow-y:auto;min-height:0}.rcside>*{flex-shrink:0}
+.rcsh{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:10px 6px 4px}
+.rcsrc{padding:7px 9px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;gap:3px}.rcsrc:hover{background:var(--glass3)}.rcsrc.on{background:var(--sel)}.rcsrc.sub{margin-left:14px}
+.rcsrc .n{display:flex;justify-content:space-between;gap:8px}.rcsrc .s{font-size:11.5px;color:var(--muted)}
+.rcbar{height:6px;border-radius:99px;background:var(--glass3);overflow:hidden}.rcbar i{display:block;height:100%;border-radius:99px;background:var(--ok)}.rcbar.warn i{background:var(--amber)}.rcbar.bad i{background:var(--err)}
+.rcmid{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.rctool{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--stroke2)}.rctool .gap{flex:1}
+.rctag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12px;border:1px solid var(--stroke);background:var(--glass2);color:var(--muted);cursor:pointer;user-select:none}.rctag.on{color:var(--text);background:var(--sel);border-color:var(--stroke)}
+.rcdot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.c-ok{--c:var(--ok)}.c-blue{--c:var(--blue)}.c-amber{--c:var(--amber)}.c-err{--c:var(--err)}.c-gray{--c:var(--muted)}
+.rcdot,.rcg:before{background:var(--c)}.rcg{display:inline-flex;align-items:center;gap:6px;color:var(--c);font-weight:600;font-size:12px}.rcg:before{content:"";width:7px;height:7px;border-radius:50%}
+.rcmap{display:none;gap:2px;height:26px;margin:8px 14px 0;border-radius:8px;overflow:hidden;background:var(--glass3)}.rcmap.on{display:flex}
+.rctable{flex:1;min-height:0;display:flex;flex-direction:column}
+.rcrow{display:grid;grid-template-columns:28px minmax(0,1.7fr) minmax(0,1.2fr) 74px 92px 98px;gap:8px;align-items:center;padding:0 14px;height:30px;border-bottom:1px solid var(--stroke2);font-size:12.5px;cursor:pointer}
+.rcrow:hover{background:var(--glass2)}.rcrow.sel{background:var(--sel)}.rcrow.h{background:var(--glass3);color:var(--muted);cursor:default;font-size:12px;flex:none}.rcrow.h:hover{background:var(--glass3)}.rcrow.h [data-sort]{cursor:pointer;user-select:none;white-space:nowrap}.rcrow.h [data-sort]:hover{color:var(--text)}.rcrow.h .ar{font-size:9px;margin-left:5px;color:var(--a2)}
+.rcrow .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rcrow .m{color:var(--muted)}
+.rcrows{flex:1;min-height:0;overflow-y:auto;position:relative}
+.rcempty{padding:46px 20px;text-align:center;color:var(--muted)}
+.rclegend{display:flex;gap:14px;align-items:center;padding:6px 14px;border-top:1px solid var(--stroke2);font-size:11.5px;white-space:nowrap;overflow:hidden;color:var(--muted)}.rclegend span{display:inline-flex;align-items:center;gap:6px}
+.rcstat{display:flex;gap:12px;align-items:center;padding:9px 14px;border-top:1px solid var(--stroke2)}.rcstat>*{white-space:nowrap;flex-shrink:0}.rcstat .rcbar{flex:0 1 120px;min-width:50px;height:7px}.rcstat .gap{flex:1}
+.rcout{padding:8px 14px;border-top:1px solid var(--stroke2);font-size:12.5px;max-height:90px;overflow:auto}.rcout:empty{display:none}
+.rcinsp{border-left:1px solid var(--stroke2);padding:14px;display:flex;flex-direction:column;gap:11px;overflow-y:auto;min-height:0}.rcinsp>*{flex-shrink:0}
+.rcprev{height:130px;border-radius:10px;background:repeating-linear-gradient(45deg,var(--glass2),var(--glass2) 10px,var(--glass3) 10px,var(--glass3) 20px);display:grid;place-items:center;color:var(--muted);font-weight:650;letter-spacing:.08em;overflow:hidden}.rcprev canvas{max-width:100%;max-height:130px}
+.rcinsp .nm{font-size:14px;font-weight:620;word-break:break-all}
+.rcinsp .kv{display:grid;grid-template-columns:78px 1fr;gap:5px;font-size:12.5px}.rcinsp .kv span:nth-child(odd){color:var(--muted)}.rcinsp .kv span{overflow-wrap:anywhere}
+.rcinsp .nt{border-left:3px solid var(--a3);background:var(--glass2);padding:8px 11px;border-radius:0 9px 9px 0;color:var(--muted);font-size:12.5px}
+.rcinsp .flex1{flex:1}.rcdest{border-top:1px solid var(--stroke2);padding-top:12px}
+.rcdest .fld{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--stroke);background:var(--glass2);border-radius:9px;padding:5px 5px 5px 10px}.rcdest .fld span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rcdest .ok{color:var(--ok)}.rcdest .no{color:var(--err)}
+.rcmw{position:relative}.rcmenu,.rcpop{position:absolute;z-index:5;background:var(--pop);color:var(--popt);border:1px solid var(--stroke);border-radius:11px;box-shadow:var(--shadow);padding:5px;display:none}.rcmenu.open,.rcpop.open{display:block}
+.rcmenu{top:36px;left:0;width:320px}.rcpop{bottom:40px;left:0;width:100%;padding:11px 12px}
+.rcmi{padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;gap:9px}.rcmi:hover{background:var(--glass3)}.rcmi.on{background:var(--sel)}.rcmi small{display:block;color:var(--muted);font-size:12px}.rcmi .ck{width:14px;color:var(--ok)}
+.rcpop label{display:flex;gap:8px;align-items:center;margin:0 0 9px;font-size:12.5px}.rcpop select.text{padding:4px 8px}
+.rcbadge{display:none;margin-left:7px;min-width:17px;height:17px;border-radius:99px;background:var(--a2);color:#0f1012;font-size:11px;font-weight:700;align-items:center;justify-content:center}.rcbadge.on{display:inline-flex}
+.rcfl{display:grid;grid-template-columns:78px 1fr 1fr;gap:6px;align-items:center;margin-bottom:8px}.rcfl>span{color:var(--muted);font-size:12.5px}.rcfl>.text:only-of-type,.rcfl>select.text,.rcfl>input.text:nth-child(2):last-child{grid-column:2 / 4}.rcfl .text{padding:5px 8px;min-width:0}
+.rcchev{transition:transform .15s}#rcSetBtn.open .rcchev{transform:rotate(180deg)}
+#ovRaid .dlg,#ovTypes .dlg{width:min(560px,94vw)}.rcline{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.rcline .text{flex:1;min-width:120px}.rcnote{font-size:12.5px;color:var(--dim)}.rcpro{font-size:12.5px;white-space:pre-line}
+#ovRaid .dbody,#ovTypes .dbody{display:flex;flex-direction:column;gap:10px}
 </style>
 <link rel="stylesheet" href="totality.css">
 </head>
@@ -694,47 +729,79 @@ input[type=range]{flex:1.4;accent-color:var(--a3);height:4px}
   <div id="syOut"></div>
   <div class="chk" id="syForceRow" style="display:none"><input type="checkbox" id="syForce"><label for="syForce" style="margin:0">Allow deleting many files (I checked that the right drive and folder are connected)</label></div></div>
   </div></div>
-<div class="overlay" id="ovRecover"><div class="dlg"><h3 class="hd">Recover deleted files<span class="hb"><button class="btn" id="rcClose">Close</button></span></h3><div class="dbody">
-  <div class="rcnote">Reads the drive without changing it and lists files that were deleted. Recovered files are copied to a folder on <b>another</b> drive. Reading a whole drive needs administrator rights.</div>
-  <div class="rcline"><select class="text" id="rcSource"></select><button class="btn" id="rcImage">Disk image…</button></div>
-  <div class="rcline"><label class="chk"><input type="checkbox" id="rcDeep"> Search the whole volume (slower; finds records the file system no longer lists)</label></div>
-  <div class="rcline"><label class="chk"><input type="checkbox" id="rcCarve"> Also search free space by file type (finds files after a format; names are made up)</label></div>
-  <details class="rcmore" id="rcMore"><summary>More options: volume, earlier states, RAID, own file types</summary>
-    <div class="rcline"><button class="btn" id="rcFindVol" title="Lists the volumes found on the drive or image, with how good each looks">Find volumes</button><select class="text" id="rcVolume"><option value="">The first volume that opens</option></select></div>
-    <div class="rcline"><button class="btn" id="rcFindVer" title="APFS keeps earlier states of its file tree: files deleted since are there again">Earlier states (APFS)</button><select class="text" id="rcVersion"><option value="">The latest state</option></select></div>
-    <div class="rcline"><span class="rcpro">FAT allocation table</span><select class="text" id="rcFat" style="flex:0 0 auto;min-width:230px"><option value="auto">The better of the two copies</option><option value="1">The first copy</option><option value="2">The second copy</option></select></div>
-    <div class="rcline"><label class="chk"><input type="checkbox" id="rcRaidOn"> The volume is on a RAID set (the drive above is then not used)</label></div>
-    <div id="rcRaidBox" style="display:none;flex-direction:column;gap:8px">
-      <div class="rcline"><textarea class="text" id="rcRaidDisks" rows="3" placeholder="One disk or disk image per line; a - for a disk that is gone"></textarea><button class="btn" id="rcRaidAdd">Add images…</button></div>
-      <div class="rcline"><select class="text" id="rcRaidLayout"></select><input class="text" id="rcRaidStripe" value="64K" style="flex:0 0 5.5em;min-width:0" title="Size of one chunk (stripe)"><input class="text" id="rcRaidOrder" placeholder="Disk order, e.g. 2,0,1" style="flex:0 0 11em;min-width:0"></div>
-      <div class="rcline"><input class="text" id="rcRaidOffset" placeholder="Data offset (e.g. 1M)" style="min-width:0"><input class="text" id="rcRaidDelay" placeholder="Parity delay (rows)" style="min-width:0"><button class="btn" id="rcRaidDetect">Work out the settings</button></div>
-      <div class="rcpro pre" id="rcRaidInfo"></div>
-    </div>
-    <div class="rcline"><textarea class="text" id="rcTypes" rows="3" placeholder="Own file types for the signature search, one per line: ext=xyz magic=48454144 footer=464F4F54"></textarea></div>
-    <div class="rcline"><input class="text" id="rcTypeExt" placeholder="Extension of the samples" style="flex:0 0 11em;min-width:0"><button class="btn" id="rcMakeType" title="Makes the type from the start and end the sample files have in common">Make from sample files…</button><button class="btn" id="rcTestType">Test on a file…</button></div>
-    <div class="rcpro pre" id="rcTypeInfo"></div>
-  </details>
-  <div class="rcline"><button class="btn primary" id="rcScan">Scan</button><button class="btn" id="rcCancel" style="display:none">Cancel</button><span class="rcpro" id="rcStatus"></span></div>
-  <div class="bar" id="rcBarBox" style="display:none"><i id="rcBar"></i></div>
-  <div class="rcOut" id="rcOut"></div>
-  <div id="rcResults" style="display:none">
-    <div class="rcline"><input class="text" id="rcFilter" placeholder="Filter by name or folder">
-      <select class="text" id="rcRating" style="flex:0 0 auto;min-width:190px"><option value="intact,likely">Likely whole</option><option value="intact,likely,partly">Also partly overwritten</option><option value="">All</option></select>
-      <label class="chk"><input type="checkbox" id="rcDeleted" checked> Deleted only</label></div>
-    <div class="rcList" id="rcList"></div>
-    <div class="rcline"><span class="rcpro" id="rcCount"></span><span style="flex:1"></span><button class="btn" id="rcWhere" title="Where the selected files lie on the disk, for a partial clone or to see which touch unreadable sectors">Where on the disk…</button><button class="btn" id="rcAll">Select all shown</button><button class="btn primary" id="rcGo">Recover selected…</button></div>
-    <div id="rcWhereBox" style="display:none;flex-direction:column;gap:8px">
-      <div class="rcline"><select class="text" id="rcWhereUnit" style="flex:0 0 auto;min-width:120px"><option value="sectors">In sectors</option><option value="bytes">In bytes</option></select><label class="chk"><input type="checkbox" id="rcWhereCsv"> CSV</label><span style="flex:1"></span><button class="btn" id="rcWhereCopy">Copy</button></div>
-      <textarea class="text" id="rcWhereText" rows="8" readonly></textarea>
-    </div>
-  </div>
-</div></div></div>
+<div class="overlay" id="ovRecover"><div class="dlg rcw">
+  <div class="rctop"><h3>Recover deleted files</h3><span class="rcnote">Reads only: nothing on the source is changed.</span><span class="gap"></span>
+    <button class="btn flat" id="rcImage" title="Copy a failing disk into an image file, reading around the bad sectors">Image a failing disk…</button><button class="btn flat" id="rcSaveScan">Save scan…</button><button class="btn flat" id="rcOpenScan">Open scan…</button>
+    <input class="text" id="rcFilter" placeholder="Search name or folder"><button class="btn" id="rcClose">Close</button></div>
+  <div class="rcgrid">
+    <aside class="rcside"><div id="rcSrcList"></div><div style="flex:1"></div>
+      <div class="rcmw" style="margin-top:8px"><button class="btn" id="rcAddBtn" style="width:100%">+ Image or RAID set…</button>
+        <div class="rcpop" id="rcAddMenu"><div class="rcmi" id="rcAddImage">Disk image file…</div><div class="rcmi" id="rcAddRaid">RAID set…</div></div></div>
+      <div class="rcmw" style="margin-top:6px"><button class="btn" id="rcSetBtn" style="width:100%"><svg class="rcchev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10 8 5.5 12.5 10"/></svg><span>Scan settings</span></button>
+        <div class="rcpop" id="rcSet">
+          <label><input type="checkbox" id="rcDeep"> Search the whole volume</label>
+          <label><input type="checkbox" id="rcCarve"> Search free space by type</label>
+          <label><input type="checkbox" id="rcStreams"> Alternate data streams</label>
+          <label><input type="checkbox" id="rcDeleted" checked> Deleted files only</label>
+          <label style="justify-content:space-between">FAT table<select class="text" id="rcFat" style="width:auto"><option value="auto">auto</option><option value="1">first</option><option value="2">second</option></select></label>
+          <label style="justify-content:space-between">APFS state<select class="text" id="rcVersion" style="width:120px"><option value="">latest</option></select></label>
+          <div class="rcline"><button class="btn" id="rcFindVer">Find earlier states</button><button class="btn" id="rcTypesBtn">File types…</button></div>
+          <div class="rcnote" style="margin-top:8px">The mode button sets the first two.</div></div></div>
+    </aside>
+    <section class="rcmid">
+      <div class="rctool"><button class="btn primary" id="rcScan">▶ Scan</button>
+        <span class="rcmw"><button class="btn" id="rcMode">Quick ▾</button><div class="rcmenu" id="rcModeMenu"></div></span>
+        <span class="rcmw"><button class="btn" id="rcFiltBtn">Filters<span class="rcbadge" id="rcFiltBadge"></span></button>
+          <div class="rcmenu" id="rcFilt" style="width:320px;padding:12px">
+            <div class="rcfl"><span>Type</span><select class="text" id="rcCat"><option value="">Any</option><option value="pictures">Pictures</option><option value="documents">Documents</option><option value="video">Video</option><option value="audio">Audio</option><option value="archives">Archives</option></select></div>
+            <div class="rcfl"><span>Extensions</span><input class="text" id="rcExts" placeholder="jpg, pdf, docx"></div>
+            <div class="rcfl"><span>Size</span><input class="text" id="rcMin" placeholder="at least, e.g. 100K"><input class="text" id="rcMax" placeholder="at most, e.g. 5M"></div>
+            <div class="rcfl"><span>Modified</span><input class="text" type="date" id="rcAfter" title="From this day"><input class="text" type="date" id="rcBefore" title="To this day, included"></div>
+            <div class="rcpro" id="rcFiltErr" style="color:var(--err);min-height:1em"></div>
+            <div class="rcline" style="margin-top:6px"><button class="btn" id="rcFiltClear">Clear filters</button></div>
+          </div></span>
+        <span class="gap"></span><span id="rcTags" style="display:flex;gap:6px"></span></div>
+      <div class="rcmap" id="rcMap"></div>
+      <div class="rctable"><div class="rcrow h"><input type="checkbox" id="rcAll" title="Select all shown"><span data-sort="name"></span><span data-sort="folder"></span><span data-sort="size"></span><span data-sort="modified"></span><span data-sort="chance"></span></div>
+        <div class="rcrows" id="rcRows"></div></div>
+      <div class="rclegend" id="rcLegend"></div>
+      <div class="rcstat"><span class="rcpro" id="rcStat">Ready · Quick</span><div class="rcbar" id="rcBarBox"><i id="rcBar" style="width:0"></i></div><span class="rcpro" id="rcPct"></span><span class="gap"></span><span class="rcpro" id="rcSel">0 selected</span><button class="btn primary" id="rcGo" disabled>Recover…</button></div>
+      <div class="rcout" id="rcOut"></div>
+    </section>
+    <aside class="rcinsp" id="rcInsp"></aside>
+  </div></div></div>
+<div class="overlay" id="ovHex"><div class="dlg" style="width:min(760px,94vw)"><h3 class="hd"><span id="rcHexTitle">Bytes on the disk</span><span class="hb"><button class="btn" id="rcHexPrev">◀ Previous sector</button><button class="btn" id="rcHexNext">Next sector ▶</button><button class="btn" id="rcHexClose">Close</button></span></h3><div class="dbody">
+  <div class="rcnote" id="rcHexWhere"></div><pre id="rcHexText" style="margin:8px 0 0;font:12px/1.5 Consolas,'Cascadia Mono',monospace;white-space:pre;overflow:auto;max-height:60vh"></pre></div></div></div>
+<div class="overlay" id="ovImage"><div class="dlg"><h3 class="hd">Image a failing disk</h3><div class="dbody">
+  <div class="rcnote">Copies the whole drive or image into a file, reading around the bad sectors: the ones that cannot be read become zeros and are listed next to the image. Work on the copy afterwards, not on the drive.</div>
+  <div class="rcline"><span class="rcpro" style="flex:0 0 60px">From</span><span class="rcpro" id="rcImgSrc" style="flex:1;word-break:break-all"></span></div>
+  <div class="rcline"><span class="rcpro" style="flex:0 0 60px">To</span><span class="rcpro" id="rcImgOut" style="flex:1;word-break:break-all">no file chosen</span><button class="btn" id="rcImgPick">Choose…</button></div>
+  <div class="rcline"><span class="rcpro" style="flex:0 0 60px">Passes</span><select class="text" id="rcImgPasses" style="flex:0 0 auto;min-width:230px"><option value="1">1 (the first pass copies everything it can)</option><option value="2">2 (bad stretches are tried again)</option><option value="3">3</option><option value="5">5</option></select>
+    <label class="chk" style="margin:0"><input type="checkbox" id="rcImgReverse"> From the end of the disk</label></div>
+  <div class="rcbar" id="rcImgBarBox" style="visibility:hidden"><i id="rcImgBar" style="width:0"></i></div>
+  <div class="rcpro" id="rcImgInfo"></div></div>
+  <div class="foot"><button class="btn" id="rcImgClose">Close</button><button class="btn" id="rcImgStop" style="display:none">Stop</button><button class="btn" id="rcImgOpen" style="display:none">Look in the image</button><button class="btn primary" id="rcImgGo">Start copying</button></div></div></div>
+<div class="overlay" id="ovRaid"><div class="dlg"><h3 class="hd">RAID set</h3><div class="dbody">
+  <div class="rcnote">The disks (or images of them) of one array. Totality can work out how it was made.</div>
+  <div class="rcline"><textarea class="text" id="rcRaidDisks" rows="3" placeholder="One disk or disk image per line; a - for a disk that is gone"></textarea><button class="btn" id="rcRaidAdd">Add images…</button></div>
+  <div class="rcline"><select class="text" id="rcRaidLayout"></select><input class="text" id="rcRaidStripe" value="64K" style="flex:0 0 5.5em;min-width:0" title="Size of one chunk (stripe)"><input class="text" id="rcRaidOrder" placeholder="Disk order, e.g. 2,0,1" style="flex:0 0 11em;min-width:0"></div>
+  <div class="rcline"><input class="text" id="rcRaidOffset" placeholder="Data offset (e.g. 1M)" style="min-width:0"><input class="text" id="rcRaidDelay" placeholder="Parity delay (rows)" style="min-width:0"><button class="btn" id="rcRaidDetect">Work out the settings</button></div>
+  <div class="rcpro" id="rcRaidInfo"></div></div>
+  <div class="foot"><button class="btn" id="rcRaidCancel">Cancel</button><button class="btn primary" id="rcRaidUse">Use this set</button></div></div></div>
+<div class="overlay" id="ovTypes"><div class="dlg"><h3 class="hd">Own file types</h3><div class="dbody">
+  <div class="rcnote">For the search by type, one per line: ext=xyz magic=48454144 footer=464F4F54</div>
+  <textarea class="text" id="rcTypes" rows="5"></textarea>
+  <div class="rcline"><input class="text" id="rcTypeExt" placeholder="Extension of the samples" style="flex:0 0 11em;min-width:0"><button class="btn" id="rcMakeType" title="Makes the type from the start and end the sample files have in common">Make from sample files…</button><button class="btn" id="rcTestType">Test on a file…</button></div>
+  <div class="rcpro" id="rcTypeInfo"></div></div>
+  <div class="foot"><button class="btn primary" id="rcTypesDone">Done</button></div></div></div>
 <div class="overlay" id="ovMount"><div class="dlg"><h3>Mount as drive</h3><div class="dbody" id="mountBody"></div>
   <div class="foot"><button class="btn" id="mountClose">Close</button><button class="btn primary" id="mountGo">Install WinFsp…</button></div></div></div>
 
 <script src="listops.js"></script>
 <script src="recoveropts.js"></script>
+<script src="recoveryview.js"></script>
 <script src="app.js"></script>
+<script src="recover.js"></script>
 <script src="quickactions.js"></script>
 <script src="appshell.js"></script>
 <script src="cloud.js"></script>

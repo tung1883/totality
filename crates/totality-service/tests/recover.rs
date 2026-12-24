@@ -195,6 +195,27 @@ fn make_raid5(image: &[u8], dir: &std::path::Path) -> Vec<Option<String>> {
     }).collect()
 }
 
+/// The bytes a hex dump of `view::hexdump` shows (offset, 16 bytes in hex with a gap after 8, then |text|).
+fn hex_bytes(text: &str) -> Vec<u8> {
+    text.lines()
+        .flat_map(|l| {
+            let body = &l[12..l.find(" |").unwrap()];
+            body.split_whitespace().map(|h| u8::from_str_radix(h, 16).unwrap()).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Asks for the hex of file `n` and checks that its first bytes are the first bytes of `copy`, the recovered file.
+fn hex_shows_the_start_of(svc: &Service, rx: &Receiver<(String, Value)>, id: u64, n: usize, copy: &std::path::Path) {
+    svc.recover_hex_start(id, n, 0, 512).unwrap();
+    let h = wait_for(rx, "recover:hex");
+    assert_eq!((h["ok"].as_bool(), h["n"].as_u64(), h["offset"].as_u64()), (Some(true), Some(n as u64), Some(0)), "{h}");
+    let shown = hex_bytes(h["text"].as_str().unwrap());
+    let real = std::fs::read(copy).unwrap_or_else(|e| panic!("{copy:?}: {e}"));
+    let k = shown.len().min(real.len());
+    assert!(k >= 16 && shown[..k] == real[..k], "the hex of {copy:?} differs from the file");
+}
+
 #[test]
 fn a_raid_set_is_detected_scanned_and_copied() {
     let Some(l) = lab() else { return };
@@ -218,6 +239,9 @@ fn a_raid_set_is_detected_scanned_and_copied() {
     let copied = wait_for(&l.rx, "recover:copied");
     assert_eq!((copied["ok"].clone(), copied["failed"].clone()), (json!(true), json!(0)), "{copied}");
     assert_eq!(walk(&out), 14);
+    // the raw bytes are read through the RAID set as the volume is, so the hex of a file starts with its own bytes
+    let big = all["items"].as_array().unwrap().iter().find(|i| i["size"].as_u64().unwrap() >= 512).unwrap();
+    hex_shows_the_start_of(&l.svc, &l.rx, id, big["n"].as_u64().unwrap() as usize, &out.join(big["path"].as_str().unwrap()));
 }
 
 #[test]
@@ -331,4 +355,397 @@ fn the_layouts_the_dialog_offers_are_the_ones_the_library_knows() {
         let l = Layout::from_name(n).unwrap_or_else(|| panic!("the dialog offers '{n}', which the library does not know"));
         assert_eq!(l.name(), *n);
     }
+}
+
+// ---- the lists of the recover screen: groups, counts, select-all, destination check ----
+
+fn scan_of(name: &str, deep: bool) -> Option<(Service, Receiver<(String, Value)>, u64, PathBuf)> {
+    let dir = std::env::var_os("LAB_DIR").map(PathBuf::from)?;
+    let vhd = dir.join(format!("{name}.vhd"));
+    if !vhd.exists() {
+        eprintln!("skipped: no {name}.vhd");
+        return None;
+    }
+    let (tx, rx) = channel::<(String, Value)>();
+    let tx = Mutex::new(tx);
+    static K: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // one folder for each use: tests run side by side and one removes its folder at the end
+    let tmp = std::env::temp_dir().join(format!("totality-service-screen-{name}-{}-{}", std::process::id(), K.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let svc = Service::new(tmp.join("app"), Arc::new(move |n, v| {
+        let _ = tx.lock().unwrap().send((n.to_string(), v));
+    }));
+    let id = svc.recover_scan_start(vhd.to_string_lossy().to_string(), None, deep, false).unwrap();
+    let done = wait_for(&rx, "recover:done");
+    assert_eq!(done["ok"], true, "{done}");
+    Some((svc, rx, id, tmp))
+}
+
+const GROUPS: [&str; 5] = ["whole", "likely", "partly", "overwritten", "nameonly"];
+
+#[test]
+fn the_counts_of_the_groups_add_up_and_select_all_equals_paging() {
+    let Some((svc, _rx, id, tmp)) = scan_of("ntfs-streams", true) else { return };
+    let all = svc.recover_list(id, "", &[], false, 0, 100_000).unwrap();
+    let total = all["total"].as_u64().unwrap();
+    let counts: Vec<u64> = GROUPS.iter().map(|g| all["counts"][g].as_u64().unwrap()).collect();
+    assert_eq!(counts.iter().sum::<u64>(), total, "{counts:?}");
+    assert!(counts[0] > 20 && counts[4] > 100, "whole and name-only files exist on this disk: {counts:?}");
+    // each group alone lists exactly its count, and the tags do not change when one is switched on
+    for (g, c) in GROUPS.iter().zip(&counts) {
+        let one = svc.recover_list(id, "", &[g.to_string()], false, 0, 100_000).unwrap();
+        assert_eq!(one["total"].as_u64().unwrap(), *c, "{g}");
+        assert_eq!(one["counts"], all["counts"], "counts must not depend on the groups chosen ({g})");
+        assert!(one["items"].as_array().unwrap().iter().all(|i| i["group"] == *g));
+    }
+    // two groups together, a text filter and "deleted only" keep their meaning
+    let two = svc.recover_list(id, "", &["whole".into(), "nameonly".into()], true, 0, 100_000).unwrap();
+    let dele = svc.recover_list(id, "", &[], true, 0, 100_000).unwrap();
+    assert!(two["total"].as_u64().unwrap() <= dele["total"].as_u64().unwrap());
+    let many = svc.recover_list(id, "many/", &[], false, 0, 100_000).unwrap();
+    assert!(many["total"].as_u64().unwrap() > 150 && many["total"].as_u64().unwrap() < total);
+    assert!(many["counts"]["nameonly"].as_u64().unwrap() > 100);
+    // select all = the item numbers of every page, in order, whatever the page size
+    for (text, groups, del) in [("", vec![], false), ("many/", vec![], true), ("", vec!["nameonly".to_string()], false), ("", vec!["whole".to_string(), "partly".to_string()], true)] {
+        let picked = svc.recover_pick(id, text, &groups, del).unwrap();
+        let mut paged = Vec::new();
+        for off in (0..picked.len() + 1).step_by(37) {
+            let page = svc.recover_list(id, text, &groups, del, off, 37).unwrap();
+            paged.extend(page["items"].as_array().unwrap().iter().map(|i| i["n"].as_u64().unwrap() as usize));
+        }
+        assert_eq!(picked, paged, "'{text}' {groups:?} deleted_only={del}");
+        assert_eq!(picked.len() as u64, svc.recover_list(id, text, &groups, del, 0, 1).unwrap()["total"].as_u64().unwrap());
+    }
+    // the size of a choice is the sum of its files, whatever the number of pages it spans
+    let first = svc.recover_list(id, "many/", &[], false, 0, 100_000).unwrap();
+    let nums: Vec<usize> = first["items"].as_array().unwrap().iter().map(|i| i["n"].as_u64().unwrap() as usize).collect();
+    let want: u64 = first["items"].as_array().unwrap().iter().map(|i| i["size"].as_u64().unwrap()).sum();
+    assert_eq!(svc.recover_size(id, &nums).unwrap(), want);
+    assert_eq!(svc.recover_size(id, &[]).unwrap(), 0);
+    assert_eq!(svc.recover_size(id, &[usize::MAX]).unwrap(), 0, "a number that is not an item adds nothing");
+    // name-only files carry a note that says why, and are never offered as whole
+    let names = svc.recover_list(id, "", &["nameonly".into()], false, 0, 5).unwrap();
+    assert!(names["items"].as_array().unwrap().iter().all(|i| !i["note"].as_str().unwrap().is_empty()));
+    // a scan that is gone, or one that is not there
+    svc.recover_forget(id);
+    assert!(svc.recover_list(id, "", &[], false, 0, 10).is_err());
+    assert!(svc.recover_pick(id, "", &[], false).is_err());
+    assert!(svc.recover_dest_check(id, "C:\\").is_err());
+    assert!(svc.recover_size(id, &[1]).is_err());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn the_destination_is_checked_before_anything_is_copied() {
+    let Some((svc, _rx, id, tmp)) = scan_of("ntfs-delete", false) else { return };
+    let dir = PathBuf::from(std::env::var_os("LAB_DIR").unwrap());
+    // a folder on the disk the image lies on is refused, with the reason
+    let same = svc.recover_dest_check(id, &dir.join("recovered-here").to_string_lossy()).unwrap();
+    // (the image is a file: it is the drive that holds it that must not receive the files; the refusal comes from `safety::same_disk`, as in copy)
+    let copy = svc.recover_copy_start(id, vec![0], dir.join("recovered-here").to_string_lossy().to_string(), None);
+    assert_eq!(same["ok"] == false, copy.is_err(), "the check and the copy must agree: {same} / {copy:?}");
+    if same["ok"] == false {
+        assert!(!same["why"].as_str().unwrap().is_empty());
+    }
+    // somewhere else is fine and reports room when it is a lettered drive
+    let elsewhere = svc.recover_dest_check(id, &tmp.to_string_lossy()).unwrap();
+    if elsewhere["ok"] == true {
+        assert!(elsewhere["free"].as_u64().unwrap() <= elsewhere["total"].as_u64().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn a_file_is_looked_at_for_the_inspector() {
+    let Some((svc, rx, id, tmp)) = scan_of("ntfs-streams", false) else { return };
+    let vhd = PathBuf::from(std::env::var_os("LAB_DIR").unwrap()).join("ntfs-streams.vhd");
+    let whole = svc.recover_list(id, "", &["whole".into()], false, 0, 100).unwrap();
+    let items = whole["items"].as_array().unwrap();
+    assert!(items.len() >= 5);
+    let (mut good, mut checked) = (0, 0);
+    for it in items {
+        let n = it["n"].as_u64().unwrap() as usize;
+        svc.recover_probe_start(id, n).unwrap();
+        let p = wait_for(&rx, "recover:probe");
+        assert_eq!((p["id"].as_u64(), p["n"].as_u64(), p["ok"].as_bool()), (Some(id), Some(n as u64), Some(true)), "{p}");
+        // the places are the ones the library gives for this file, plus where the volume starts on the disk
+        let (mut vol, base) = totality_recover::volume::open_path_based(&vhd.to_string_lossy(), None).unwrap();
+        let scan = vol.scan(false, &mut |_, _| true).unwrap();
+        let f = scan.items.iter().find(|f| f.path == it["path"].as_str().unwrap()).unwrap();
+        let want: Vec<(u64, u64)> = vol.fragments(f).unwrap().iter().map(|x| (x.offset + base, x.len)).collect();
+        let got: Vec<(u64, u64)> = p["sectors"].as_array().unwrap().iter().map(|r| (r[0].as_u64().unwrap(), r[1].as_u64().unwrap())).collect();
+        assert_eq!(got, want, "{}", it["path"]);
+        // a verdict comes for every file; it judges the content (a lab file named .jpg that is random bytes is rightly called damaged
+        // although it is identical to what was written), so it is only required to be there and to have been made from a real copy
+        if let Some(v) = p["verdict"].as_str() {
+            checked += 1;
+            assert!(!v.contains("could not be copied"), "{}: {v}", it["path"]);
+            if v.starts_with("Checked") {
+                good += 1;
+            }
+        }
+        assert_eq!(p["verdictSkipped"], false);
+    }
+    assert_eq!(checked, items.len());
+    assert!(good > 0, "some of the whole files are formats with their own checks");
+    // not a file, not an item, a scan that is gone
+    let dir = svc.recover_list(id, "", &[], false, 0, 100_000).unwrap();
+    assert!(dir["total"].as_u64().unwrap() > 0);
+    assert!(svc.recover_probe_start(id, usize::MAX).is_err());
+    svc.recover_forget(id);
+    assert!(svc.recover_probe_start(id, 0).is_err());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn a_name_only_file_is_probed_without_reading_anything() {
+    let Some((svc, rx, id, tmp)) = scan_of("ntfs-streams", true) else { return };
+    let names = svc.recover_list(id, "", &["nameonly".into()], false, 0, 3).unwrap();
+    let n = names["items"][0]["n"].as_u64().unwrap() as usize;
+    svc.recover_probe_start(id, n).unwrap();
+    let p = wait_for(&rx, "recover:probe");
+    assert_eq!((p["ok"].as_bool(), p["nameOnly"].as_bool()), (Some(true), Some(true)), "{p}");
+    assert!(p["sectors"].as_array().unwrap().is_empty() && p["verdict"].is_null() && p["preview"].is_null());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn an_older_probe_that_is_overtaken_says_nothing() {
+    let Some((svc, rx, id, tmp)) = scan_of("ntfs-delete", false) else { return };
+    let items = svc.recover_list(id, "", &["whole".into()], true, 0, 10).unwrap();
+    let ns: Vec<usize> = items["items"].as_array().unwrap().iter().map(|i| i["n"].as_u64().unwrap() as usize).collect();
+    for &n in &ns[..4] {
+        svc.recover_probe_start(id, n).unwrap();
+    }
+    // the last one is always answered; the answers that do come are in order and never for a number that was not asked
+    let mut last = None;
+    while let Ok((name, v)) = rx.recv_timeout(Duration::from_secs(3)) {
+        if name == "recover:probe" {
+            assert!(ns[..4].contains(&(v["n"].as_u64().unwrap() as usize)));
+            last = Some(v["n"].as_u64().unwrap() as usize);
+        }
+    }
+    assert_eq!(last, Some(ns[3]), "the newest probe is the one answered last");
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn the_bytes_of_a_file_are_shown_in_hex_and_paged() {
+    let Some((svc, rx, id, tmp)) = scan_of("ntfs-delete", false) else { return };
+    let all = svc.recover_list(id, "", &[], true, 0, 100).unwrap();
+    let items = all["items"].as_array().unwrap();
+    let picks: Vec<usize> = items.iter().map(|i| i["n"].as_u64().unwrap() as usize).collect();
+    let out = tmp.join("out");
+    svc.recover_copy_start(id, picks, out.to_string_lossy().to_string(), None).unwrap();
+    assert_eq!(wait_for(&rx, "recover:copied")["failed"], 0);
+    // the start of every file with data of its own, and the second sector of one that has one
+    let mut shown = 0;
+    for it in items.iter().filter(|i| i["size"].as_u64().unwrap() >= 1024) {
+        let n = it["n"].as_u64().unwrap() as usize;
+        let copy = out.join(it["path"].as_str().unwrap());
+        hex_shows_the_start_of(&svc, &rx, id, n, &copy);
+        svc.recover_hex_start(id, n, 512, 512).unwrap();
+        let h = wait_for(&rx, "recover:hex");
+        let real = std::fs::read(&copy).unwrap();
+        let got = hex_bytes(h["text"].as_str().unwrap());
+        // paging by 512 follows the file across its pieces; compare as far as the file is in one piece with the next sector
+        assert!(got.len() >= 16 && got[..16] == real[512..528], "{}: second sector", it["path"]);
+        shown += 1;
+    }
+    assert!(shown >= 3);
+    // past the end, a folder-like number, a file that is not there
+    let big = items.iter().find(|i| i["size"].as_u64().unwrap() >= 1024).unwrap();
+    svc.recover_hex_start(id, big["n"].as_u64().unwrap() as usize, 1 << 40, 512).unwrap();
+    let past = wait_for(&rx, "recover:hex");
+    assert_eq!(past["ok"], false, "{past}");
+    assert!(svc.recover_hex_start(id, usize::MAX, 0, 512).is_err());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn the_strip_shows_the_volume_and_a_stretch_keeps_its_files() {
+    let Some((svc, rx, id, tmp)) = scan_of("ntfs-streams", true) else { return };
+    // before the map is made, asking for a stretch is refused rather than answered with a wrong list
+    assert!(svc.recover_list_in(id, "", &[], false, Some((0, u64::MAX)), 0, 10).is_err());
+    assert!(svc.recover_pick_in(id, "", &[], false, Some((0, 1))).is_err());
+    svc.recover_map_start(id, 120).unwrap();
+    let m = wait_for(&rx, "recover:map");
+    assert_eq!(m["ok"], true, "{m}");
+    let cells: Vec<Vec<f64>> = m["cells"].as_array().unwrap().iter().map(|c| c.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()).collect();
+    assert!(cells.len() > 50 && cells.len() <= 120, "{}", cells.len());
+    assert!(cells.iter().all(|c| c.len() == 5 && c.iter().all(|x| (0.0..=1.0).contains(x))), "shares are between 0 and 1");
+    // how much of the volume is in use is what the volume's own map says
+    let vhd = PathBuf::from(std::env::var_os("LAB_DIR").unwrap()).join("ntfs-streams.vhd");
+    let (mut vol, _) = totality_recover::volume::open_path_based(&vhd.to_string_lossy(), None).unwrap();
+    let map = vol.usage().unwrap();
+    let want = totality_recover::view::count_set(&map.used, 0, map.count) as f64 / map.count as f64;
+    let got = cells.iter().map(|c| c[0]).sum::<f64>() / cells.len() as f64;
+    assert!((got - want).abs() < 0.02, "in use: strip {got}, volume {want}");
+    assert!(cells.iter().any(|c| c[1] > 0.0), "whole files are shown somewhere");
+    // a stretch keeps the files that lie in it
+    let (from, per) = (m["from"].as_u64().unwrap(), m["per"].as_u64().unwrap());
+    let all = svc.recover_list(id, "", &[], false, 0, 100_000).unwrap();
+    let placed = svc.recover_list_in(id, "", &[], false, Some((0, u64::MAX)), 0, 100_000).unwrap();
+    assert!(placed["total"].as_u64().unwrap() > 20 && placed["total"].as_u64().unwrap() < all["total"].as_u64().unwrap());
+    assert_eq!(placed["counts"]["nameonly"], 0, "a name has no place on the disk");
+    let mut seen = std::collections::HashSet::new();
+    for (i, c) in cells.iter().enumerate() {
+        let r = (from + i as u64 * per, from + (i as u64 + 1) * per);
+        let page = svc.recover_list_in(id, "", &[], false, Some(r), 0, 100_000).unwrap();
+        let picked = svc.recover_pick_in(id, "", &[], false, Some(r)).unwrap();
+        assert_eq!(picked.len() as u64, page["total"].as_u64().unwrap(), "pick and list agree for stretch {i}");
+        if c[1] + c[2] + c[3] + c[4] > 0.0 {
+            assert!(page["total"].as_u64().unwrap() > 0, "stretch {i} shows files but lists none");
+        }
+        seen.extend(picked);
+    }
+    assert_eq!(seen.len() as u64, placed["total"].as_u64().unwrap(), "every file with a place is in some stretch, and only those");
+    // far beyond the end of the volume: nothing
+    assert_eq!(svc.recover_list_in(id, "", &[], false, Some((u64::MAX - 10, u64::MAX)), 0, 10).unwrap()["total"], 0);
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn a_disk_is_imaged_in_passes_and_in_reverse_and_the_copy_is_the_same() {
+    let Some(dir) = std::env::var_os("LAB_DIR").map(PathBuf::from) else { return };
+    let vhd = dir.join("ntfs-delete.vhd");
+    if !vhd.exists() {
+        return;
+    }
+    let (tx, rx) = channel::<(String, Value)>();
+    let tx = Mutex::new(tx);
+    let tmp = std::env::temp_dir().join(format!("totality-service-image-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let svc = Service::new(tmp.join("app"), Arc::new(move |n, v| {
+        let _ = tx.lock().unwrap().send((n.to_string(), v));
+    }));
+    let source = vhd.to_string_lossy().to_string();
+    // not over an existing file, and not with a silly number of passes (the refusal to image onto the disk that is being read is `safety::same_disk`,
+    // which only guards raw drives, so it cannot be shown with an image file as the source)
+    let out = tmp.join("copy.img");
+    assert!(svc.recover_image_start(source.clone(), None, out.to_string_lossy().to_string(), 0, false).is_err());
+    assert!(svc.recover_image_start(source.clone(), None, out.to_string_lossy().to_string(), 21, false).is_err());
+    std::fs::write(&out, b"in the way").unwrap();
+    assert!(svc.recover_image_start(source.clone(), None, out.to_string_lossy().to_string(), 1, false).is_err());
+    std::fs::remove_file(&out).unwrap();
+    // two passes in reverse: the same bytes as the source, progress on the way, and no bad sectors to log
+    let id = svc.recover_image_start(source.clone(), None, out.to_string_lossy().to_string(), 2, true).unwrap();
+    let done = wait_for(&rx, "recover:imaged");
+    assert_eq!((done["id"].as_u64(), done["ok"].as_bool()), (Some(id), Some(true)), "{done}");
+    assert_eq!(done["badBytes"], 0);
+    assert!(std::fs::read(&out).unwrap() == std::fs::read(&vhd).unwrap(), "the image differs from the source");
+    assert!(!out.with_extension("bad.txt").exists());
+    // a copy that is stopped says so and leaves what it has
+    let out2 = tmp.join("stopped.img");
+    let id2 = svc.recover_image_start(source, None, out2.to_string_lossy().to_string(), 1, false).unwrap();
+    svc.recover_cancel(id2);
+    let stopped = wait_for(&rx, "recover:imaged");
+    assert!(stopped["ok"] == true || stopped["cancelled"] == true, "{stopped}");
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn a_scan_is_saved_and_opened_again_with_its_source() {
+    let Some((svc, rx, id, tmp)) = scan_of("ntfs-delete", false) else { return };
+    let file = tmp.join("found.scan");
+    std::fs::create_dir_all(&tmp).unwrap();
+    svc.recover_save_scan(id, &file.to_string_lossy()).unwrap();
+    assert!(std::path::Path::new(&format!("{}.source.json", file.display())).exists());
+    let loaded = svc.recover_load_scan(&file.to_string_lossy(), None).unwrap();
+    let id2 = loaded["id"].as_u64().unwrap();
+    assert_ne!(id2, id);
+    assert_eq!(loaded["deleted"], 14);
+    // the same list, group for group
+    let (a, b) = (svc.recover_list(id, "", &[], false, 0, 100_000).unwrap(), svc.recover_list(id2, "", &[], false, 0, 100_000).unwrap());
+    assert_eq!(a["total"], b["total"]);
+    assert_eq!(a["counts"], b["counts"]);
+    let paths = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| (i["path"].clone(), i["size"].clone(), i["group"].clone())).collect::<Vec<_>>();
+    assert_eq!(paths(&a), paths(&b));
+    // and it can be copied from: the source came back with it
+    let picks: Vec<usize> = svc.recover_pick(id2, "", &[], true).unwrap();
+    let out = tmp.join("from-saved");
+    svc.recover_copy_start(id2, picks, out.to_string_lossy().to_string(), None).unwrap();
+    let copied = wait_for(&rx, "recover:copied");
+    assert_eq!((copied["ok"].clone(), copied["failed"].clone(), copied["total"].clone()), (json!(true), json!(0), json!(14)), "{copied}");
+    // without the file beside it, a source can be given; with neither the list is there but the disk cannot be read
+    std::fs::remove_file(format!("{}.source.json", file.display())).unwrap();
+    let bare = svc.recover_load_scan(&file.to_string_lossy(), None).unwrap();
+    assert_eq!(bare["source"], "");
+    assert_eq!(svc.recover_list(bare["id"].as_u64().unwrap(), "", &[], false, 0, 1).unwrap()["total"], a["total"]);
+    assert!(svc.recover_load_scan(&tmp.join("missing.scan").to_string_lossy(), None).is_err());
+    std::fs::write(tmp.join("junk.scan"), b"not a scan at all\n").unwrap();
+    assert!(svc.recover_load_scan(&tmp.join("junk.scan").to_string_lossy(), None).is_err());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn the_list_can_be_limited_by_type_size_and_date_and_sorted() {
+    let Some((svc, _rx, id, tmp)) = scan_of("ntfs-streams", true) else { return };
+    let q = |f: Value, off: usize, lim: usize| svc.recover_query(id, &f, off, lim).unwrap();
+    let all = q(json!({}), 0, 100_000);
+    let total = all["total"].as_u64().unwrap();
+    let items = all["items"].as_array().unwrap().clone();
+    let ext = |p: &str| p.rsplit('/').next().unwrap().rsplit('.').next().unwrap().to_lowercase();
+    // types: any case, with or without the dot, several at once; nothing else comes through
+    let jpg = q(json!({ "exts": [".JPG"] }), 0, 100_000);
+    assert!(jpg["total"].as_u64().unwrap() > 0 && jpg["total"].as_u64().unwrap() < total);
+    assert!(jpg["items"].as_array().unwrap().iter().all(|i| ext(i["path"].as_str().unwrap()) == "jpg"));
+    let two = q(json!({ "exts": ["jpg", "png"] }), 0, 100_000);
+    let want = items.iter().filter(|i| matches!(ext(i["path"].as_str().unwrap()).as_str(), "jpg" | "png")).count() as u64;
+    assert_eq!(two["total"].as_u64().unwrap(), want);
+    // the counts of the groups follow the type filter but not the groups
+    let one_group = q(json!({ "exts": ["jpg"], "groups": ["whole"] }), 0, 100_000);
+    assert_eq!(one_group["counts"], jpg["counts"]);
+    assert_eq!(jpg["counts"].as_object().unwrap().values().map(|v| v.as_u64().unwrap()).sum::<u64>(), jpg["total"].as_u64().unwrap());
+    // size: both limits are inclusive
+    let sizes: Vec<u64> = items.iter().map(|i| i["size"].as_u64().unwrap()).collect();
+    let (lo, hi) = (10_000u64, 200_000u64);
+    let sized = q(json!({ "minSize": lo, "maxSize": hi }), 0, 100_000);
+    assert_eq!(sized["total"].as_u64().unwrap(), sizes.iter().filter(|&&s| s >= lo && s <= hi).count() as u64);
+    // date: a file with no time is left out as soon as a date limit is set
+    let times: Vec<i64> = items.iter().map(|i| i["mtime"].as_i64().unwrap()).collect();
+    let newest = *times.iter().max().unwrap();
+    assert!(newest > 0);
+    assert_eq!(q(json!({ "after": newest }), 0, 100_000)["total"].as_u64().unwrap(), times.iter().filter(|&&t| t >= newest).count() as u64);
+    assert_eq!(q(json!({ "before": newest }), 0, 100_000)["total"].as_u64().unwrap(), times.iter().filter(|&&t| t > 0 && t < newest).count() as u64);
+    assert_eq!(q(json!({ "after": newest + 1 }), 0, 10)["total"], 0);
+    // sorting: ascending and descending, every key, and the same order on every page
+    for (key, get) in [("size", "size"), ("modified", "mtime")] {
+        let up = q(json!({ "sort": key }), 0, 100_000);
+        let v: Vec<i64> = up["items"].as_array().unwrap().iter().map(|i| i[get].as_i64().unwrap()).collect();
+        assert!(v.windows(2).all(|w| w[0] <= w[1]), "{key} ascending");
+        let down = q(json!({ "sort": key, "desc": true }), 0, 100_000);
+        let d: Vec<i64> = down["items"].as_array().unwrap().iter().map(|i| i[get].as_i64().unwrap()).collect();
+        assert!(d.windows(2).all(|w| w[0] >= w[1]), "{key} descending");
+        assert_eq!(up["total"], down["total"]);
+    }
+    let names = q(json!({ "sort": "name" }), 0, 100_000);
+    let n: Vec<String> = names["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap().to_lowercase()).collect();
+    assert!(n.windows(2).all(|w| w[0] <= w[1]));
+    let chance = q(json!({ "sort": "chance" }), 0, 100_000);
+    let order = ["whole", "likely", "partly", "overwritten", "nameonly"];
+    let g: Vec<usize> = chance["items"].as_array().unwrap().iter().map(|i| order.iter().position(|o| *o == i["group"].as_str().unwrap()).unwrap()).collect();
+    assert!(g.windows(2).all(|w| w[0] <= w[1]), "best first");
+    let folders = q(json!({ "sort": "folder" }), 0, 100_000);
+    let f: Vec<String> = folders["items"].as_array().unwrap().iter().map(|i| { let p = i["path"].as_str().unwrap(); p[..p.len().saturating_sub(i["name"].as_str().unwrap().len() + 1)].to_lowercase() }).collect();
+    assert!(f.windows(2).all(|w| w[0] <= w[1]));
+    // pages of a sorted list are slices of one order, and "select all" is that order
+    let filter = json!({ "sort": "size", "desc": true, "exts": ["jpg", "png", "zip", "txt", "pdf", "docx"], "groups": ["whole"] });
+    let whole_list: Vec<u64> = q(filter.clone(), 0, 100_000)["items"].as_array().unwrap().iter().map(|i| i["n"].as_u64().unwrap()).collect();
+    let mut paged = Vec::new();
+    for off in (0..whole_list.len() + 1).step_by(7) {
+        paged.extend(q(filter.clone(), off, 7)["items"].as_array().unwrap().iter().map(|i| i["n"].as_u64().unwrap()));
+    }
+    assert_eq!(whole_list, paged);
+    assert_eq!(svc.recover_pick_q(id, &filter).unwrap().iter().map(|&n| n as u64).collect::<Vec<_>>(), whole_list);
+    // equal keys keep the order of the scan whichever way the sort goes
+    let same = q(json!({ "sort": "chance", "desc": true }), 0, 100_000);
+    let in_group = |v: &Value, grp: &str| v["items"].as_array().unwrap().iter().filter(|i| i["group"] == grp).map(|i| i["n"].as_u64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(in_group(&same, "whole"), in_group(&chance, "whole"));
+    // refused: a key that is not one, and a filter that is not a filter
+    assert!(svc.recover_query(id, &json!({ "sort": "colour" }), 0, 10).is_err());
+    assert!(svc.recover_query(id, &json!({ "minSize": "big" }), 0, 10).is_err());
+    assert!(svc.recover_pick_q(id, &json!({ "sort": "colour" })).is_err());
+    let _ = std::fs::remove_dir_all(tmp);
 }

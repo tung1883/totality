@@ -175,7 +175,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
 fn open(o: &Options) -> Result<(Volume, u64), String> {
     if let Some(disks) = &o.raid {
         let order = o.order.clone().unwrap_or_else(|| (0..disks.len()).collect());
-        return totality_recover::volume::open_raid(disks, Raid { layout: o.layout, stripe: o.stripe, order, delay: o.delay, data_offset: o.data_offset }).map(|v| (v, 0)).map_err(|e| e.to_string());
+        return totality_recover::volume::open_raid_based(disks, Raid { layout: o.layout, stripe: o.stripe, order, delay: o.delay, data_offset: o.data_offset }).map_err(|e| e.to_string());
     }
     if let Some(n) = o.volume {
         let list = totality_recover::volume::candidates(&o.source, false).map_err(|e| e.to_string())?;

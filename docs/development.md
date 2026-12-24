@@ -78,6 +78,18 @@ Some tests read `*.img` files from `APFS_TEST_DIR` (default `D:\VM`). If the fil
   | sector lists | NTFS, FAT32, exFAT, APFS lab volumes: the sectors equal what recovery writes for 114 files, and are the original file for 111 of them (the other three are fragmented FAT files, whose chain FAT forgets) | every driver with a builder |
   | RAID 6 placement | as md's source describes it (from memory of that source) | the reference splitter in the test follows the same description, so it cannot catch a misreading of it |
 
+## The recover screen
+
+`app/ui/recover.js` (the screen), `recoveryview.js` (its logic: modes, group tags, select all, windowing, health, destination, strip cells; no DOM, tested with node),
+`recoveropts.js` (form -> scan options). Markup and style are in the `#ovRecover` part of `index.html`. The service calls (`crates/totality-service/src/recover.rs`,
+registered in `app/src-tauri/src/main.rs`): `recover_scan_start_with`, `recover_list` / `recover_pick` (groups, counts, pages, "select all that match", optional byte
+range from the strip), `recover_size`, `recover_dest_check`, `recover_probe_start` (places, check, picture of one file), `recover_hex_start`, `recover_map_start`
+(strip), `recover_sectors_start`, `recover_volumes_start`, `recover_versions_start`, `recover_raid_detect_start`, `recover_image_start`, `recover_save_scan` /
+`recover_load_scan` (a `.scan` file with `<file>.source.json` beside it), `recover_copy_start`. Tests: `app/ui/test/recoveryview.test.mjs`, `recoverwiring.test.mjs`
+(every element id, service call and event the script uses exists), and the service tests in `crates/totality-service/tests/recover.rs` on the lab disks.
+The screen itself has no automated test; it is checked by hand (a list of what to click is in the commit that added it).
+Found while testing: for a RAID set the volume starts at a partition inside the array; sector lists and hex now add that start (`volume::open_raid_based`).
+
 ## Command line
 
 ```

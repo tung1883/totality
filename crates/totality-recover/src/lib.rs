@@ -57,6 +57,54 @@ impl Rating {
     }
 }
 
+/// How a screen groups what it found: one word per kind of result, the same for every file system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Group {
+    /// all of it is there and unchanged
+    Whole,
+    /// rebuilt from leftovers or from a damaged record: probably right
+    Likely,
+    /// part of the data now belongs to something else
+    Partly,
+    Overwritten,
+    /// only the name (and size, time) is known, or the data cannot be read or copied; the note says which
+    NameOnly,
+}
+
+impl Group {
+    pub const ALL: [Group; 5] = [Group::Whole, Group::Likely, Group::Partly, Group::Overwritten, Group::NameOnly];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Group::Whole => "whole",
+            Group::Likely => "likely",
+            Group::Partly => "partly",
+            Group::Overwritten => "overwritten",
+            Group::NameOnly => "nameonly",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Group> {
+        Group::ALL.into_iter().find(|g| g.word() == w)
+    }
+}
+
+impl Found {
+    /// The group this file belongs to. Data that cannot be copied is `NameOnly` whatever its rating says, so a group never promises more than a copy can deliver.
+    pub fn group(&self) -> Group {
+        if matches!(self.data, Data::Unsupported(_)) {
+            return Group::NameOnly;
+        }
+        match self.rating {
+            Rating::Intact => Group::Whole,
+            Rating::Likely => Group::Likely,
+            Rating::Partly => Group::Partly,
+            Rating::Overwritten => Group::Overwritten,
+            Rating::Unknown => Group::NameOnly,
+        }
+    }
+}
+
 /// A stretch of a file: `lcn` is the first cluster on the volume, or `None` for a hole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {

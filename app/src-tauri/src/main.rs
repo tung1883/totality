@@ -99,6 +99,56 @@ fn recover_test_type(s: St, types: String, file: String) -> SResult<serde_json::
 }
 
 #[tauri::command(async)]
+fn recover_list(s: St, id: u64, filter: serde_json::Value, offset: usize, limit: usize) -> SResult<serde_json::Value> {
+    s.svc.recover_query(id, &filter, offset, limit)
+}
+
+#[tauri::command(async)]
+fn recover_pick(s: St, id: u64, filter: serde_json::Value) -> SResult<Vec<usize>> {
+    s.svc.recover_pick_q(id, &filter)
+}
+
+#[tauri::command(async)]
+fn recover_probe_start(s: St, id: u64, n: usize) -> SResult<u64> {
+    s.svc.recover_probe_start(id, n)
+}
+
+#[tauri::command(async)]
+fn recover_hex_start(s: St, id: u64, n: usize, offset: u64, len: u64) -> SResult<u64> {
+    s.svc.recover_hex_start(id, n, offset, len)
+}
+
+#[tauri::command(async)]
+fn recover_map_start(s: St, id: u64, cells: usize) -> SResult<u64> {
+    s.svc.recover_map_start(id, cells)
+}
+
+#[tauri::command(async)]
+fn recover_image_start(s: St, source: String, partition: Option<usize>, out: String, passes: u32, reverse: bool) -> SResult<u64> {
+    s.svc.recover_image_start(source, partition, out, passes, reverse)
+}
+
+#[tauri::command(async)]
+fn recover_save_scan(s: St, id: u64, path: String) -> SResult<()> {
+    s.svc.recover_save_scan(id, &path)
+}
+
+#[tauri::command(async)]
+fn recover_load_scan(s: St, path: String, source: Option<String>) -> SResult<serde_json::Value> {
+    s.svc.recover_load_scan(&path, source)
+}
+
+#[tauri::command(async)]
+fn recover_size(s: St, id: u64, picks: Vec<usize>) -> SResult<u64> {
+    s.svc.recover_size(id, &picks)
+}
+
+#[tauri::command(async)]
+fn recover_dest_check(s: St, id: u64, dest: String) -> SResult<serde_json::Value> {
+    s.svc.recover_dest_check(id, &dest)
+}
+
+#[tauri::command(async)]
 fn recover_items(s: St, id: u64, text: String, ratings: Vec<String>, deleted_only: bool, offset: usize, limit: usize) -> SResult<serde_json::Value> {
     s.svc.recover_items(id, &text, &ratings, deleted_only, offset, limit)
 }
@@ -725,6 +775,16 @@ fn main() {
             open_with_dialog,
             recover_scan_start,
             recover_scan_start_with,
+            recover_list,
+            recover_pick,
+            recover_dest_check,
+            recover_size,
+            recover_probe_start,
+            recover_hex_start,
+            recover_map_start,
+            recover_image_start,
+            recover_save_scan,
+            recover_load_scan,
             recover_volumes_start,
             recover_raid_detect_start,
             recover_versions_start,

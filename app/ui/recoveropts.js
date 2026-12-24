@@ -41,6 +41,7 @@
     if (f.version != null && f.version !== '') o.version = Number(f.version);
     if (f.fat && f.fat !== 'auto') o.fat = f.fat;
     if (f.types && f.types.trim()) o.types = f.types;
+    if (f.streams) o.streams = true;
     if (f.raid && f.raid.on) {
       const d = parseDisks(f.raid.disksText);
       if (d.error) return { error: d.error };

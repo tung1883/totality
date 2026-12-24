@@ -83,3 +83,9 @@ test('the answer of a type test is a sentence per type', () => {
   assert.match(text, /c: the start matches, but no end was found/);
   assert.match(text, /d: does not match/);
 });
+
+test('alternate data streams are asked for only when ticked', () => {
+  assert.deepEqual(RO.buildOptions({}).options, {});
+  assert.deepEqual(RO.buildOptions({ streams: false }).options, {});
+  assert.deepEqual(RO.buildOptions({ streams: true }).options, { streams: true });
+});

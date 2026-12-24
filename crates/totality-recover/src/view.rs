@@ -64,6 +64,34 @@ pub fn usage_map(map: &CarveMap, width: usize) -> String {
     out
 }
 
+/// How many of the bits `from..to` (bit i = byte i/8, bit i%8) are set; whole bytes are counted at once.
+pub fn count_set(bits: &[u8], from: u64, to: u64) -> u64 {
+    let to = to.min(bits.len() as u64 * 8);
+    if from >= to {
+        return 0;
+    }
+    let (fb, tb) = ((from / 8) as usize, ((to - 1) / 8) as usize);
+    let mask = |lo: u64, hi: u64| -> u8 { (((1u16 << (hi - lo)) - 1) << lo) as u8 }; // bits lo..hi of one byte
+    if fb == tb {
+        return (bits[fb] & mask(from % 8, (to - 1) % 8 + 1)).count_ones() as u64;
+    }
+    let mut n = (bits[fb] & mask(from % 8, 8)).count_ones() as u64 + (bits[tb] & mask(0, (to - 1) % 8 + 1)).count_ones() as u64;
+    n += bits[fb + 1..tb].iter().map(|b| b.count_ones() as u64).sum::<u64>();
+    n
+}
+
+/// The volume as `cells` stretches of clusters, each with the share of its clusters that are in use (0.0 to 1.0): the data of the usage strip.
+/// Stretches differ by at most one cluster in size; fewer clusters than cells give fewer cells.
+pub fn usage_cells(map: &CarveMap, cells: usize) -> Vec<f32> {
+    let cells = (cells.max(1) as u64).min(map.count.max(1));
+    (0..cells)
+        .map(|i| {
+            let (from, to) = (i * map.count / cells, (i + 1) * map.count / cells);
+            if to <= from { 0.0 } else { count_set(&map.used, from, to) as f32 / (to - from) as f32 }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +132,34 @@ mod tests {
         assert_eq!(first[0], "####....++++....");
         assert!(first[1].starts_with("one character = 64 cluster(s)"), "{}", first[1]);
         assert!(first[1].contains("384 of 1024 clusters in use"), "{}", first[1]);
+    }
+
+    #[test]
+    fn counting_set_bits_agrees_with_counting_one_by_one() {
+        let bits: Vec<u8> = (0..40u32).map(|i| (i.wrapping_mul(2654435761) >> 7) as u8).collect();
+        let slow = |from: u64, to: u64| (from..to.min(320)).filter(|&i| bits[(i / 8) as usize] >> (i % 8) & 1 != 0).count() as u64;
+        for from in 0..70 {
+            for to in 0..340 {
+                assert_eq!(count_set(&bits, from, to), slow(from, to), "{from}..{to}");
+            }
+        }
+        assert_eq!(count_set(&[], 0, 10), 0);
+    }
+
+    #[test]
+    fn usage_cells_are_shares_that_add_up_to_the_map() {
+        let used: Vec<u8> = vec![0xFF, 0xFF, 0x00, 0x00, 0x0F, 0x00, 0xFF, 0x01];
+        let map = CarveMap { start: 0, cluster: 4096, count: 64, used };
+        let want = (0..64u64).filter(|&i| map.used[(i / 8) as usize] >> (i % 8) & 1 != 0).count() as f32 / 64.0;
+        for cells in [1, 3, 8, 10, 64, 200] {
+            let c = usage_cells(&map, cells);
+            assert_eq!(c.len(), cells.min(64));
+            assert!(c.iter().all(|&x| (0.0..=1.0).contains(&x)));
+            // cells of unequal size: weigh each by the clusters it holds
+            let n = c.len() as u64;
+            let total: f32 = c.iter().enumerate().map(|(i, x)| x * ((i as u64 + 1) * 64 / n - i as u64 * 64 / n) as f32).sum::<f32>() / 64.0;
+            assert!((total - want).abs() < 1e-4, "{cells} cells: {total} vs {want}");
+        }
+        assert_eq!(usage_cells(&CarveMap { start: 0, cluster: 512, count: 0, used: vec![] }, 10), vec![0.0]);
     }
 }

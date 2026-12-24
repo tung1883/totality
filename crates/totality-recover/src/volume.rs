@@ -428,7 +428,13 @@ pub fn open_at(make: &dyn Fn() -> io::Result<Box<dyn Source>>, offset: u64, len:
 
 /// Opens the volume on a RAID set whose disks are the files or devices in `paths` (`None` for a disk that is gone).
 pub fn open_raid(paths: &[Option<String>], cfg: crate::raid::Raid) -> io::Result<Volume<Box<dyn Source>>> {
-    open_source(
+    open_raid_based(paths, cfg).map(|(v, _)| v)
+}
+
+/// [`open_raid`], also giving where the volume starts on the assembled set (the partition's place when the set has a table): add it to a
+/// volume offset to get a place on the set, as [`open_source_based`] does for a disk.
+pub fn open_raid_based(paths: &[Option<String>], cfg: crate::raid::Raid) -> io::Result<(Volume<Box<dyn Source>>, u64)> {
+    open_source_based(
         &|| {
             let disks = paths.iter().map(|p| p.as_ref().map(FileSource::open).transpose()).collect::<io::Result<Vec<_>>>()?;
             crate::raid::RaidSource::new(disks, cfg.clone()).map(|r| Box::new(r) as Box<dyn Source>)

@@ -66,11 +66,12 @@ programs can do, not of how well: the lab (`tools/lab/COMPARE.md`) is where resu
 
 ## Where each feature can be used
 
-The library does everything above, and `totality-cli recover ...` has an option or a command for each feature. The app's "Recover deleted files"
-dialog reaches the recovery features through "More options": the volume to read (with a list of the volumes found and how good each looks), an
-earlier state of an APFS volume, the FAT table, a RAID set (with detection of its settings), own file types (made from sample files, tested on a
-file), and a "where on the disk" list of the chosen files. What only the command line has: imaging a disk (`recover image`), the hex view and the
-usage map (`recover hex`, `recover map`), and saving and loading a scan to a file.
+The library does everything above, and `totality-cli recover ...` has an option or a command for each feature. The app's Recover screen has three
+panes: sources (drives, images, RAID sets, with the volumes found on each and how healthy each looks), results (a table with a tag and count for each
+group, a legend, a strip of the disk), and an inspector for the chosen file. It reaches: the volume to read, an earlier state of an APFS volume, the FAT
+table, a RAID set (with detection of its settings), own file types (made from sample files, tested on a file), alternate data streams, the sector list of
+a file, a hex view of where it begins on the disk, a picture of it and a check of a copy of it, imaging a failing disk (passes, from the end), and saving
+and opening a scan. Only the command line has: the usage map as text (`recover map`) and the free-form hex dump of any place on a disk (`recover hex`).
 
 ## Where this leaves Totality
 
