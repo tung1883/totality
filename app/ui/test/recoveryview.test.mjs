@@ -82,18 +82,73 @@ test('the pages still to be fetched for the rows on screen', () => {
   assert.deepEqual(RV.pagesNeeded(399, 401, 200, new Set()), [1, 2]);
 });
 
-test('health is the share of sampled files that check out, never a made-up 0%', () => {
-  assert.equal(RV.healthPct({ opened: true, sampled: 32, verified: 31 }), 97);
-  assert.equal(RV.healthPct({ opened: true, sampled: 4, verified: 0 }), 0);
-  assert.equal(RV.healthPct({ opened: true, sampled: 0, verified: 0 }), null);
-  assert.equal(RV.healthPct({ opened: false }), null);
-  assert.equal(RV.healthText({ opened: true, sampled: 0 }), 'not checked');
-  assert.equal(RV.healthText({ opened: false }), 'does not open');
-  assert.match(RV.healthText({ opened: true, sampled: 32, verified: 31 }), /97%.*31\/32/);
+test('names written in capitals get normal case, codes and short words stay', () => {
+  assert.equal(RV.niceName('SAMSUNG MZVLB512HBJQ-000H1'), 'Samsung MZVLB512HBJQ-000H1');
+  assert.equal(RV.niceName('KINGSTON (D:)'), 'Kingston (D:)');
+  assert.equal(RV.niceName('USB SanDisk 3.2Gen1'), 'USB SanDisk 3.2Gen1');
+  assert.equal(RV.niceName('Windows (C:)'), 'Windows (C:)');
+  assert.equal(RV.niceName('WD My Passport'), 'WD My Passport');
+  assert.equal(RV.niceName(''), '');
+  assert.equal(RV.niceName(null), '');
+});
+
+test('a long name is cut in the middle: its last characters are kept apart', () => {
+  const n = 'Western Digital My Passport Ultra Metal Edition for Mac 5TB';
+  const s = RV.splitName(n);
+  assert.equal(s.head + s.tail, n);
+  assert.equal(s.tail.length, 10);
+  assert.ok(s.tail.endsWith('5TB'));
+  const short = RV.splitName('Kingston XS1000');
+  assert.equal(short.tail.length, 5, 'a third of a short name');
+  assert.equal(RV.splitName('ab').tail, '', 'too short to cut');
+  assert.deepEqual(RV.splitName(''), { head: '', tail: '' });
+});
+
+test('the size line of a disk', () => {
+  assert.equal(RV.diskMeta({ size: 512110190592, usb: false }), '477 GB');
+  assert.equal(RV.diskMeta({ size: 2000398934016, usb: true }), '1863 GB · USB');
+});
+
+test('the health line counts fine, damaged and unchecked files apart', () => {
+  const line = (sampled, verified, badFiles) => RV.healthLine({ opened: true, sampled, verified, badFiles });
+  assert.deepEqual(line(16, 16, 0), { kind: 'ok', text: '16 files fine', full: 'No damage found in the 16 files that were looked at' });
+  assert.equal(line(1, 1, 0).text, '1 file fine');
+  const mixed = line(16, 5, 0);
+  assert.deepEqual([mixed.kind, mixed.text], ['none', '5 files fine · 11 can’t be checked']);
+  assert.match(mixed.full, /No damage found in the 5 files that can be checked; the other 11/);
+  assert.deepEqual([line(16, 0, 0).kind, line(16, 0, 0).text], ['none', '16 files can’t be checked']);
+  const bad = line(16, 5, 6);
+  assert.deepEqual([bad.kind, bad.text], ['bad', '6 of 16 files damaged']);
+  assert.equal(line(16, 0, 1).kind, 'bad', 'one damaged file is damage, whatever else cannot be checked');
+  assert.deepEqual([line(0, 0, 0).kind, line(0, 0, 0).text], ['none', 'Not checked']);
+  assert.deepEqual([RV.healthLine({ opened: false }).kind, RV.healthLine({ opened: false }).text], ['none', 'Does not open']);
+  assert.equal(RV.healthLine(null).text, 'Does not open');
+  for (const t of [line(16, 5, 0).text, line(16, 0, 0).text, line(16, 5, 6).text]) assert.ok(t.length <= 40, `${t} must fit one line of the pane`);
+});
+
+test('reserved partitions that do not open are not listed, unless nothing else is', () => {
+  const list = [{ opened: true, len: 5e11 }, { opened: false, len: 16 * 1048576 }, { opened: false, len: 600 * 1048576 }, { opened: true, len: 100 * 1048576 }];
+  assert.deepEqual(RV.visibleVolumes(list).map(x => x.index), [0, 2, 3], 'the places in the full list are kept');
+  assert.deepEqual(RV.visibleVolumes([{ opened: false, len: 1048576 }]).map(x => x.index), [0]);
+  assert.deepEqual(RV.visibleVolumes([]), []);
+  assert.deepEqual(RV.visibleVolumes(null), []);
+});
+
+test('a volume is named with its drive letter when the disk says which it is', () => {
+  const disk = { volumes: [{ letter: 'D:', label: 'KINGSTON', offset: 1048576 }, { letter: 'E:', label: '', offset: 5e9 }] };
+  assert.deepEqual(RV.volumeName(disk, { opened: true, kind: 'NTFS', len: 2e12, offset: 1048576 }, 2), { name: 'Kingston (D:)', meta: 'NTFS · 1863 GB' });
+  assert.equal(RV.volumeName(disk, { opened: true, kind: 'exFAT', len: 5e9, offset: 5e9 }, 2).name, 'Local disk (E:)');
+  assert.deepEqual(RV.volumeName(disk, { opened: true, kind: 'APFS', len: 124e9, offset: 99 }, 2), { name: 'APFS · 115 GB', meta: 'No drive letter' });
+  const one = { volumes: [{ letter: 'D:', label: 'KINGSTON', offset: null }] };
+  assert.equal(RV.volumeName(one, { opened: true, kind: 'NTFS', len: 2e12, offset: 4096 }, 1).name, 'Kingston (D:)', 'one letter and one volume: they go together');
+  assert.equal(RV.volumeName(one, { opened: true, kind: 'NTFS', len: 2e12, offset: 4096 }, 2).name, 'NTFS · 1863 GB', 'with several volumes a letter without a place is not guessed');
+  assert.equal(RV.volumeName({}, { opened: false, len: 600 * 1048576 }, 1).name, 'Does not open');
+  assert.match(RV.volumeName(disk, { opened: false, len: 600 * 1048576, offset: 1048576 }, 2).meta, /D:/);
 });
 
 test('the destination line says what is wrong, or how much room there is', () => {
   assert.equal(RV.destLine('', null, 0, 0).state, 'none');
+  assert.equal(RV.destLine('', null, 0, 0).text, '', 'the field already says that nothing is chosen');
   assert.equal(RV.destLine('E:\\R', null, 0, 0).state, 'wait');
   const no = RV.destLine('D:\\x', { ok: false, why: 'D: is the disk being read' }, 5, 1);
   assert.deepEqual([no.state, no.text], ['refused', 'D: is the disk being read']);
@@ -111,24 +166,24 @@ test('the destination line says what is wrong, or how much room there is', () =>
 });
 
 test('sectors are listed as the sector list of the command line is', () => {
-  assert.equal(RV.sectorsText([[90376 * 512, 21 * 512]]), 'sectors 90376–90396 (21)');
-  assert.equal(RV.sectorsText([[512, 100]]), 'sector 1');
-  assert.match(RV.sectorsText([]), /no clusters of its own/);
+  assert.equal(RV.sectorsText([[90376 * 512, 21 * 512]]), 'Sectors 90376–90396 (21)');
+  assert.equal(RV.sectorsText([[512, 100]]), 'Sector 1');
+  assert.match(RV.sectorsText([]), /No clusters of its own/);
   const many = RV.sectorsText(Array.from({ length: 9 }, (_, i) => [i * 4096, 4096]));
   assert.equal(many.split('\n').length, 7);
   assert.match(many, /3 more pieces/);
 });
 
 test('the inspector rows while an answer is still coming and when it is whole', () => {
-  assert.equal(RV.probeRows(null).place, 'looking…');
+  assert.equal(RV.probeRows(null).place, 'Looking…');
   const part = RV.probeRows({ n: 4 });
-  assert.equal(part.place, 'looking…');
+  assert.equal(part.place, 'Looking…');
   assert.equal(part.preview, null);
   const whole = RV.probeRows({ sectors: [[0, 1024]], verdict: 'Checked: PNG structure is complete', preview: 'data:image/png;base64,AA' });
-  assert.equal(whole.place, 'sectors 0–1 (2)');
+  assert.equal(whole.place, 'Sectors 0–1 (2)');
   assert.match(whole.verdict, /PNG/);
   assert.ok(whole.preview.startsWith('data:'));
-  assert.equal(RV.probeRows({ sectors: [], verdictSkipped: true }).verdict, 'not checked: the file is large');
+  assert.equal(RV.probeRows({ sectors: [], verdictSkipped: true }).verdict, 'Not checked: the file is large');
 });
 
 test('sizes are written the way the rest of the screen writes them', () => {
@@ -153,9 +208,9 @@ test('clicking a tag: one alone from all, then add and remove, and never an empt
 
 test('a name-only file and a failed probe have their own words', () => {
   const n = RV.probeRows({ nameOnly: true, sectors: [] });
-  assert.deepEqual([n.place, n.verdict, n.preview], ['not on the disk', 'only the name is known', null]);
+  assert.deepEqual([n.place, n.verdict, n.preview], ['Not on the disk', 'Only the name is known', null]);
   const bad = RV.probeRows({ ok: false, error: 'Windows refused to open it for reading: run Totality as administrator' });
-  assert.equal(bad.place, 'could not be read');
+  assert.equal(bad.place, 'Could not be read');
   assert.match(bad.verdict, /administrator/);
 });
 
@@ -231,4 +286,12 @@ test('a column title: ascending, descending, back to the scan order; another col
   assert.equal(RV.sortArrow({ key: 'size', desc: true }, 'size'), '▼');
   assert.equal(RV.sortArrow({ key: 'size', desc: true }, 'name'), '');
   assert.equal(RV.sortArrow(null, 'name'), '');
+});
+
+test('the progress of the volume check: moving while unknown, then n of m', () => {
+  assert.deepEqual(RV.volumeProgress(null), { text: 'Checking volumes…', pct: null });
+  assert.deepEqual(RV.volumeProgress({ stage: 'Looking for volumes', done: 0, total: 0 }), { text: 'Looking for volumes…', pct: null });
+  assert.deepEqual(RV.volumeProgress({ stage: 'Checking volumes', done: 1, total: 4 }), { text: 'Checking volumes: 1 of 4', pct: 25 });
+  assert.deepEqual(RV.volumeProgress({ stage: 'Checking volumes', done: 4, total: 4 }), { text: 'Checking volumes: 4 of 4', pct: 100 });
+  assert.equal(RV.volumeProgress({ stage: 'Checking volumes', done: 9, total: 4 }).pct, 100, 'never past the end');
 });

@@ -139,6 +139,11 @@ fn recover_load_scan(s: St, path: String, source: Option<String>) -> SResult<ser
 }
 
 #[tauri::command(async)]
+fn recover_disks(s: St) -> Vec<serde_json::Value> {
+    s.svc.recover_disks()
+}
+
+#[tauri::command(async)]
 fn recover_size(s: St, id: u64, picks: Vec<usize>) -> SResult<u64> {
     s.svc.recover_size(id, &picks)
 }
@@ -779,6 +784,7 @@ fn main() {
             recover_pick,
             recover_dest_check,
             recover_size,
+            recover_disks,
             recover_probe_start,
             recover_hex_start,
             recover_map_start,

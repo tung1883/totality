@@ -2,9 +2,13 @@
    The screen (sources | results | inspector). The Rust side reads the drive or image and sends recover:* events; what can be decided
    without the page is in recoveryview.js (RV) and recoveropts.js (RO), both tested with node. Loaded after app.js, so it can use its
    helpers: $, $$, call, esc, fmt, toast, fail, T, S. Nothing here writes to a source. */
+/* Every sentence shown starts with a capital, whoever wrote it (the service, the library, the file system's own notes). */
+const cap = s => { s = String(s == null ? '' : s); return s.charAt(0).toUpperCase() + s.slice(1); };
+const rcToast = s => toast(cap(s));
+const rcFail = e => { console.error(e); toast(cap(errText(e))); };
 const RC = {
   id: null, busy: false, starting: false, early: [],
-  srcs: [], sel: null, vols: {}, volReq: {}, verReq: null, raidReq: null,
+  srcs: [], disks: null, sel: null, vols: {}, volReq: {}, volProg: {}, verReq: null, raidReq: null,
   mode: 0, types: '', dest: localStorage.getItem('rcDest') || '', destCheck: null,
   groupsOn: new Set(RV.GROUPS.map(g => g.word)), counts: null, total: 0,
   pages: new Map(), asked: new Set(), gen: 0, pageSize: 200, rowH: 30, allN: [],
@@ -13,59 +17,82 @@ const RC = {
 
 /* ---- sources ---- */
 const rcStore = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
-function rcDrives() {
+/* Lettered drives that no listed disk claims (a network or substituted drive): still reachable, under "Other drives". */
+function rcOtherDrives() {
+  const claimed = new Set((RC.disks || []).flatMap(d => d.volumes.map(v => v.letter)));
   const out = [];
   for (const l of S.locs || []) {
-    if (l.kind === 'pc' && /^pc:[A-Za-z]:$/.test(l.id)) out.push({ key: '\\\\.\\' + l.id.slice(3), kind: 'drive', label: l.label || l.id.slice(3), source: '\\\\.\\' + l.id.slice(3), sub: 'drive' });
-    else if (l.kind === 'apfs' && /^disk:\d+$/.test(l.id)) out.push({ key: '\\\\.\\PhysicalDrive' + l.id.split(':')[1], kind: 'drive', label: l.label, source: '\\\\.\\PhysicalDrive' + l.id.split(':')[1], sub: 'disk' });
+    if (l.kind !== 'pc' || !/^pc:[A-Za-z]:$/.test(l.id) || claimed.has(l.id.slice(3).toUpperCase())) continue;
+    out.push({ key: '\\\\.\\' + l.id.slice(3), kind: 'drive', label: RV.niceName(l.label || l.id.slice(3)), source: '\\\\.\\' + l.id.slice(3), sub: 'Drive' });
   }
   return out;
 }
+/* Every physical disk once, with or without a drive letter: a Mac disk, a damaged or unformatted one has none and is only found here. */
+const rcDisks = () => (RC.disks || []).map(d => ({ key: d.source, kind: 'disk', label: RV.niceName(d.name || `Disk ${d.number}`), source: d.source, sub: RV.diskMeta(d), system: d.system, disk: d }));
 function rcBuildSources() {
-  const keep = RC.srcs.filter(s => s.kind !== 'drive');
+  const keep = RC.srcs.filter(s => s.kind === 'image' || s.kind === 'raid');
   const have = new Set(keep.map(s => s.key));
   const extra = [];
-  for (const p of rcStore('rcImages', [])) if (!have.has(p)) extra.push({ key: p, kind: 'image', label: p.split(/[\\/]/).pop(), source: p, sub: 'image' });
+  for (const p of rcStore('rcImages', [])) if (!have.has(p)) extra.push({ key: p, kind: 'image', label: p.split(/[\\/]/).pop(), source: p, sub: 'Image' });
   for (const r of rcStore('rcRaids', [])) if (!have.has(r.key)) extra.push({ key: r.key, kind: 'raid', label: r.label, source: '', sub: 'RAID', raid: r.raid });
-  RC.srcs = [...rcDrives(), ...keep, ...extra];
+  RC.srcs = [...rcDisks(), ...keep, ...extra, ...rcOtherDrives()];
   if (RC.sel && !RC.srcs.some(s => s.key === RC.sel)) RC.sel = null;
 }
 const rcSrc = () => RC.srcs.find(s => s.key === RC.sel) || null;
-function rcVolLabel(v) { return v.opened ? `${v.kind} · ${RV.fmtSize(v.len)}` : 'A volume that does not open'; }
+async function rcLoadDisks() {
+  const b = $('#rcRefresh');
+  if (b) { b.classList.remove('spin'); void b.offsetWidth; b.classList.add('spin'); }
+  try { RC.disks = await call('recover_disks'); } catch { RC.disks = RC.disks || []; }
+  rcBuildSources(); rcRenderSources();
+}
+/* The name of a row: one line, cut in the middle when too long (the end of a model name is the part that tells disks apart). */
+function rcNameSpan(name) {
+  const s = RV.splitName(name);
+  return `<span class="rcname" title="${esc(name)}"><span class="a">${esc(s.head)}</span><span class="b">${esc(s.tail)}</span></span>`;
+}
+const rcNameHtml = (name, extra) => `<div class="rc1">${rcNameSpan(name)}${extra || ''}</div>`;
+const rcRefreshSvg = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1"/><path d="M13.5 2.5v3h-3"/></svg>';
 function rcRenderSources() {
-  const part = (title, kind) => {
+  const rows = (title, kind) => {
     const list = RC.srcs.filter(s => s.kind === kind);
     if (!list.length) return '';
-    return `<div class="rcsh">${title}</div>` + list.map(s => {
+    const head = kind === 'disk' ? `<div class="rcsh"><span>${title}</span><button class="rcrefresh" id="rcRefresh" title="Look for disks again">${rcRefreshSvg}Refresh</button></div>` : `<div class="rcsh"><span>${title}</span></div>`;
+    return head + list.map(s => {
       const on = s.key === RC.sel;
-      let h = `<div class="rcsrc ${on ? 'on' : ''}" data-k="${esc(s.key)}"><div class="n"><span>${esc(s.label)}</span><span class="s">${esc(s.sub)}</span></div></div>`;
+      let h = `<div class="rcsrc ${on ? 'on' : ''}" data-k="${esc(s.key)}">${rcNameHtml(s.label, s.system ? '<span class="rcsys" title="Windows runs from this disk">System</span>' : '')}<div class="rcmeta">${esc(s.sub)}</div></div>`;
       if (on && s.kind !== 'raid') {
         const v = RC.vols[s.key];
-        if (!v || v.loading) h += '<div class="rcsrc sub"><span class="s">Checking volumes…</span></div>';
-        else if (v.error) h += `<div class="rcsrc sub"><span class="s">${esc(v.error)}</span></div>`;
-        else h += v.list.map((x, i) => {
-          const p = RV.healthPct(x), cls = p == null ? '' : p >= 90 ? '' : p >= 60 ? 'warn' : 'bad';
-          const chosen = v.chosen === i || (v.chosen == null && i === v.list.findIndex(y => y.opened));
-          return `<div class="rcsrc sub ${chosen ? 'on' : ''}" data-v="${i}"><div class="n"><span>${esc(rcVolLabel(x))}</span></div><div class="rcbar ${cls}"><i style="width:${p == null ? 0 : p}%"></i></div><span class="s">${esc(RV.healthText(x))}</span></div>`;
-        }).join('');
+        let inner;
+        if (!v || v.loading) { const pr = RV.volumeProgress(v && v.prog); inner = `<div class="rcvol"><span class="rcmeta">${esc(pr.text)}</span><div class="rcbar ${pr.pct == null ? 'ind' : ''}"><i style="width:${pr.pct == null ? 35 : pr.pct}%"></i></div></div>`; }
+        else if (v.error) inner = `<div class="rcvol"><span class="rcmeta">${esc(cap(v.error))}</span></div>`;
+        else {
+          const vis = RV.visibleVolumes(v.list), first = v.list.findIndex(y => y.opened);
+          inner = vis.map(({ cand, index }) => {
+            const n = RV.volumeName(s.disk, cand, vis.length), hl = RV.healthLine(cand), read = v.chosen === index || (v.chosen == null && index === first);
+            return `<div class="rcvol ${read ? 'read' : ''}" data-v="${index}"><div class="rc1"><i class="rcrd"></i>${rcNameSpan(n.name)}</div><div class="rcmeta">${esc(n.meta)}</div>${cand.opened ? `<div class="rcbar ${hl.kind === 'ok' ? '' : hl.kind}"><i style="width:100%"></i></div>` : ''}<span class="rchs ${hl.kind}" title="${esc(hl.full)}">${esc(hl.text)}</span></div>`;
+          }).join('');
+        }
+        h += `<div class="rcvols">${inner}</div>`;
       }
       return h;
     }).join('');
   };
-  $('#rcSrcList').innerHTML = part('Drives', 'drive') + part('Images', 'image') + part('RAID sets', 'raid') || '<div class="rcempty">No drives found. Add an image.</div>';
+  const body = rows('Disks', 'disk') + rows('Images', 'image') + rows('RAID sets', 'raid') + rows('Other drives', 'drive');
+  $('#rcSrcList').innerHTML = RC.disks == null ? '<div class="rcempty">Looking for disks…</div>' : body || '<div class="rcempty">No disks found. Add an image.</div>';
 }
 function rcSelect(key) {
   RC.sel = key;
   const s = rcSrc();
   if (s && s.kind !== 'raid' && !RC.vols[key]) {
     RC.vols[key] = { loading: true, list: [], chosen: null };
-    call('recover_volumes_start', { source: s.source, deep: false }).then(id => { RC.volReq[id] = key; }).catch(e => { RC.vols[key] = { error: String(e && e.message || e), list: [] }; rcRenderSources(); });
+    call('recover_volumes_start', { source: s.source, deep: false }).then(id => { RC.volReq[id] = key; if (RC.volProg[id] && RC.vols[key] && RC.vols[key].loading) { RC.vols[key].prog = RC.volProg[id]; rcRenderSources(); } }).catch(e => { RC.vols[key] = { error: String(e && e.message || e), list: [] }; rcRenderSources(); });
   }
   rcRenderSources();
 }
 $('#rcSrcList').addEventListener('click', e => {
   const v = e.target.closest('[data-v]'), k = e.target.closest('[data-k]');
-  if (v && RC.vols[RC.sel]) { RC.vols[RC.sel].chosen = +v.dataset.v; rcRenderSources(); }
+  if (e.target.closest('#rcRefresh')) rcLoadDisks();
+  else if (v && RC.vols[RC.sel]) { RC.vols[RC.sel].chosen = +v.dataset.v; rcRenderSources(); }
   else if (k) rcSelect(k.dataset.k);
 });
 
@@ -95,7 +122,7 @@ $('#rcDeep').onchange = $('#rcCarve').onchange = () => rcSetMode(Math.max(0, RV.
 
 /* ---- status bar ---- */
 function rcStatus(text, pct, pctText) {
-  $('#rcStat').textContent = text || '';
+  $('#rcStat').textContent = cap(text);
   $('#rcBarBox').style.visibility = pct == null ? 'hidden' : 'visible';
   if (pct != null) $('#rcBar').style.width = pct + '%';
   $('#rcPct').textContent = pctText == null ? (pct == null ? '' : pct + ' %') : pctText;
@@ -148,7 +175,7 @@ async function rcFetch(page, gen) {
   if (!q) return null;
   let r;
   try { r = await call('recover_list', { id: RC.id, filter: q, offset: page * RC.pageSize, limit: RC.pageSize }); }
-  catch (e) { if (gen === RC.gen) fail(e); return null; }
+  catch (e) { if (gen === RC.gen) rcFail(e); return null; }
   if (gen !== RC.gen) return null; // the filters changed meanwhile: this answer is for an older list
   RC.pages.set(page, r.items);
   return r;
@@ -256,14 +283,14 @@ function rcDrawPreview(p) {
 function rcDestBlock() {
   const d = RV.destLine(RC.dest, RC.destCheck, RC.pickBytes, RC.picks.size);
   return `<div class="rcdest"><div class="rcsh" style="margin:0 0 6px">Save to</div><div class="fld"><span title="${esc(RC.dest)}">${esc(RC.dest || 'No folder chosen')}</span><button class="btn flat" id="rcChange" style="padding:2px 8px">${RC.dest ? 'Change…' : 'Choose…'}</button></div>
-    <div class="${d.state === 'ok' ? 'ok' : d.state === 'refused' || d.state === 'full' ? 'no' : 'rcnote'}" style="margin-top:6px;font-size:12.5px">${esc(d.text)}</div>
+    ${d.text ? `<div class="${d.state === 'ok' ? 'ok' : d.state === 'refused' || d.state === 'full' ? 'no' : 'rcnote'}" style="margin-top:6px;font-size:12.5px">${esc(d.text)}</div>` : ''}
     ${d.state === 'ok' || d.state === 'full' ? `<div class="rcbar ${d.state === 'full' ? 'bad' : ''}" style="margin-top:8px"><i style="width:${d.bar}%"></i></div><div class="rcnote" style="margin-top:4px;font-size:11.5px">${esc(d.room)}</div>` : ''}</div>`;
 }
 function rcInspect() {
   const box = $('#rcInsp');
   const f = RC.cur == null ? null : [...RC.pages.values()].flat().find(x => x && x.n === RC.cur);
   if (!f) {
-    box.innerHTML = `<div class="rcempty flex1">Select a file to see why it is rated as it is.</div>${rcDestBlock()}`;
+    box.innerHTML = `<div class="rcempty flex1">Select a file first</div>${rcDestBlock()}`;
     return;
   }
   const g = RV.groupOf(f.group), dir = f.path.length > f.name.length ? f.path.slice(0, f.path.length - f.name.length - 1) : '';
@@ -273,7 +300,7 @@ function rcInspect() {
     <div class="rcprev">${pr.preview ? '<canvas id="rcPrev"></canvas>' : `<span>${esc((f.name.split('.').pop() || 'file').slice(0, 5).toUpperCase())}</span>`}</div>
     <div class="kv"><span>Size</span><span>${fmt(f.size)}</span><span>Modified</span><span>${f.mtime ? new Date(f.mtime * 1000).toLocaleString() : '—'}</span><span>Folder</span><span>${esc(dir || '—')}</span><span>On disk</span><span>${esc(pr.place)}</span><span>Check</span><span>${esc(pr.verdict)}</span></div>
     <div style="display:flex;gap:7px;flex-wrap:wrap"><button class="btn" id="rcSectors" ${gone ? 'disabled' : ''}>Copy sector list</button><button class="btn" id="rcHex" ${gone ? 'disabled' : ''}>Hex</button></div>
-    <div class="nt">${esc(f.note || g.tip)}</div>
+    <div class="nt">${esc(cap(f.note || g.tip))}</div>
     <div class="flex1"></div>${rcDestBlock()}
     <button class="btn primary" id="rcOne" ${gone ? 'disabled' : ''}>Recover this file…</button>`;
   rcDrawPreview(RC.probe && RC.probe.n === f.n ? RC.probe : null);
@@ -283,7 +310,7 @@ $('#rcInsp').addEventListener('click', async e => {
   else if (e.target.closest('#rcHex') && RC.cur != null) rcHexShow(RC.cur, 0);
   else if (e.target.closest('#rcSectors') && RC.cur != null) {
     RC.wantSectors = true;
-    try { await call('recover_sectors_start', { id: RC.id, picks: [RC.cur], unit: 'sectors', sectorSize: 512, csv: false }); } catch (err) { RC.wantSectors = false; fail(err); }
+    try { await call('recover_sectors_start', { id: RC.id, picks: [RC.cur], unit: 'sectors', sectorSize: 512, csv: false }); } catch (err) { RC.wantSectors = false; rcFail(err); }
   } else if (e.target.closest('#rcOne') && RC.cur != null) rcRecover([RC.cur]);
 });
 $('#rcGo').onclick = () => rcRecover([...RC.picks]);
@@ -309,14 +336,14 @@ function rcForm() {
 $('#rcScan').onclick = async () => {
   if (RC.busy) { if (RC.id != null) { call('recover_cancel', { id: RC.id }).catch(() => { }); rcStatus('Stopping…', null, ''); } return; }
   const s = rcSrc();
-  if (!s) return toast('Choose a drive or an image on the left first');
+  if (!s) return rcToast('Choose a drive or an image on the left first');
   const built = RO.buildOptions(rcForm());
-  if (built.error) return toast(built.error);
+  if (built.error) return rcToast(built.error);
   RC.map = null; RC.range = null; rcRenderMap(); rcRenderLegend();
   RC.starting = true; RC.early = []; RC.picks.clear(); RC.cur = null; RC.counts = null; RC.total = 0; RC.pages.clear(); RC.allN = [];
   $('#rcOut').innerHTML = ''; rcRenderTags(); rcRender(); rcInspect(); rcBusy(true); rcStatus('Starting…', 0, '');
   try { RC.id = await call('recover_scan_start_with', { source: s.source, partition: null, deep: $('#rcDeep').checked, carve: $('#rcCarve').checked, options: built.options }); }
-  catch (e) { RC.starting = false; rcBusy(false); rcStatus(`Ready · ${RV.MODES[RC.mode].name}`, null, ''); return fail(e); }
+  catch (e) { RC.starting = false; rcBusy(false); rcStatus(`Ready · ${RV.MODES[RC.mode].name}`, null, ''); return rcFail(e); }
   RC.starting = false;
   const early = RC.early; RC.early = [];
   for (const [fn, ev] of early) fn(ev); // events that came before the answer with the number of the scan
@@ -325,13 +352,13 @@ $('#rcScan').onclick = async () => {
 /* ---- copy ---- */
 async function rcRecover(picks) {
   if (RC.busy) return;
-  if (!picks.length) return toast('Select something first');
+  if (!picks.length) return rcToast('Select something first');
   if (!RC.dest && !(await rcChooseDest())) return;
   await rcCheckDest();
-  if (!RC.destCheck || !RC.destCheck.ok) return toast((RC.destCheck && RC.destCheck.why) || 'Choose another folder');
+  if (!RC.destCheck || !RC.destCheck.ok) return rcToast((RC.destCheck && RC.destCheck.why) || 'Choose another folder');
   RC.copying = true; rcBusy(true); $('#rcOut').innerHTML = ''; rcStatus('Copying…', 0, '');
   try { await call('recover_copy_start', { id: RC.id, picks, dest: RC.dest, partition: null }); }
-  catch (e) { RC.copying = false; rcBusy(false); rcStatus(`Ready · ${RV.MODES[RC.mode].name}`, null, ''); fail(e); }
+  catch (e) { RC.copying = false; rcBusy(false); rcStatus(`Ready · ${RV.MODES[RC.mode].name}`, null, ''); rcFail(e); }
 }
 
 /* ---- adding sources ---- */
@@ -356,15 +383,15 @@ $('#rcRaidAdd').onclick = async () => {
 };
 $('#rcRaidDetect').onclick = async () => {
   const d = RO.parseDisks($('#rcRaidDisks').value);
-  if (d.error) return toast(d.error);
+  if (d.error) return rcToast(d.error);
   $('#rcRaidInfo').textContent = 'Trying the likely settings. This reads the disks many times and takes a while…'; $('#rcRaidDetect').disabled = true;
   try { RC.raidReq = await call('recover_raid_detect_start', { disks: d.disks }); }
-  catch (e) { $('#rcRaidDetect').disabled = false; $('#rcRaidInfo').textContent = ''; fail(e); }
+  catch (e) { $('#rcRaidDetect').disabled = false; $('#rcRaidInfo').textContent = ''; rcFail(e); }
 };
 $('#rcRaidUse').onclick = () => {
   const form = { disksText: $('#rcRaidDisks').value, layout: $('#rcRaidLayout').value, stripe: $('#rcRaidStripe').value, orderText: $('#rcRaidOrder').value, dataOffset: $('#rcRaidOffset').value, delay: $('#rcRaidDelay').value };
   const b = RO.buildOptions({ raid: { on: true, ...form } });
-  if (b.error) return toast(b.error);
+  if (b.error) return rcToast(b.error);
   const key = 'raid:' + Date.now(), label = `RAID set (${b.options.raid.disks.length} disks)`;
   const list = rcStore('rcRaids', []); list.unshift({ key, label, raid: form }); localStorage.setItem('rcRaids', JSON.stringify(list.slice(0, 6)));
   $('#ovRaid').classList.remove('show'); rcBuildSources(); rcSelect(key);
@@ -375,14 +402,14 @@ $('#rcTypesBtn').onclick = () => { rcClosePops(); $('#rcTypes').value = RC.types
 $('#rcTypesDone').onclick = () => { RC.types = $('#rcTypes').value; $('#ovTypes').classList.remove('show'); };
 $('#rcMakeType').onclick = async () => {
   const ext = $('#rcTypeExt').value.trim();
-  if (!ext) return toast('Say the extension of the sample files first');
+  if (!ext) return rcToast('Say the extension of the sample files first');
   const dir = await T.dialog.open({ directory: true, title: 'A folder with sample files of one type (two or more)' }).catch(() => null);
   if (!dir) return;
   try { const r = await call('recover_make_type', { ext, dir }); const t = $('#rcTypes'); t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + r.line; $('#rcTypeInfo').textContent = `Made from ${r.samples} samples.`; }
   catch (e) { $('#rcTypeInfo').textContent = (e && e.message) || String(e); }
 };
 $('#rcTestType').onclick = async () => {
-  if (!$('#rcTypes').value.trim()) return toast('Write or make a file type first');
+  if (!$('#rcTypes').value.trim()) return rcToast('Write or make a file type first');
   const file = await T.dialog.open({ multiple: false, title: 'A file of the type' }).catch(() => null);
   if (!file) return;
   try { $('#rcTypeInfo').textContent = RO.typeTestText(await call('recover_test_type', { types: $('#rcTypes').value, file })); }
@@ -390,18 +417,18 @@ $('#rcTestType').onclick = async () => {
 };
 $('#rcFindVer').onclick = async () => {
   const s = rcSrc();
-  if (!s) return toast('Choose a drive or an image first');
+  if (!s) return rcToast('Choose a drive or an image first');
   const b = RO.buildOptions({ ...rcForm(), version: '' });
-  if (b.error) return toast(b.error);
+  if (b.error) return rcToast(b.error);
   $('#rcFindVer').disabled = true;
-  try { RC.verReq = await call('recover_versions_start', { source: s.source, partition: null, options: b.options }); } catch (e) { $('#rcFindVer').disabled = false; fail(e); }
+  try { RC.verReq = await call('recover_versions_start', { source: s.source, partition: null, options: b.options }); } catch (e) { $('#rcFindVer').disabled = false; rcFail(e); }
 };
 
 /* ---- imaging a failing disk ---- */
 const rcImg = { id: null, out: '', busy: false, starting: false, early: [] };
 $('#rcImage').onclick = () => {
   const s = rcSrc();
-  if (!s || s.kind === 'raid') return toast('Choose a drive or an image on the left first (a RAID set cannot be imaged here)');
+  if (!s || s.kind === 'raid') return rcToast('Choose a drive or an image on the left first (a RAID set cannot be imaged here)');
   if (rcImg.busy) { $('#ovImage').classList.add('show'); return; }
   $('#rcImgSrc').textContent = s.source; $('#rcImgInfo').textContent = ''; $('#rcImgBarBox').style.visibility = 'hidden'; $('#rcImgOpen').style.display = 'none';
   $('#ovImage').classList.add('show');
@@ -418,11 +445,11 @@ function rcImgBusy(on) {
 $('#rcImgGo').onclick = async () => {
   const s = rcSrc();
   if (!s) return;
-  if (!rcImg.out) return toast('Choose where to save the image first');
+  if (!rcImg.out) return rcToast('Choose where to save the image first');
   rcImg.starting = true; rcImg.early = []; rcImgBusy(true);
   $('#rcImgInfo').textContent = 'Starting…'; $('#rcImgBarBox').style.visibility = 'visible'; $('#rcImgBar').style.width = '0'; $('#rcImgOpen').style.display = 'none';
   try { rcImg.id = await call('recover_image_start', { source: s.source, partition: null, out: rcImg.out, passes: +$('#rcImgPasses').value, reverse: $('#rcImgReverse').checked }); }
-  catch (e) { rcImg.starting = false; rcImgBusy(false); $('#rcImgInfo').textContent = ''; $('#rcImgBarBox').style.visibility = 'hidden'; return fail(e); }
+  catch (e) { rcImg.starting = false; rcImgBusy(false); $('#rcImgInfo').textContent = ''; $('#rcImgBarBox').style.visibility = 'hidden'; return rcFail(e); }
   rcImg.starting = false;
   const early = rcImg.early; rcImg.early = [];
   for (const [fn, ev] of early) fn(ev);
@@ -433,10 +460,10 @@ $('#rcImgOpen').onclick = () => { $('#ovImage').classList.remove('show'); if (rc
 
 /* ---- saved scans ---- */
 $('#rcSaveScan').onclick = async () => {
-  if (RC.id == null || RC.starting || RC.busy) return toast('Scan something first');
+  if (RC.id == null || RC.starting || RC.busy) return rcToast('Scan something first');
   const f = await T.dialog.save({ title: 'Save this scan', defaultPath: 'found.scan', filters: [{ name: 'Scan', extensions: ['scan'] }] }).catch(() => null);
   if (!f) return;
-  try { await call('recover_save_scan', { id: RC.id, path: f }); toast('Scan saved'); } catch (e) { fail(e); }
+  try { await call('recover_save_scan', { id: RC.id, path: f }); rcToast('Scan saved'); } catch (e) { rcFail(e); }
 };
 $('#rcOpenScan').onclick = async () => {
   if (RC.busy) return;
@@ -444,7 +471,7 @@ $('#rcOpenScan').onclick = async () => {
   if (!f) return;
   const s = rcSrc();
   let r;
-  try { r = await call('recover_load_scan', { path: f, source: s && s.kind !== 'raid' ? s.source : null }); } catch (e) { return fail(e); }
+  try { r = await call('recover_load_scan', { path: f, source: s && s.kind !== 'raid' ? s.source : null }); } catch (e) { return rcFail(e); }
   RC.id = r.id; RC.map = null; RC.range = null; RC.picks.clear(); RC.cur = null; RC.counts = null; RC.total = 0; RC.pages.clear(); RC.allN = [];
   rcRenderMap(); rcRenderLegend(); $('#rcOut').innerHTML = '';
   rcStatus(`Opened a saved scan: ${r.deleted} deleted file${r.deleted === 1 ? '' : 's'}${r.source ? '' : '. It has no source: the list can be looked at, nothing can be read'}`, null, '');
@@ -455,9 +482,8 @@ $('#rcOpenScan').onclick = async () => {
 /* ---- opening and closing ---- */
 $('#btnRecover').onclick = () => {
   rcBuildSources();
-  if (!RC.sel && RC.srcs.length) RC.sel = RC.srcs[0].key;
-  rcRenderSources(); rcSetMode(RC.mode); rcRenderTags(); rcRender(); rcInspect();
-  if (RC.sel && !RC.vols[RC.sel] && rcSrc().kind !== 'raid') rcSelect(RC.sel);
+  rcLoadDisks(); // asked for each time the screen opens, and by Refresh: a disk may have been plugged in
+  rcRenderSources(); rcSetMode(RC.mode); rcRenderTags(); rcRender(); rcInspect(); // nothing is read until a source is picked
   $('#ovRecover').classList.add('show');
 };
 $('#rcClose').onclick = () => $('#ovRecover').classList.remove('show');
@@ -472,11 +498,16 @@ $('#ovRecover').addEventListener('mousedown', e => { if (e.target === $('#ovReco
     if (!mine(ev)) return;
     rcBusy(false);
     const p = ev.payload;
-    if (!p.ok) { rcStatus(p.cancelled ? (p.resumable ? 'Cancelled. Scanning again goes on from here.' : 'Cancelled.') : `Ready · ${RV.MODES[RC.mode].name}`, null, ''); if (!p.cancelled) $('#rcOut').innerHTML = `<div>${esc(p.error)}</div>`; return; }
+    if (!p.ok) { rcStatus(p.cancelled ? (p.resumable ? 'Cancelled. Scanning again goes on from here.' : 'Cancelled.') : `Ready · ${RV.MODES[RC.mode].name}`, null, ''); if (!p.cancelled) $('#rcOut').innerHTML = `<div>${esc(cap(p.error))}</div>`; return; }
     rcStatus(`Found ${p.deleted} deleted file${p.deleted === 1 ? '' : 's'}${p.damaged ? ` (${p.damaged} damaged records skipped)` : ''}`, null, 'done');
     await rcReload(); rcCheckDest();
     call('recover_map_start', { id: RC.id, cells: 120 }).catch(() => { });
   })(e));
+  await T.event.listen('recover:vprogress', e => {
+    const id = e.payload.id, key = RC.volReq[id];
+    RC.volProg[id] = e.payload; // kept: the first steps can come before the answer that names this check
+    if (key && RC.vols[key] && RC.vols[key].loading) { RC.vols[key].prog = e.payload; rcRenderSources(); }
+  });
   await T.event.listen('recover:volumes', e => {
     const key = RC.volReq[e.payload.id];
     if (!key) return;
@@ -490,23 +521,23 @@ $('#ovRecover').addEventListener('mousedown', e => { if (e.target === $('#ovReco
     if (ev.payload.id !== rcImg.id) return;
     rcImgBusy(false);
     const p = ev.payload;
-    if (!p.ok) { $('#rcImgInfo').textContent = p.error; $('#rcImgBarBox').style.visibility = p.cancelled ? 'visible' : 'hidden'; return; }
+    if (!p.ok) { $('#rcImgInfo').textContent = cap(p.error); $('#rcImgBarBox').style.visibility = p.cancelled ? 'visible' : 'hidden'; return; }
     $('#rcImgBar').style.width = '100%';
     $('#rcImgInfo').textContent = p.badBytes ? `Copied ${fmt(p.written)}. ${fmt(p.badBytes)} could not be read and are zeros in the image (${p.bad.length} stretch${p.bad.length === 1 ? '' : 'es'}); the list is in ${p.log || 'the log, which could not be written'}.` : `Copied ${fmt(p.written)}. Every sector could be read.`;
     $('#rcImgOpen').style.display = '';
-    rcImg.done = rcImg.out; rcImg.out = ''; $('#rcImgOut').textContent = 'no file chosen';
+    rcImg.done = rcImg.out; rcImg.out = ''; $('#rcImgOut').textContent = 'No file chosen';
   })(e));
   await T.event.listen('recover:versions', e => {
     if (e.payload.id !== RC.verReq) return;
     $('#rcFindVer').disabled = false;
-    if (!e.payload.ok) return toast(e.payload.error);
-    if (!e.payload.versions.length) return toast(`${e.payload.kind} keeps no earlier states to look at; only APFS does`);
+    if (!e.payload.ok) return rcToast(e.payload.error);
+    if (!e.payload.versions.length) return rcToast(`${e.payload.kind} keeps no earlier states to look at; only APFS does`);
     $('#rcVersion').innerHTML = '<option value="">latest</option>' + e.payload.versions.map(v => `<option value="${v.xid}">${esc(RO.versionLabel(v))}</option>`).join('');
   });
   await T.event.listen('recover:raid', e => {
     if (e.payload.id !== RC.raidReq) return;
     $('#rcRaidDetect').disabled = false;
-    if (!e.payload.ok) { $('#rcRaidInfo').textContent = e.payload.error; return; }
+    if (!e.payload.ok) { $('#rcRaidInfo').textContent = cap(e.payload.error); return; }
     const s = e.payload.settings;
     if (!s.length) { $('#rcRaidInfo').textContent = 'No setting gave a volume that could be read. Check the disks and how many there are.'; return; }
     const f = RO.raidFields(s[0]);
@@ -525,7 +556,7 @@ $('#ovRecover').addEventListener('mousedown', e => { if (e.target === $('#ovReco
   await T.event.listen('recover:hex', e => {
     if (!mine(e) || !RC.hex || e.payload.n !== RC.hex.n) return;
     const p = e.payload;
-    if (!p.ok) { $('#rcHexText').textContent = p.error; return; }
+    if (!p.ok) { $('#rcHexText').textContent = cap(p.error); return; }
     $('#rcHexTitle').textContent = 'Bytes on the disk';
     $('#rcHexWhere').textContent = `Byte ${p.offset} of the file, at byte ${p.at} of the disk (sector ${Math.floor(p.at / 512)}).`;
     $('#rcHexText').textContent = p.text;
@@ -534,15 +565,15 @@ $('#ovRecover').addEventListener('mousedown', e => { if (e.target === $('#ovReco
   await T.event.listen('recover:sectors', e => {
     if (!mine(e) || !RC.wantSectors) return;
     RC.wantSectors = false;
-    if (!e.payload.ok) return toast(e.payload.error);
-    navigator.clipboard.writeText(e.payload.text).then(() => toast('Sector list copied'), () => toast(e.payload.text));
+    if (!e.payload.ok) return rcToast(e.payload.error);
+    navigator.clipboard.writeText(e.payload.text).then(() => rcToast('Sector list copied'), () => rcToast(e.payload.text));
   });
   await T.event.listen('recover:copy', e => { if (mine(e)) rcStatus(`Copying ${e.payload.done} of ${e.payload.total}`, Math.round(100 * e.payload.done / Math.max(1, e.payload.total)), `${e.payload.done}/${e.payload.total}`); });
   await T.event.listen('recover:copied', e => {
     if (!mine(e)) return;
     RC.copying = false; rcBusy(false); rcStatus(`Ready · ${RV.MODES[RC.mode].name}`, null, '');
     const p = e.payload;
-    if (!p.ok) { $('#rcOut').innerHTML = `<div>${esc(p.error)}</div>`; return; }
+    if (!p.ok) { $('#rcOut').innerHTML = `<div>${esc(cap(p.error))}</div>`; return; }
     const bad = (p.problems || []).map(x => `<div>${esc(x.path)} — ${esc(x.why)}</div>`).join('');
     $('#rcOut').innerHTML = `<div><b>${p.whole}</b> copied${p.damaged ? `, <b>${p.damaged}</b> copied but damaged or suspect inside` : ''}${p.failed ? `, <b>${p.failed}</b> failed` : ''}${p.cancelled ? '. Stopped early: the rest was not copied' : ''}.</div>${bad}`;
   });

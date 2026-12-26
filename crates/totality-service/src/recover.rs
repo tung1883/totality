@@ -58,7 +58,7 @@ impl ScanOptions {
         if v.is_null() {
             return Ok(ScanOptions::default());
         }
-        serde_json::from_value(v.clone()).map_err(|e| err("BadOptions", format!("the options are not understood: {e}")))
+        serde_json::from_value(v.clone()).map_err(|e| err("BadOptions", format!("The options are not understood: {e}")))
     }
 
     /// The paths that are read, for the check that the destination is on another disk.
@@ -136,7 +136,7 @@ pub struct ListFilter {
 
 impl ListFilter {
     fn from_value(v: &Value) -> SResult<ListFilter> {
-        serde_json::from_value(v.clone()).map_err(|e| err("BadOptions", format!("the filter is not understood: {e}")))
+        serde_json::from_value(v.clone()).map_err(|e| err("BadOptions", format!("The filter is not understood: {e}")))
     }
 }
 
@@ -151,7 +151,7 @@ fn ext_of(name: &str) -> String {
 
 /// The item numbers a filter keeps, in the order it asks for, and how many files each group has under every limit but the groups.
 fn matching(g: &Entry, f: &ListFilter) -> SResult<(Vec<usize>, [u64; 5])> {
-    let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
+    let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
     let want: Vec<Group> = f.groups.iter().filter_map(|w| Group::from_word(w)).collect();
     let text = f.text.to_lowercase();
     let exts: std::collections::HashSet<String> = f.exts.iter().map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect();
@@ -204,7 +204,7 @@ fn matching(g: &Entry, f: &ListFilter) -> SResult<(Vec<usize>, [u64; 5])> {
 /// The test "does item n lie (even in part) inside `range`": always true without a range; with one it needs the places to be known.
 fn place_filter(spans: Option<&[Option<(u64, u64)>]>, range: Option<(u64, u64)>) -> SResult<impl Fn(usize) -> bool + '_> {
     let known = match (range, spans) {
-        (Some(_), None) => return Err(err("NotReady", "the map of the disk is still being made")),
+        (Some(_), None) => return Err(err("NotReady", "The map of the disk is still being made")),
         (r, s) => (r, s),
     };
     Ok(move |n: usize| match known {
@@ -259,7 +259,7 @@ fn rating_of(word: &str) -> Option<Rating> {
 
 impl Service {
     fn recover_entry(&self, id: u64) -> SResult<Arc<Mutex<Entry>>> {
-        self.inner.recover.scans.lock().unwrap().get(&id).cloned().ok_or_else(|| err("NotFound", "that scan is no longer there"))
+        self.inner.recover.scans.lock().unwrap().get(&id).cloned().ok_or_else(|| err("NotFound", "That scan is no longer there"))
     }
 
     /// Starts a scan on a worker thread and returns its number. `source` is a volume (`\\.\D:`), a disk
@@ -296,13 +296,13 @@ impl Service {
                 let (mut vol, _) = open_with(&source, partition, &opts)?;
                 let kind = vol.kind();
                 vol.set_checkpoint(&checkpoint, std::time::Duration::from_secs(120));
-                report("reading the file records", 0, 1);
+                report("Reading the file records", 0, 1);
                 let mut last = 101;
                 let mut progress = |d: u64, t: u64| {
                     let pct = d * 100 / t.max(1);
                     if pct != last {
                         last = pct;
-                        report("searching the whole volume", d, t);
+                        report("Searching the whole volume", d, t);
                     }
                     !cancel.load(Ordering::SeqCst)
                 };
@@ -316,7 +316,7 @@ impl Service {
                         let pct = d * 100 / t.max(1);
                         if pct != last {
                             last = pct;
-                            report("searching free space by file signature", d, t);
+                            report("Searching free space by file signature", d, t);
                         }
                         !cancel.load(Ordering::SeqCst)
                     }) {
@@ -354,7 +354,7 @@ impl Service {
     pub fn recover_items(&self, id: u64, text: &str, ratings: &[String], deleted_only: bool, offset: usize, limit: usize) -> SResult<Value> {
         let entry = self.recover_entry(id)?;
         let guard = entry.lock().unwrap();
-        let scan = guard.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
+        let scan = guard.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
         let want: Vec<Rating> = ratings.iter().filter_map(|w| rating_of(w)).collect();
         let text = text.to_lowercase();
         let mut total = 0usize;
@@ -430,10 +430,10 @@ impl Service {
         let entry = self.recover_entry(id)?;
         let (source, partition, opts, f) = {
             let g = entry.lock().unwrap();
-            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
-            let f = scan.items.get(n).cloned().ok_or_else(|| err("NotFound", "there is no such file in this scan"))?;
+            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
+            let f = scan.items.get(n).cloned().ok_or_else(|| err("NotFound", "There is no such file in this scan"))?;
             if f.is_dir {
-                return Err(err("NotAFile", "that is a folder"));
+                return Err(err("NotAFile", "That is a folder"));
             }
             (g.source.clone(), g.partition, g.options.clone(), f)
         };
@@ -496,10 +496,10 @@ impl Service {
         let entry = self.recover_entry(id)?;
         let (source, partition, opts, f) = {
             let g = entry.lock().unwrap();
-            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
-            let f = scan.items.get(n).cloned().ok_or_else(|| err("NotFound", "there is no such file in this scan"))?;
+            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
+            let f = scan.items.get(n).cloned().ok_or_else(|| err("NotFound", "There is no such file in this scan"))?;
             if f.is_dir || matches!(f.data, totality_recover::Data::Unsupported(_)) {
-                return Err(err("NoData", "this file has no data on the disk to show"));
+                return Err(err("NoData", "This file has no data on the disk to show"));
             }
             (g.source.clone(), g.partition, g.options.clone(), f)
         };
@@ -510,7 +510,7 @@ impl Service {
                 let (vol, base) = open_with(&source, partition, &opts)?;
                 let frags = vol.fragments(&f)?;
                 if frags.is_empty() {
-                    return Err(std::io::Error::other("this file's data is inside its record: there are no clusters of its own to show"));
+                    return Err(std::io::Error::other("This file's data is inside its record: there are no clusters of its own to show"));
                 }
                 // the file's own bytes in order: the first piece, then the next ones, so paging goes on across fragments
                 let mut want = offset;
@@ -522,7 +522,7 @@ impl Service {
                     }
                     want -= fr.len;
                 }
-                let at = at.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "that is past the end of the file"))?;
+                let at = at.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "That is past the end of the file"))?;
                 let mut src = raw_source(&source, &opts)?;
                 let text = totality_recover::view::hexdump(&mut *src, at, len.min(f.size.saturating_sub(offset)).max(16))?;
                 Ok(json!({ "id": id, "n": n, "ok": true, "offset": offset, "at": at, "text": text, "more": offset + len < f.size }))
@@ -544,7 +544,7 @@ impl Service {
         let entry = self.recover_entry(id)?;
         let (source, partition, opts, items, cancel) = {
             let g = entry.lock().unwrap();
-            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
+            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
             (g.source.clone(), g.partition, g.options.clone(), scan.items.clone(), g.cancel.clone())
         };
         cancel.store(false, Ordering::SeqCst);
@@ -609,6 +609,43 @@ impl Service {
         Ok(id)
     }
 
+    /// Every physical disk of this PC, lettered or not, for the list of sources: `[{number, name, size, usb, partitions, source, system, volumes}]`
+    /// (`source` is the path to read it by; `system` says Windows runs from it; `volumes` are its drive letters as `{letter, label, offset}`, where `offset`
+    /// is the partition's place when it is known). A disk Windows cannot mount (a Mac disk, a damaged or unformatted one) has no letter and is only here.
+    pub fn recover_disks(&self) -> Vec<Value> {
+        #[cfg(windows)]
+        {
+            let drives = totality_win::list_pc_drives();
+            let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
+            totality_win::list_disks()
+                .into_iter()
+                .map(|d| {
+                    // letters of the partitions Windows tells about, then any lettered drive that lies on this disk
+                    let mut vols: Vec<(String, Option<u64>)> = Vec::new();
+                    for p in &d.partitions {
+                        for path in totality_win::volume_paths(d.number, p.offset) {
+                            let b = path.as_bytes();
+                            if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+                                vols.push((format!("{}:", (b[0] as char).to_ascii_uppercase()), Some(p.offset)));
+                            }
+                        }
+                    }
+                    for dr in &drives {
+                        if !vols.iter().any(|v| v.0.eq_ignore_ascii_case(&dr.letter)) && totality_recover::safety::disk_of_path(Path::new(&format!("{}\\", dr.letter))) == Some(d.number) {
+                            vols.push((dr.letter.to_uppercase(), None));
+                        }
+                    }
+                    let volumes: Vec<Value> = vols.iter().map(|(l, off)| json!({ "letter": l, "label": drives.iter().find(|x| x.letter.eq_ignore_ascii_case(l)).map(|x| x.label.clone()).unwrap_or_default(), "offset": off })).collect();
+                    json!({ "number": d.number, "name": d.name, "size": d.size, "usb": d.usb, "partitions": d.partitions.len(), "source": format!("\\\\.\\PhysicalDrive{}", d.number), "system": vols.iter().any(|v| v.0 == system), "volumes": volumes })
+                })
+                .collect()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
     /// Copies a whole drive, partition or image into an image file, reading around damage (`image::copy_image_with`): events `recover:image`
     /// `{id, stage, pct}` and, at the end, `recover:imaged` `{id, ok, written, badBytes, bad: [[start, len]], log, cancelled, error}`. Unreadable stretches
     /// are zeros in the image and are listed in `<out>.bad.txt` (what `recover sectors --bad-log` reads). The image goes somewhere other than
@@ -616,7 +653,7 @@ impl Service {
     pub fn recover_image_start(&self, source: String, partition: Option<usize>, out: String, passes: u32, reverse: bool) -> SResult<u64> {
         use totality_recover::image::{bad_log, copy_image_with, ImageOptions};
         if !(1..=20).contains(&passes) {
-            return Err(err("BadOptions", "the number of passes is 1 to 20"));
+            return Err(err("BadOptions", "The number of passes is 1 to 20"));
         }
         let out_path = PathBuf::from(&out);
         let dir = out_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
@@ -624,7 +661,7 @@ impl Service {
             return Err(err("SameDisk", why));
         }
         if out_path.exists() {
-            return Err(err("Exists", "that file exists already: an image is never written over something"));
+            return Err(err("Exists", "That file exists already: an image is never written over something"));
         }
         let id = self.recover_next_id();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -668,7 +705,7 @@ impl Service {
     pub fn recover_save_scan(&self, id: u64, path: &str) -> SResult<()> {
         let entry = self.recover_entry(id)?;
         let g = entry.lock().unwrap();
-        let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
+        let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
         let file = PathBuf::from(path);
         let dir = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
         for s in g.options.sources(&g.source) {
@@ -704,7 +741,7 @@ impl Service {
     pub fn recover_size(&self, id: u64, picks: &[usize]) -> SResult<u64> {
         let entry = self.recover_entry(id)?;
         let guard = entry.lock().unwrap();
-        let scan = guard.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
+        let scan = guard.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
         Ok(picks.iter().filter_map(|&n| scan.items.get(n)).map(|f| f.size).sum())
     }
 
@@ -795,14 +832,14 @@ impl Service {
     }
 
     /// Lists the volumes on a disk or image with how good each looks (`deep` searches every 4 KB for volumes, which reads the whole disk). The
-    /// answer is one `recover:volumes` event: `volumes` holds `offset`, `len`, `kind`, `opened`, `items`, `sampled` and `verified` of each, best first;
+    /// answer is one `recover:volumes` event: `volumes` holds `offset`, `len`, `kind`, `opened`, `items`, `sampled`, `verified` and `badFiles` (sampled files with something wrong inside) of each, best first;
     /// give `{offset, len}` of one as the `volume` option of a scan.
     pub fn recover_volumes_start(&self, source: String, deep: bool) -> SResult<u64> {
         let id = self.recover_next_id();
         let svc = self.clone();
-        std::thread::spawn(move || match totality_recover::volume::candidates(&source, deep) {
+        std::thread::spawn(move || match totality_recover::volume::candidates_with(&source, deep, &mut |stage, done, total| svc.emit("recover:vprogress", json!({ "id": id, "stage": stage, "done": done, "total": total }))) {
             Ok(list) => {
-                let volumes: Vec<Value> = list.iter().map(|c| json!({ "offset": c.offset, "len": c.len, "kind": c.kind, "opened": c.quality.opened, "items": c.quality.items, "sampled": c.quality.sampled, "verified": c.quality.verified })).collect();
+                let volumes: Vec<Value> = list.iter().map(|c| json!({ "offset": c.offset, "len": c.len, "kind": c.kind, "opened": c.quality.opened, "items": c.quality.items, "sampled": c.quality.sampled, "verified": c.quality.verified, "badFiles": c.quality.bad })).collect();
                 svc.emit("recover:volumes", json!({ "id": id, "ok": true, "volumes": volumes }));
             }
             Err(e) => svc.emit("recover:volumes", json!({ "id": id, "ok": false, "error": friendly(&e) })),
@@ -814,7 +851,7 @@ impl Service {
     /// (`settings`: `layout`, `stripe`, `order`, `data_offset`, `score`; the first is the likeliest). It reads the disks many times and takes seconds.
     pub fn recover_raid_detect_start(&self, disks: Vec<Option<String>>) -> SResult<u64> {
         if disks.len() < 2 || disks.iter().filter(|d| d.is_none()).count() > 1 || disks.iter().flatten().any(|d| d.trim().is_empty()) {
-            return Err(err("BadRaid", "give two or more disks, and at most one of them missing"));
+            return Err(err("BadRaid", "Give two or more disks, and at most one of them missing"));
         }
         let id = self.recover_next_id();
         let svc = self.clone();
@@ -860,12 +897,12 @@ impl Service {
     pub fn recover_sectors_start(&self, id: u64, picks: Vec<usize>, unit: String, sector_size: u64, csv: bool) -> SResult<u64> {
         use totality_recover::fragments::{format_csv, format_text, Row, Unit};
         if sector_size < 512 || !sector_size.is_power_of_two() || !(unit == "sectors" || unit == "bytes") {
-            return Err(err("BadOptions", "the unit is sectors or bytes, the sector size a power of two of at least 512"));
+            return Err(err("BadOptions", "The unit is sectors or bytes, the sector size a power of two of at least 512"));
         }
         let entry = self.recover_entry(id)?;
         let (source, partition, opts, items) = {
             let g = entry.lock().unwrap();
-            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "the scan is still running"))?;
+            let scan = g.scan.as_ref().ok_or_else(|| err("NotReady", "The scan is still running"))?;
             (g.source.clone(), g.partition, g.options.clone(), picks.iter().filter_map(|&n| scan.items.get(n).cloned()).collect::<Vec<Found>>())
         };
         let svc = self.clone();
@@ -903,7 +940,7 @@ impl Service {
             let len = e.metadata().map(|m| m.len()).unwrap_or(0);
             total += len;
             if total > 256 << 20 {
-                return Err(err("TooBig", "the samples together are over 256 MB: use smaller or fewer files"));
+                return Err(err("TooBig", "The samples together are over 256 MB: use smaller or fewer files"));
             }
             samples.push(std::fs::read(e.path()).map_err(|e| err("Io", e.to_string()))?);
         }

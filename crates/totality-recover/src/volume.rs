@@ -343,7 +343,10 @@ pub struct Quality {
     pub opened: bool,
     pub items: u32,
     pub sampled: u32,
+    /// of the sampled files: those whose own format checks all hold
     pub verified: u32,
+    /// of the sampled files: those with something wrong inside (the rest have no check for their format, or a warning only)
+    pub bad: u32,
     /// records the scan found that looked like file records but did not hold together: what a volume read through a wrong RAID layout is full of
     pub damaged: u32,
 }
@@ -376,8 +379,10 @@ pub fn quality<S: Source>(vol: &mut Volume<S>) -> Quality {
     for f in files.iter().step_by(step).take(16) {
         let dest = dir.join("probe");
         q.sampled += 1;
-        if vol.recover(f, &dest).is_ok_and(|r| r.verdict == Verdict::Good) {
-            q.verified += 1;
+        match vol.recover(f, &dest) {
+            Ok(r) if r.verdict == Verdict::Good => q.verified += 1,
+            Ok(r) if matches!(r.verdict, Verdict::Damaged(_)) => q.bad += 1,
+            _ => {}
         }
         let _ = std::fs::remove_file(&dest);
     }
@@ -397,6 +402,13 @@ pub struct Candidate {
 /// Every volume on a source: the partitions of its table and, whether or not it has one, the volumes found by their own structures (with
 /// `deep`, at every 4 KB). Each is opened and measured; the best come first. A volume that was found but does not open is listed last, as `unknown`.
 pub fn candidates_in(make: &dyn Fn() -> io::Result<Box<dyn Source>>, deep: bool) -> io::Result<Vec<Candidate>> {
+    candidates_in_with(make, deep, &mut |_, _, _| {})
+}
+
+/// [`candidates_in`] that says how far it is: `progress(stage, done, total)`, first ("Looking for volumes", 0, 0) while the places are being found
+/// (the total is not known yet), then ("Checking volumes", i, n) before each of the n volumes is opened and measured, and (…, n, n) at the end.
+pub fn candidates_in_with(make: &dyn Fn() -> io::Result<Box<dyn Source>>, deep: bool, progress: &mut dyn FnMut(&str, usize, usize)) -> io::Result<Vec<Candidate>> {
+    progress("Looking for volumes", 0, 0);
     let mut probe = make()?;
     let mut spots: Vec<(u64, u64)> = gpt_partitions(&mut probe).iter().map(|p| (p.offset, p.len)).collect();
     spots.extend(find_volumes(&mut probe, deep).iter().map(|p| (p.offset, p.len)));
@@ -406,19 +418,27 @@ pub fn candidates_in(make: &dyn Fn() -> io::Result<Box<dyn Source>>, deep: bool)
         spots.push((0, probe.len()));
     }
     let mut out: Vec<Candidate> = Vec::new();
-    for (offset, len) in spots {
+    let n = spots.len();
+    for (i, (offset, len)) in spots.into_iter().enumerate() {
+        progress("Checking volumes", i, n);
         match Volume::open(|| make().map(|s| Box::new(Slice::new(s, offset, len)) as Box<dyn Source>)) {
             Ok(mut v) => out.push(Candidate { offset, len, kind: v.kind().to_string(), quality: quality(&mut v) }),
             Err(_) => out.push(Candidate { offset, len, kind: "unknown".into(), quality: Quality::default() }),
         }
     }
+    progress("Checking volumes", n, n);
     out.sort_by_key(|c| std::cmp::Reverse((c.quality.score(), c.len)));
     Ok(out)
 }
 
 /// [`candidates_in`] for a disk or image file.
 pub fn candidates(path: &str, deep: bool) -> io::Result<Vec<Candidate>> {
-    candidates_in(&|| FileSource::open(path).map(|s| Box::new(s) as Box<dyn Source>), deep)
+    candidates_with(path, deep, &mut |_, _, _| {})
+}
+
+/// [`candidates`] with progress (see [`candidates_in_with`]).
+pub fn candidates_with(path: &str, deep: bool, progress: &mut dyn FnMut(&str, usize, usize)) -> io::Result<Vec<Candidate>> {
+    candidates_in_with(&|| FileSource::open(path).map(|s| Box::new(s) as Box<dyn Source>), deep, progress)
 }
 
 /// Opens the volume that lies at `offset` of the source, `len` bytes long (as listed by [`candidates`]).

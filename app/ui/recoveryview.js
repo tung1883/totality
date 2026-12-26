@@ -68,17 +68,54 @@
     return out;
   }
 
-  /* Health of a volume found by "Find volumes": share of the sampled files that check out; null when nothing could be checked
-     (the screen then says "not checked", never 0%). */
-  function healthPct(v) {
-    if (!v || !v.opened) return null;
-    if (!v.sampled) return null;
-    return Math.round(100 * v.verified / v.sampled);
+  /* ---- the sources pane ---- */
+  /* Names that Windows or the maker wrote in capitals ("SAMSUNG", "KINGSTON (D:)") in normal case; short words (USB), and anything with a digit
+     (a model code such as MZVLB512HBJQ-000H1) stay as they are. */
+  function niceName(s) {
+    return String(s || '').split(' ').map(w => (/^[A-Z]{4,}$/.test(w) ? w[0] + w.slice(1).toLowerCase() : w)).join(' ');
   }
-  function healthText(v) {
-    const p = healthPct(v);
-    if (!v || !v.opened) return 'does not open';
-    return p == null ? 'not checked' : `health ${p}% · ${v.verified}/${v.sampled} sample files OK`;
+  /* A name too long for its line is cut in the middle: the start gives way (with an ellipsis), the last characters always show. */
+  function splitName(name) {
+    const n = String(name || ''), k = Math.min(10, Math.floor(n.length / 3));
+    return { head: n.slice(0, n.length - k), tail: n.slice(n.length - k) };
+  }
+  const diskMeta = d => `${fmtSize(d.size)}${d.usb ? ' · USB' : ''}`;
+
+  /* The health line of a volume, from the sample of its files: fine, damaged, or of a kind that has no check. Red only when damage was found;
+     grey when some files cannot be checked; green when every file looked at was checked and is fine. `full` is the whole sentence for a tooltip. */
+  function healthLine(v) {
+    if (!v || !v.opened) return { kind: 'none', text: 'Does not open', full: 'No file system could be read here' };
+    const s = v.sampled || 0, ok = v.verified || 0, bad = v.badFiles || 0, un = Math.max(0, s - ok - bad);
+    const files = n => `${n} file${n === 1 ? '' : 's'}`;
+    if (!s) return { kind: 'none', text: 'Not checked', full: 'No files could be looked at' };
+    if (bad) return { kind: 'bad', text: `${bad} of ${s} files damaged`, full: `Damage found in ${bad} of the ${s} files that were looked at` };
+    if (!ok) return { kind: 'none', text: `${files(un)} can’t be checked`, full: `None of the ${s} files that were looked at has a format with a check` };
+    if (!un) return { kind: 'ok', text: `${files(ok)} fine`, full: `No damage found in the ${s} files that were looked at` };
+    return { kind: 'none', text: `${files(ok)} fine · ${un} can’t be checked`, full: `No damage found in the ${ok} files that can be checked; the other ${un} have no check` };
+  }
+
+  /* The volumes of a disk worth listing: tiny ones that do not open (reserved partitions) are left out, unless that would leave nothing.
+     Each keeps its place in the full list, which is what choosing one refers to. */
+  function visibleVolumes(list) {
+    const all = (list || []).map((cand, index) => ({ cand, index }));
+    const keep = all.filter(x => x.cand.opened || x.cand.len >= 128 * 1048576);
+    return keep.length ? keep : all;
+  }
+  /* Name and second line of a volume found on `disk` (from recover_disks): with the drive letter when the disk says which one it is. */
+  function volumeName(disk, cand, shown) {
+    const vols = (disk && disk.volumes) || [];
+    const m = vols.find(v => v.offset != null && v.offset === cand.offset) || (vols.length === 1 && shown === 1 ? vols[0] : null);
+    if (!cand.opened) return { name: 'Does not open', meta: `${fmtSize(cand.len)}${m ? ` · ${m.letter}` : ' · No drive letter'}` };
+    const kind = `${cand.kind} · ${fmtSize(cand.len)}`;
+    return m ? { name: `${niceName(m.label) || 'Local disk'} (${m.letter})`, meta: kind } : { name: kind, meta: 'No drive letter' };
+  }
+
+  /* The line and bar under a source while its volumes are being checked: {text, pct}; pct is null while the number of volumes is not known yet
+     (the bar then just moves). `p` is the last {stage, done, total} the service sent, or nothing yet. */
+  function volumeProgress(p) {
+    if (!p) return { text: 'Checking volumes…', pct: null };
+    if (!p.total) return { text: `${p.stage}…`, pct: null };
+    return { text: `${p.stage}: ${Math.min(p.done, p.total)} of ${p.total}`, pct: Math.round(100 * Math.min(p.done, p.total) / p.total) };
   }
 
   function fmtSize(n) {
@@ -91,7 +128,7 @@
   /* The block "Save to": what the check of the service said, and what the chosen files need. `check` is the answer of recover_dest_check
      (null before a folder was chosen), `need` the bytes of the chosen files, `count` how many. */
   function destLine(dest, check, need, count) {
-    if (!dest) return { state: 'none', text: 'No folder chosen yet', bar: 0, room: '' };
+    if (!dest) return { state: 'none', text: '', bar: 0, room: '' };
     if (!check) return { state: 'wait', text: 'Checking…', bar: 0, room: '' };
     if (!check.ok) return { state: 'refused', text: check.why || 'This folder cannot be used', bar: 0, room: '' };
     const sel = count ? `${count} file${count === 1 ? '' : 's'} selected, ${fmtSize(need)}` : 'nothing selected yet';
@@ -108,8 +145,8 @@
   /* The sectors of a probe as lines: "sectors 90376–90396 (21)", at most 6 shown. */
   function sectorsText(ranges, sectorSize) {
     const ss = sectorSize || 512;
-    if (!ranges || !ranges.length) return 'no clusters of its own (the data is inside the file’s record, or empty)';
-    const line = r => { const a = Math.floor(r[0] / ss), n = Math.ceil(r[1] / ss); return n <= 1 ? `sector ${a}` : `sectors ${a}–${a + n - 1} (${n})`; };
+    if (!ranges || !ranges.length) return 'No clusters of its own (the data is inside the file’s record, or empty)';
+    const line = r => { const a = Math.floor(r[0] / ss), n = Math.ceil(r[1] / ss); return n <= 1 ? `Sector ${a}` : `Sectors ${a}–${a + n - 1} (${n})`; };
     const shown = ranges.slice(0, 6).map(line);
     if (ranges.length > 6) shown.push(`… and ${ranges.length - 6} more pieces`);
     return shown.join('\n');
@@ -117,12 +154,12 @@
 
   /* Rows of the inspector for a probe answer {sectors, verdict, preview} (any part may be missing while it is still coming). */
   function probeRows(p) {
-    if (!p) return { place: 'looking…', verdict: 'looking…', preview: null };
-    if (p.nameOnly) return { place: 'not on the disk', verdict: 'only the name is known', preview: null };
-    if (p.ok === false) return { place: 'could not be read', verdict: p.error || 'could not be read', preview: null };
+    if (!p) return { place: 'Looking…', verdict: 'Looking…', preview: null };
+    if (p.nameOnly) return { place: 'Not on the disk', verdict: 'Only the name is known', preview: null };
+    if (p.ok === false) return { place: 'Could not be read', verdict: p.error || 'Could not be read', preview: null };
     return {
-      place: p.sectors === undefined ? 'looking…' : sectorsText(p.sectors, p.sectorSize),
-      verdict: p.verdict || (p.verdictSkipped ? 'not checked: the file is large' : 'not checked'),
+      place: p.sectors === undefined ? 'Looking…' : sectorsText(p.sectors, p.sectorSize),
+      verdict: p.verdict || (p.verdictSkipped ? 'Not checked: the file is large' : 'Not checked'),
       preview: p.preview || null,
     };
   }
@@ -204,7 +241,7 @@
   }
   const sortArrow = (cur, key) => (cur && cur.key === key ? (cur.desc ? '▼' : '▲') : '');
 
-  const api = { CATEGORIES, parseExts, dayStart, buildFilter, activeCount, nextSort, sortArrow, stripCell, stripTitle, stripRange, MODES, modeIndex, GROUPS, groupOf, tags, groupFilter, toggleGroup, selectState, toggleAll, windowRows, pagesNeeded, healthPct, healthText, fmtSize, destLine, sectorsText, probeRows };
+  const api = { niceName, splitName, diskMeta, healthLine, visibleVolumes, volumeName, volumeProgress, CATEGORIES, parseExts, dayStart, buildFilter, activeCount, nextSort, sortArrow, stripCell, stripTitle, stripRange, MODES, modeIndex, GROUPS, groupOf, tags, groupFilter, toggleGroup, selectState, toggleAll, windowRows, pagesNeeded, fmtSize, destLine, sectorsText, probeRows };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RV = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Totality · Recover · three redesigns</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0f1012;--panel:#16181b;--panel2:#1b1e22;--line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.05);--text:#e7e8ea;--muted:rgba(231,232,234,.56);--a1:#c3cad6;--a2:#97a2b5;--a3:#6f7c92;--sel:rgba(111,124,146,.26);
+--ok:#5fd0a5;--blue:#7fa6f0;--amber:#eab05a;--err:#f08080;--gray:#8a909b}
+*{box-sizing:border-box}
+html,body{margin:0;background:#0b0c0e;color:var(--text);font:13px/1.45 "Inter","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;letter-spacing:-.006em}
+header.top{max-width:1180px;margin:0 auto;padding:26px 20px 8px}
+h1{font-size:20px;margin:0 0 4px;font-weight:650}
+.sub{color:var(--muted);max-width:900px}
+.tabs{display:flex;gap:8px;max-width:1180px;margin:14px auto 0;padding:0 20px}
+.tab{border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:99px;padding:7px 15px;cursor:pointer;font:inherit}
+.tab.on{background:var(--sel);color:var(--text);border-color:rgba(255,255,255,.2)}
+.stage{max-width:1180px;margin:14px auto 40px;padding:0 20px}
+.design{display:none}.design.on{display:block}
+.pitch{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 14px}
+.pitch div{background:var(--panel);border:1px solid var(--line2);border-radius:11px;padding:10px 13px;color:var(--muted)}
+.pitch b{display:block;color:var(--text);margin-bottom:2px}
+.win{background:var(--bg);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.wt{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line2);background:var(--panel)}
+.wt h3{margin:0;font-size:14px;font-weight:620}.grow{flex:1}
+.dots i{display:inline-block;width:10px;height:10px;border-radius:50%;background:#2c3036;margin-right:5px}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:9px;padding:6px 13px;cursor:pointer;font:inherit;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.btn:hover{background:#242830}.btn.pri{background:var(--a2);color:#0f1012;border-color:transparent;font-weight:620}.btn.pri:hover{background:var(--a1)}
+.btn.flat{background:transparent;border-color:transparent}.btn[disabled]{opacity:.4;cursor:default}
+.muted{color:var(--muted)}.small{font-size:12px}.tiny{font-size:11px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);cursor:pointer;user-select:none}
+.chip.on{color:var(--text);background:var(--sel);border-color:rgba(255,255,255,.22)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.r-intact{--c:var(--ok)}.r-likely{--c:var(--blue)}.r-partly{--c:var(--amber)}.r-gone{--c:var(--err)}.r-names{--c:var(--gray)}
+.rt{display:inline-flex;align-items:center;gap:6px;color:var(--c);font-weight:600;font-size:12px}.rt:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--c)}
+.bar{height:7px;background:#262a30;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:var(--a2);border-radius:99px}
+.bar.ok i{background:var(--ok)}.bar.warn i{background:var(--amber)}
+input[type=checkbox]{accent-color:var(--a2)}
+.field{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:6px 10px;color:var(--text);font:inherit}
+.note{border-left:3px solid var(--a3);background:rgba(111,124,146,.12);padding:8px 12px;border-radius:0 9px 9px 0;color:var(--muted)}
+.safe{color:var(--ok)}
+/* ---------- A: guided ---------- */
+.A{display:grid;grid-template-columns:210px 1fr;min-height:600px}
+.steps{border-right:1px solid var(--line2);padding:20px 14px;display:flex;flex-direction:column;gap:4px;background:var(--panel)}
+.st{display:flex;gap:11px;align-items:center;padding:9px 10px;border-radius:10px;color:var(--muted);cursor:pointer}
+.st b{width:24px;height:24px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;font-size:12px;font-weight:600}
+.st.on{background:var(--sel);color:var(--text)}.st.on b{background:var(--a2);color:#0f1012;border-color:transparent}
+.st.done b{background:rgba(95,208,165,.15);color:var(--ok);border-color:transparent}
+.pane{padding:24px 30px;display:flex;flex-direction:column;gap:16px}.pane h2{margin:0;font-size:19px;font-weight:640}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:11px}
+.card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:13px 15px;cursor:pointer;display:flex;flex-direction:column;gap:4px}
+.card:hover{border-color:rgba(255,255,255,.2)}.card.on{border-color:var(--a2);background:var(--sel)}
+.card .t{font-weight:620;display:flex;align-items:center;gap:8px}.card .d{color:var(--muted);font-size:12.5px}
+.rec{font-size:11px;background:rgba(95,208,165,.15);color:var(--ok);border-radius:99px;padding:1px 8px}
+.phase{display:grid;grid-template-columns:24px 1fr 60px;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line2)}
+.live{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.live div{background:var(--panel);border:1px solid var(--line2);border-radius:11px;padding:11px 13px}.live b{display:block;font-size:22px;font-weight:650;color:var(--c)}
+.glist{border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.grow2{display:grid;grid-template-columns:26px 1fr 90px 100px;gap:10px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--line2)}
+.grow2.h{background:var(--panel);color:var(--muted);font-size:12px}
+.foot{display:flex;gap:10px;align-items:center;margin-top:auto;padding-top:8px}
+details.adv{border:1px solid var(--line);border-radius:11px;padding:8px 13px;background:var(--panel)}details.adv summary{cursor:pointer;font-weight:600}
+.advg{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}.advg label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+/* ---------- B: workbench ---------- */
+.B{display:grid;grid-template-columns:235px 1fr 285px;height:610px}
+.side{border-right:1px solid var(--line2);background:var(--panel);padding:12px;display:flex;flex-direction:column;gap:3px;overflow-y:auto;min-height:0}
+.side>*{flex-shrink:0}
+.sh{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:10px 6px 4px}
+.src{padding:7px 9px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;gap:3px}.src:hover{background:#20242a}.src.on{background:var(--sel)}
+.src .n{display:flex;justify-content:space-between;gap:8px}.src.sub2{margin-left:14px}
+.center{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.tool{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line2)}
+.tbl{flex:1;overflow:auto;min-height:0}
+.tr{display:grid;grid-template-columns:28px 1.7fr 1.2fr 74px 92px 96px;gap:8px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--line2);cursor:pointer}
+.tr:hover{background:#171a1e}.tr.sel{background:var(--sel)}.tr.h{position:sticky;top:0;background:var(--panel);color:var(--muted);font-size:12px;cursor:default}
+.tr .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.insp{border-left:1px solid var(--line2);background:var(--panel);padding:14px;display:flex;flex-direction:column;gap:11px;overflow-y:auto;min-height:0}
+.dest{border-top:1px solid var(--line2);padding-top:12px}
+.prev{height:130px;border-radius:10px;background:repeating-linear-gradient(45deg,#1f2328,#1f2328 10px,#23282e 10px,#23282e 20px);display:grid;place-items:center;color:var(--muted);font-size:12px}
+.kv{display:grid;grid-template-columns:90px 1fr;gap:6px;font-size:12.5px}.kv span:nth-child(odd){color:var(--muted)}
+.mw{position:relative}.menu{position:absolute;top:36px;left:0;z-index:5;width:310px;background:var(--panel2);border:1px solid var(--line);border-radius:11px;box-shadow:0 14px 40px rgba(0,0,0,.55);padding:5px;display:none}.menu.open{display:block}
+.chev{transition:transform .15s;opacity:.8}#bSetBtn.open .chev{transform:rotate(180deg)}
+.mi{padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;gap:9px}.mi:hover{background:#262b32}.mi.on{background:var(--sel)}.mi .ck{width:14px;color:var(--ok)}.mi small{display:block;color:var(--muted);font-size:12px}
+.legend{display:flex;gap:14px;align-items:center;padding:6px 14px;border-top:1px solid var(--line2);font-size:11.5px;white-space:nowrap;overflow:hidden}.legend span{display:inline-flex;align-items:center;gap:6px}
+.status>*{white-space:nowrap;flex-shrink:0}.status .bar{flex:0 1 110px;min-width:50px}
+.status{display:flex;gap:12px;align-items:center;padding:9px 14px;border-top:1px solid var(--line2);background:var(--panel)}
+
+/* ---------- C: triage ---------- */
+.C{padding:20px 24px;display:grid;grid-template-columns:1fr 310px;gap:18px;min-height:610px}
+.map{display:flex;gap:2px;height:34px;border-radius:9px;overflow:hidden;background:#1d2024}
+.map i{flex:1;background:#2a2e35}.map i.u{background:#3a404a}.map i.f{background:var(--ok)}.map i.l{background:var(--blue)}.map i.p{background:var(--amber)}.map i.n{background:var(--gray)}
+.lane{border:1px solid var(--line);background:var(--panel);border-radius:13px;overflow:hidden}
+.lh{display:flex;align-items:center;gap:12px;padding:12px 15px;cursor:pointer}
+.lh .big{font-size:22px;font-weight:650;color:var(--c);min-width:50px}.lh .t{font-weight:620}
+.lb{border-top:1px solid var(--line2);display:none}.lane.open .lb{display:block}
+.it{display:grid;grid-template-columns:1fr 70px 70px 30px;gap:8px;align-items:center;padding:7px 15px;border-bottom:1px solid var(--line2)}
+.add{width:26px;height:26px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer}.add.on{background:var(--a2);color:#0f1012;border-color:transparent}
+.basket{border:1px solid var(--line);background:var(--panel);border-radius:13px;padding:15px;display:flex;flex-direction:column;gap:12px;align-self:start;position:sticky;top:10px}
+.basket h4{margin:0;font-size:15px}
+.kpis{display:flex;gap:10px}.kpis div{flex:1;background:var(--panel2);border-radius:10px;padding:9px 11px}.kpis b{display:block;font-size:18px}
+.why{color:var(--muted);font-size:12px}
+@media(max-width:980px){.pitch{grid-template-columns:1fr}.A,.B,.C{grid-template-columns:1fr}}
+</style></head><body>
+<header class="top">
+ <h1>Recover · three redesigns</h1>
+ <div class="sub">What the dialog does today: one long form (drive, two checkboxes, a hidden "More options" with volume, APFS state, FAT table, RAID, file types), then a flat list with a rating column. All three keep the same engine and the same rules (the source is only read; files go to another disk; ratings come from the data). Sample data below is invented.</div>
+</header>
+<nav class="tabs">
+ <button class="tab on" data-d="A">A · Guided</button><button class="tab" data-d="B">B · Workbench</button><button class="tab" data-d="C">C · Triage</button>
+</nav>
+<main class="stage">
+
+<!-- ================= A ================= -->
+<section class="design on" id="dA">
+ <div class="pitch"><div><b>For whom</b>Someone who just lost files and wants the right thing done, without knowing what "deep scan" means.</div><div><b>Idea</b>Ask what happened, not which options. The scenario picks the scan; the engine settings (volume, FAT copy, RAID, types) sit in "Advanced".</div><div><b>Cost</b>More clicks for experts; a wizard hides the whole picture until the end.</div></div>
+ <div class="win"><div class="wt"><span class="dots"><i></i><i></i><i></i></span><h3>Recover deleted files</h3><span class="grow"></span><span class="muted small">Reads only. Nothing on the source is changed.</span></div>
+ <div class="A">
+  <div class="steps" id="aSteps"></div>
+  <div class="pane" id="aPane"></div>
+ </div></div>
+</section>
+
+<!-- ================= B ================= -->
+<section class="design" id="dB">
+ <div class="pitch"><div><b>For whom</b>Technicians and anyone recovering a lot: they want to see everything at once and compare.</div><div><b>Idea</b>One window, three panes: sources with a health score, results as a table with rating filters, and an inspector that explains the selected file and where it lies on the disk.</div><div><b>Cost</b>Denser; needs a wider window; more to learn at first sight.</div></div>
+ <div class="win"><div class="wt"><span class="dots"><i></i><i></i><i></i></span><h3>Recover</h3><span class="grow"></span><button class="btn flat">Image a failing disk…</button><button class="btn flat">Save scan…</button><input class="field" id="bQ" placeholder="Search name or folder" style="width:220px;margin-left:6px"></div>
+ <div class="B">
+  <aside class="side" id="bSide"></aside>
+  <section class="center">
+   <div class="tool"><button class="btn pri" id="bScan">▶ Scan</button><span class="mw"><button class="btn" id="bMode">Quick ▾</button><div class="menu" id="bMenu"></div></span><span class="grow"></span><span id="bChips" style="display:flex;gap:6px;flex-wrap:nowrap"></span></div>
+   <div class="tbl" id="bTbl"></div>
+   <div class="legend"><span class="muted">Chance of getting the file back:</span><span><i class="dot" style="background:var(--ok)"></i>Whole</span><span><i class="dot" style="background:var(--blue)"></i>Likely</span><span><i class="dot" style="background:var(--amber)"></i>Partly</span><span><i class="dot" style="background:var(--err)"></i>Overwritten</span><span><i class="dot" style="background:var(--gray)"></i>Name only</span></div>
+   <div class="status"><span class="small muted" id="bStat">Ready · Quick</span><div class="bar"><i id="bBar" style="width:0%"></i></div><span class="small" id="bPct">not started</span><span class="grow"></span><span class="small muted" id="bSel">0 selected</span><button class="btn pri" id="bGo" disabled title="Saves to E:\Recovered (a different disk)">Recover…</button></div>
+  </section>
+  <aside class="insp" id="bInsp"></aside>
+ </div></div>
+</section>
+
+<!-- ================= C ================= -->
+<section class="design" id="dC">
+ <div class="pitch"><div><b>For whom</b>Anyone who wants to know "what can I get back, and how sure are you?" before choosing files.</div><div><b>Idea</b>Results grouped by confidence, not by folder: whole, maybe damaged, name only. A basket collects choices, with a space check and verification on the destination.</div><div><b>Cost</b>Folder browsing is secondary; people who want a path-by-path view need the expanded lists.</div></div>
+ <div class="win"><div class="wt"><span class="dots"><i></i><i></i><i></i></span><h3>Recover · D: Data (NTFS, 931 GB)</h3><span class="grow"></span><span class="safe small">✓ Source is only read</span><button class="btn flat">New scan</button></div>
+ <div class="C">
+  <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+   <div style="display:flex;gap:12px;align-items:baseline"><b style="font-size:17px">Scan finished</b><span class="muted">1 h 12 min · 11 204 file records · 2 volumes checked · 0 unreadable sectors</span></div>
+   <div><div class="map" id="cMap"></div><div class="small muted" style="display:flex;gap:14px;margin-top:6px;flex-wrap:wrap"><span><span class="dot" style="background:#3a404a"></span> in use</span><span><span class="dot" style="background:var(--ok)"></span> whole</span><span><span class="dot" style="background:var(--blue)"></span> likely</span><span><span class="dot" style="background:var(--amber)"></span> partly</span><span><span class="dot" style="background:var(--gray)"></span> name only</span><span>Hover the lanes to see where their files lie on the disk.</span></div></div>
+   <div id="cLanes" style="display:flex;flex-direction:column;gap:11px"></div>
+  </div>
+  <aside class="basket"><h4>Recovery basket</h4>
+   <div class="kpis"><div><b id="cN">0</b><span class="small muted">files</span></div><div><b id="cS">0 MB</b><span class="small muted">total</span></div></div>
+   <div><div class="small muted" style="margin-bottom:5px">Save to</div><div class="field" style="display:flex;justify-content:space-between"><span>E:\Recovered</span><span class="safe small">different disk ✓</span></div></div>
+   <div><div class="bar ok"><i style="width:7%" id="cBar"></i></div><div class="tiny muted" style="margin-top:4px">412 GB free on E: · the basket needs <span id="cS2">0 MB</span></div></div>
+   <label class="small"><input type="checkbox" checked> Check each file after copying</label>
+   <label class="small"><input type="checkbox"> Keep the folder structure</label>
+   <button class="btn pri" id="cGo" disabled>Recover files</button>
+   <div class="why" id="cWhy">Add files with + . Whole files are safe to take; "maybe damaged" ones are copied with a note of what is missing.</div>
+  </aside>
+ </div></div>
+</section>
+</main>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+$$('.tab').forEach(t=>t.onclick=()=>{$$('.tab').forEach(x=>x.classList.toggle('on',x===t));$$('.design').forEach(d=>d.classList.toggle('on',d.id==='d'+t.dataset.d))});
+const RN={intact:'Whole',likely:'Likely',partly:'Partly',gone:'Overwritten',names:'Name only'};
+const rt=r=>`<span class="rt r-${r}">${RN[r]}</span>`;
+const FILES=[
+ ['Holiday 2024/IMG_2041.jpg','photos','4.2 MB','12 Aug 2024','intact','All 2 051 clusters are free and unchanged. Checked: JPEG structure is complete.','sectors 90376–90396 (21)'],
+ ['Holiday 2024/IMG_2042.jpg','photos','3.9 MB','12 Aug 2024','intact','All clusters are free and unchanged. Checked: JPEG structure is complete.','sectors 91104–91121 (18)'],
+ ['Tax/2023-return.pdf','docs','812 KB','02 Apr 2024','intact','All 199 clusters are free and unchanged. Checked: PDF ends properly.','sectors 155064–155118 (55)'],
+ ['Tax/receipts.zip','docs','18.4 MB','02 Apr 2024','likely','The file’s record was damaged and read anyway. Clusters are free, but its check values failed.','sectors 201000–201900 (900)'],
+ ['Work/report-final.docx','docs','1.1 MB','19 Nov 2024','partly','12 of 270 clusters now belong to another file. The rest is intact.','sectors 310200–310741 (542)'],
+ ['Work/budget.xlsx','docs','640 KB','19 Nov 2024','partly','31 of 156 clusters are in use again; the end of the file will be wrong.','sectors 311000–311312 (313)'],
+ ['Music/track-07.flac','media','28.6 MB','07 Jan 2023','gone','All clusters now belong to other files. The data is overwritten.','sectors 480000–537199'],
+ ['Projects/old/notes.txt','docs','4 KB','—','names','Only the folder remembers this file: its own record is gone, so the data cannot be located.','not on the disk'],
+ ['Projects/old/logo.png','photos','88 KB','—','names','The name is left over in a folder’s index; the record is gone.','not on the disk'],
+ ['Desktop/draft.odt','docs','210 KB','30 Oct 2024','intact','All clusters are free and unchanged.','sectors 77120–77530 (411)']
+];
+/* ---------------- A ---------------- */
+const A={step:0,src:1,sc:3};
+const STEPS=['Where','What happened','Scanning','Choose & recover'];
+function aRender(){
+ $('#aSteps').innerHTML=STEPS.map((s,i)=>`<div class="st ${i===A.step?'on':i<A.step?'done':''}" data-i="${i}"><b>${i<A.step?'✓':i+1}</b>${s}</div>`).join('')+`<div class="grow"></div><div class="small muted" style="padding:10px">Needs administrator rights to read a whole drive.</div>`;
+ $$('#aSteps .st').forEach(e=>e.onclick=()=>{A.step=+e.dataset.i;aRender()});
+ const p=$('#aPane');
+ if(A.step===0)p.innerHTML=`<h2>What do you want to look at?</h2><div class="cards">
+  ${[['D: Data','NTFS · 931 GB · 412 GB free','Looks healthy: 31 of 32 sample files checked out'],['Disk 2 · USB drive','exFAT · 64 GB','Looks healthy: 12 of 12'],['A disk image file…','.img .vhd .dd','Choose the file'],['A RAID set…','Several disks or images, settings worked out for you','Add the disks']].map((c,i)=>`<div class="card ${i===A.src?'on':''}" data-s="${i}"><div class="t">${c[0]}</div><div class="d">${c[1]}</div><div class="d ${i<2?'safe':''}">${c[2]}</div></div>`).join('')}</div>
+  <div class="note">C: is where Windows runs, so recovered files must go to a <b>different</b> disk. Totality checks this before copying anything.</div>
+  <div class="foot"><span class="grow"></span><button class="btn pri" id="aNext">Next</button></div>`;
+ if(A.step===1)p.innerHTML=`<h2>What happened to the files?</h2><div class="cards">
+  ${[['I deleted them','Quick: reads the file table. Minutes.','Best first try'],['The drive shows as empty or was formatted','Searches the whole volume, then free space by file type. Names of type-found files are made up.','Slow: an hour or more'],['The drive is failing or has read errors','Copy it to an image first, then recover from the copy. Bad sectors are skipped and listed.','Protects the drive'],['I’m not sure','Tries the quick way, then goes deeper only where it helps.','recommended']].map((c,i)=>`<div class="card ${i===A.sc?'on':''}" data-s="${i}"><div class="t">${c[0]}${i===3?'<span class="rec">recommended</span>':''}</div><div class="d">${c[1]}</div>${i!==3?`<div class="d">${c[2]}</div>`:''}</div>`).join('')}</div>
+  <details class="adv"><summary>Advanced</summary><div class="advg">
+   <label>Volume<select class="field"><option>First that opens (NTFS, 931 GB)</option><option>Partition 2 · ext4 · 40 GB</option></select></label>
+   <label>FAT table copy<select class="field"><option>The better of the two</option><option>First</option><option>Second</option></select></label>
+   <label>Earlier state (APFS)<select class="field"><option>Latest</option></select></label>
+   <label>Own file types<input class="field" placeholder="ext=xyz magic=48454144"></label></div></details>
+  <div class="foot"><button class="btn" id="aBack">Back</button><span class="grow"></span><button class="btn pri" id="aNext">Start scan</button></div>`;
+ if(A.step===2){p.innerHTML=`<h2>Scanning D: Data</h2>
+  <div>${[['✓','Read the file table','done'],['⟳','Search the whole volume','62%'],['·','Search free space by file type','waiting']].map(x=>`<div class="phase"><span>${x[0]}</span><div>${x[1]}${x[2]==='62%'?'<div class="bar" style="margin-top:6px"><i style="width:62%"></i></div>':''}</div><span class="muted small">${x[2]}</span></div>`).join('')}</div>
+  <div class="live"><div class="r-intact"><b>184</b>whole</div><div class="r-likely"><b>14</b>likely</div><div class="r-partly"><b>23</b>partly</div><div class="r-names"><b>143</b>name only</div></div>
+  <div class="note">You can look at what has been found while the scan goes on. A quick look first is often enough.</div>
+  <div class="foot"><button class="btn">Stop</button><span class="grow"></span><button class="btn pri" id="aNext">See what was found</button></div>`}
+ if(A.step===3){p.innerHTML=`<h2>Choose what to recover</h2><div style="display:flex;gap:7px;flex-wrap:wrap"><span class="chip on">Whole 184</span><span class="chip on">Likely 14</span><span class="chip">Partly 23</span><span class="chip">Name only 143</span><span class="grow"></span><span class="small muted">Showing the files most likely to come back</span></div>
+  <div class="glist"><div class="grow2 h"><input type="checkbox" id="aAll" checked title="Select all shown"><span>File</span><span>Size</span><span>Chance</span></div>${FILES.filter(f=>f[4]==='intact'||f[4]==='likely').map((f,i)=>`<div class="grow2"><input type="checkbox" class="aRow" checked><span class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f[0]}</span><span class="muted small">${f[2]}</span>${rt(f[4])}</div>`).join('')}</div>
+  <div class="foot"><div class="field" style="display:flex;gap:14px"><span>Save to <b>E:\\Recovered</b></span><span class="safe">different disk ✓</span></div><span class="grow"></span><span class="muted small" id="aCount"></span><button class="btn pri" id="aGoA">Recover</button></div>`}
+ if(A.step===3){const rows=$$('.aRow'),all=$('#aAll'),sync=()=>{const n=rows.filter(r=>r.checked).length;all.checked=n===rows.length;all.indeterminate=n>0&&n<rows.length;$('#aCount').textContent=n+' of '+rows.length+' files';$('#aGoA').textContent='Recover '+n+' file'+(n===1?'':'s');$('#aGoA').disabled=!n};all.onchange=()=>{rows.forEach(r=>r.checked=all.checked);sync()};rows.forEach(r=>r.onchange=sync);sync()}
+ $$('#aPane .card').forEach(c=>c.onclick=()=>{if(A.step===0)A.src=+c.dataset.s;else A.sc=+c.dataset.s;aRender()});
+ const n=$('#aNext'),b=$('#aBack');if(n)n.onclick=()=>{A.step++;aRender()};if(b)b.onclick=()=>{A.step--;aRender()};
+}
+aRender();
+/* ---------------- B ---------------- */
+const B={sel:-1,f:new Set(['intact','likely','partly','gone','names']),picked:new Set(),q:''};
+$('#bSide').innerHTML=`<div class="sh">Drives</div>
+ <div class="src"><div class="n"><span>C: System</span><span class="muted tiny">NTFS</span></div><span class="tiny muted">can’t be a destination for itself</span></div>
+ <div class="src on"><div class="n"><span>D: Data</span><span class="muted tiny">NTFS</span></div><div class="bar ok"><i style="width:97%"></i></div><span class="tiny muted">health 97% · 31/32 sample files OK</span></div>
+ <div class="src"><div class="n"><span>Disk 2</span><span class="muted tiny">USB</span></div></div>
+ <div class="src sub2"><div class="n"><span>Partition 1</span><span class="muted tiny">exFAT</span></div><div class="bar ok"><i style="width:100%"></i></div></div>
+ <div class="src sub2"><div class="n"><span>Partition 2</span><span class="muted tiny">ext4</span></div><div class="bar warn"><i style="width:58%"></i></div><span class="tiny muted">health 58% · damaged table</span></div>
+ <div class="sh">Images</div><div class="src"><span>backup-disk.vhd</span><span class="tiny muted">NTFS · 256 GB</span></div>
+ <div class="sh">RAID sets</div><div class="src"><span>NAS (3 disks)</span><span class="tiny muted">RAID 5 · found automatically</span></div>
+ <div class="grow"></div><button class="btn">+ Image or RAID set…</button>
+ <div class="mw" style="margin-top:8px"><button class="btn" id="bSetBtn" style="width:100%"><svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10 8 5.5 12.5 10"/></svg><span>Scan settings</span></button>
+  <div class="menu pop" id="bSet" style="top:auto;bottom:40px;left:0;width:100%;padding:11px 12px"><div class="small" style="display:flex;flex-direction:column;gap:9px"><label><input type="checkbox" id="bDeep"> Search the whole volume</label><label><input type="checkbox" id="bCarve"> Search free space by type</label><label><input type="checkbox"> Alternate data streams</label><label class="muted">FAT table<select class="field" style="padding:2px 6px;margin-left:6px"><option>auto</option><option>first</option><option>second</option></select></label><div class="tiny muted">The mode button above sets the first two.</div></div></div></div>`;
+$('#bChips').innerHTML=Object.keys(RN).map(k=>`<span class="chip on" data-k="${k}" title="${RN[k]}"><span class="dot" style="background:var(--${{intact:'ok',likely:'blue',partly:'amber',gone:'err',names:'gray'}[k]})"></span>${{intact:184,likely:14,partly:23,gone:31,names:143}[k]}</span>`).join('');
+$$('#bChips .chip').forEach(c=>c.onclick=()=>{const k=c.dataset.k;B.f.has(k)?B.f.delete(k):B.f.add(k);c.classList.toggle('on');bRender()});
+$('#bQ').oninput=e=>{B.q=e.target.value.toLowerCase();bRender()};
+function bRender(){
+ const rows=FILES.map((f,i)=>[f,i]).filter(([f])=>B.f.has(f[4])&&(f[0].toLowerCase().includes(B.q)));
+ $('#bTbl').innerHTML=`<div class="tr h"><input type="checkbox" id="bAll" title="Select all shown"><span>Name</span><span>Folder</span><span>Size</span><span>Modified</span><span>Chance</span></div>`+rows.map(([f,i])=>{const n=f[0].split('/');return `<div class="tr ${i===B.sel?'sel':''}" data-i="${i}"><input type="checkbox" ${B.picked.has(i)?'checked':''}><span class="p">${n.pop()}</span><span class="p muted">${n.join('/')||'—'}</span><span class="muted">${f[2]}</span><span class="muted">${f[3]}</span>${rt(f[4])}</div>`}).join('');
+ $$('#bTbl .tr[data-i]').forEach(r=>{r.onclick=e=>{const i=+r.dataset.i;if(e.target.type==='checkbox'){e.target.checked?B.picked.add(i):B.picked.delete(i)}else B.sel=i;bRender()}});
+ const all=$('#bAll'),vis=rows.map(r=>r[1]),n=vis.filter(i=>B.picked.has(i)).length;
+ all.checked=vis.length>0&&n===vis.length;all.indeterminate=n>0&&n<vis.length;all.disabled=!vis.length;
+ all.onchange=()=>{vis.forEach(i=>all.checked?B.picked.add(i):B.picked.delete(i));bRender()};
+ $('#bSel').textContent=B.picked.size+' selected';$('#bGo').disabled=!B.picked.size;
+ const f=FILES[B.sel];
+ const size=s=>{const m=s.match(/([\d.]+)\s*(KB|MB|GB)/);return m?+m[1]*({KB:1/1024,MB:1,GB:1024}[m[2]]):0};
+ const need=[...B.picked].reduce((a,i)=>a+size(FILES[i][2]),0),needT=need>=1024?(need/1024).toFixed(1)+' GB':Math.round(need)+' MB';
+ const dest=`<div class="dest"><div class="sh" style="margin:0 0 6px">Save to</div><div class="field" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">E:\\Recovered</span><button class="btn flat" style="padding:2px 8px">Change…</button></div>
+  <div class="small safe" style="margin-top:6px">✓ A different disk from D:</div>
+  <div class="bar ok" style="margin-top:8px"><i style="width:${Math.max(2,need/4200)}%"></i></div><div class="tiny muted" style="margin-top:4px">412 GB free · ${B.picked.size?B.picked.size+' file'+(B.picked.size>1?'s':'')+' selected, '+needT:'nothing selected yet'}</div></div>`;
+ $('#bInsp').innerHTML=!f?`<div class="muted" style="margin:auto;text-align:center">Select a file to see<br>why it is rated as it is<br>and where it lies on the disk.</div>`+dest:`<div class="prev">${f[0].match(/\.(jpg|png)$/)?'preview':'no preview'}</div><div><b style="font-size:14px">${f[0].split('/').pop()}</b><div>${rt(f[4])}</div></div> <div class="kv"><span>Size</span><span>${f[2]}</span><span>Modified</span><span>${f[3]}</span><span>On disk</span><span>${f[6]}</span><span>Source</span><span>file table</span></div>
+ <div style="display:flex;gap:7px;flex-wrap:wrap"><button class="btn">Copy sector list</button><button class="btn">Hex</button></div><div class="note">${f[5]}</div><div class="grow"></div>${dest}<button class="btn pri" ${f[4]==='names'||f[4]==='gone'?'disabled':''}>Recover this file…</button>`;
+}
+bRender();
+/* scan mode: one control, the two checkboxes under it follow */
+const MODES=[['Quick','Reads the file table and lists files marked deleted. Minutes.',0,0],['Deep','Also searches the whole volume for records the file system no longer lists.',1,0],['Quick + by type','Quick, then searches free space by file signature (after a format). Names are made up.',0,1],['Deep + by type','Everything: slowest, finds the most.',1,1]];
+const M={i:0,timer:null};
+function setMode(i){M.i=i;const m=MODES[i];$('#bMode').textContent=m[0]+' ▾';$('#bDeep').checked=!!m[2];$('#bCarve').checked=!!m[3];
+ $('#bMenu').innerHTML=MODES.map((x,k)=>`<div class="mi ${k===i?'on':''}" data-k="${k}"><span class="ck">${k===i?'✓':''}</span><span>${x[0]}<small>${x[1]}</small></span></div>`).join('');
+ $$('#bMenu .mi').forEach(e=>e.onclick=()=>{setMode(+e.dataset.k);$('#bMenu').classList.remove('open')});
+ if(!M.timer){$('#bStat').textContent='Ready · '+m[0];$('#bBar').style.width='0%';$('#bPct').textContent='not started'}}
+$('#bMode').onclick=e=>{e.stopPropagation();$('#bMenu').classList.toggle('open')};
+document.addEventListener('click',e=>{$('#bMenu').classList.remove('open');if(!e.target.closest('#bSet')&&!e.target.closest('#bSetBtn')){$('#bSet').classList.remove('open');$('#bSetBtn').classList.remove('open')}});
+$('#bSetBtn').onclick=e=>{e.stopPropagation();$('#bMenu').classList.remove('open');$('#bSetBtn').classList.toggle('open',$('#bSet').classList.toggle('open'))};
+const fromBoxes=()=>{const k=MODES.findIndex(m=>m[2]===+$('#bDeep').checked&&m[3]===+$('#bCarve').checked);setMode(k)};
+$('#bDeep').onchange=$('#bCarve').onchange=fromBoxes;
+$('#bScan').onclick=()=>{if(M.timer){clearInterval(M.timer);M.timer=null;$('#bScan').textContent='▶ Scan';$('#bStat').textContent=MODES[M.i][0]+' scan stopped';return}
+ let p=0;const step=[100,20,45,12][M.i]/4;$('#bScan').textContent='■ Stop';$('#bStat').textContent=MODES[M.i][0]+' scan';
+ M.timer=setInterval(()=>{p=Math.min(100,p+step);$('#bBar').style.width=p+'%';$('#bPct').textContent=p<100?Math.round(p)+'%':'';
+  if(p>=100){clearInterval(M.timer);M.timer=null;$('#bScan').textContent='▶ Scan';$('#bStat').textContent=MODES[M.i][0]+' scan finished';$('#bPct').textContent='done'}},300)};
+setMode(0);
+/* ---------------- C ---------------- */
+const LANES=[
+ ['intact','Will come back whole','184 files · 1.9 GB','Every cluster is free and unchanged; the file’s structure checked out.',[0,1,2,9]],
+ ['partly','May be damaged','37 files · 640 MB','Part of the data was overwritten, or the record needed repair. Copied with a note of what is missing.',[3,4,5]],
+ ['names','Only the name is left','143 names','The record is gone. The name, size and folder are known; the data can’t be located. Useful to know what existed.',[7,8]]
+];
+const C={open:new Set([0]),basket:new Set()};
+const mb=s=>{const m=s.match(/([\d.]+)\s*(KB|MB|GB)/);return m?+m[1]*({KB:1/1024,MB:1,GB:1024}[m[2]]):0};
+function cRender(){
+ $('#cLanes').innerHTML=LANES.map((l,li)=>`<div class="lane r-${l[0]} ${C.open.has(li)?'open':''}" data-l="${li}"><div class="lh"><span class="big">${l[2].split(' ')[0]}</span><div style="flex:1"><div class="t">${l[1]}</div><div class="small muted">${l[2].split(' · ').pop()}</div></div><span class="muted">${C.open.has(li)?'▾':'▸'}</span></div>
+  <div class="lb"><div class="note" style="margin:10px 15px">${l[3]}</div>${l[4].map(i=>{const f=FILES[i],n=f[0].split('/');return `<div class="it"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${f[5]}">${n.pop()} <span class="muted small">${n.join('/')}</span></span><span class="muted small">${f[2]}</span><span class="muted small">${f[3]}</span>${f[4]==='names'?'<span></span>':`<button class="add ${C.basket.has(i)?'on':''}" data-i="${i}">${C.basket.has(i)?'✓':'+'}</button>`}</div>`}).join('')}
+  <div style="padding:9px 15px;display:flex;gap:8px"><button class="btn" data-all="${li}" ${l[0]==='names'?'disabled':''}>Add all of these</button><button class="btn flat">Show all ${l[2].split(' ')[0]} in a table…</button></div></div></div>`).join('');
+ $$('#cLanes .lh').forEach(h=>h.onclick=()=>{const l=+h.parentNode.dataset.l;C.open.has(l)?C.open.delete(l):C.open.add(l);cRender()});
+ $$('#cLanes .add').forEach(b=>b.onclick=()=>{const i=+b.dataset.i;C.basket.has(i)?C.basket.delete(i):C.basket.add(i);cRender()});
+ $$('#cLanes [data-all]').forEach(b=>b.onclick=()=>{LANES[+b.dataset.all][4].forEach(i=>C.basket.add(i));cRender()});
+ const mbt=[...C.basket].reduce((a,i)=>a+mb(FILES[i][2]),0),t=mbt>=1024?(mbt/1024).toFixed(1)+' GB':Math.round(mbt)+' MB';
+ $('#cN').textContent=C.basket.size;$('#cS').textContent=t;$('#cS2').textContent=t;$('#cBar').style.width=Math.max(2,mbt/4200)+'%';$('#cGo').disabled=!C.basket.size;
+ $('#cGo').textContent=C.basket.size?`Recover ${C.basket.size} file${C.basket.size>1?'s':''}`:'Recover files';
+ const partly=[...C.basket].filter(i=>FILES[i][4]==='partly').length;
+ $('#cWhy').textContent=partly?`${partly} of these may come out damaged. They are checked after copying and marked in the result.`:'Add files with + . Whole files are safe to take; "maybe damaged" ones are copied with a note of what is missing.';
+}
+const m=[];for(let i=0;i<64;i++){m.push(i<8?'u':i<24?'f':i<30?'u':i<34?'l':i<40?'u':i<44?'p':i<52?'u':i<54?'n':i<58?'f':'')}
+$('#cMap').innerHTML=m.map(c=>`<i class="${c}"></i>`).join('');
+cRender();
+</script></body></html>

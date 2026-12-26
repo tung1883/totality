@@ -749,3 +749,75 @@ fn the_list_can_be_limited_by_type_size_and_date_and_sorted() {
     assert!(svc.recover_pick_q(id, &json!({ "sort": "colour" })).is_err());
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[test]
+fn the_check_of_the_volumes_says_how_far_it_is() {
+    let Some(dir) = std::env::var_os("LAB_DIR").map(PathBuf::from) else { return };
+    let vhd = dir.join("ntfs-delete.vhd");
+    if !vhd.exists() {
+        return;
+    }
+    let (tx, rx) = channel::<(String, Value)>();
+    let tx = Mutex::new(tx);
+    let svc = Service::new(std::env::temp_dir().join(format!("totality-service-vol-{}", std::process::id())), Arc::new(move |n, v| {
+        let _ = tx.lock().unwrap().send((n.to_string(), v));
+    }));
+    let id = svc.recover_volumes_start(vhd.to_string_lossy().to_string(), false).unwrap();
+    let mut steps: Vec<(String, u64, u64)> = Vec::new();
+    let end = loop {
+        let (name, v) = rx.recv_timeout(Duration::from_secs(120)).expect("no recover:volumes event");
+        match name.as_str() {
+            "recover:vprogress" => {
+                assert_eq!(v["id"], id);
+                steps.push((v["stage"].as_str().unwrap().to_string(), v["done"].as_u64().unwrap(), v["total"].as_u64().unwrap()));
+            }
+            "recover:volumes" => break v,
+            _ => {}
+        }
+    };
+    assert_eq!(end["ok"], true, "{end}");
+    // it starts by looking (total not known), then counts the volumes one by one up to the whole
+    assert_eq!(steps.first().map(|s| (s.0.as_str(), s.2)), Some(("Looking for volumes", 0)), "{steps:?}");
+    let n = end["volumes"].as_array().unwrap().len() as u64;
+    // files that were looked at are fine, damaged, or of a kind with no check: the three never add up to more than were looked at
+    for v in end["volumes"].as_array().unwrap() {
+        let (s, ok, bad) = (v["sampled"].as_u64().unwrap(), v["verified"].as_u64().unwrap(), v["badFiles"].as_u64().unwrap());
+        assert!(ok + bad <= s, "{v}");
+    }
+    assert!(n >= 1);
+    let last = steps.last().unwrap();
+    assert_eq!((last.0.as_str(), last.1, last.2), ("Checking volumes", n, n), "{steps:?}");
+    let counted: Vec<u64> = steps.iter().filter(|s| s.2 > 0).map(|s| s.1).collect();
+    assert!(counted.windows(2).all(|w| w[0] <= w[1]) && counted.iter().all(|&d| d <= n), "{steps:?}");
+}
+
+#[test]
+fn the_disks_of_this_pc_are_listed_by_the_path_they_are_read_by() {
+    let dir = std::env::temp_dir().join(format!("totality-service-disks-{}", std::process::id()));
+    let svc = Service::new(dir, Arc::new(|_, _| {}));
+    let disks = svc.recover_disks();
+    if cfg!(windows) {
+        assert!(!disks.is_empty(), "this PC has at least its own disk");
+    }
+    for d in &disks {
+        let n = d["number"].as_u64().unwrap();
+        assert_eq!(d["source"].as_str().unwrap(), format!("\\\\.\\PhysicalDrive{n}"));
+        assert!(d["size"].as_u64().unwrap() > 0 && d["usb"].is_boolean());
+        assert!(d["system"].is_boolean() && d["volumes"].is_array());
+        for v in d["volumes"].as_array().unwrap() {
+            let l = v["letter"].as_str().unwrap();
+            assert!(l.len() == 2 && l.ends_with(':') && l.chars().next().unwrap().is_ascii_uppercase(), "{l}");
+        }
+    }
+    // Windows runs from exactly one disk, and the drive letters are each on one disk only
+    if cfg!(windows) {
+        assert!(disks.iter().filter(|d| d["system"] == true).count() <= 1);
+        let mut letters: Vec<String> = disks.iter().flat_map(|d| d["volumes"].as_array().unwrap().iter().map(|v| v["letter"].as_str().unwrap().to_string()).collect::<Vec<_>>()).collect();
+        let n = letters.len();
+        letters.sort();
+        letters.dedup();
+        assert_eq!(letters.len(), n, "a drive letter belongs to one disk");
+    }
+    let numbers: Vec<u64> = disks.iter().map(|d| d["number"].as_u64().unwrap()).collect();
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "each disk once, in order");
+}
