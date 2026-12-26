@@ -78,6 +78,17 @@ Some tests read `*.img` files from `APFS_TEST_DIR` (default `D:\VM`). If the fil
   | sector lists | NTFS, FAT32, exFAT, APFS lab volumes: the sectors equal what recovery writes for 114 files, and are the original file for 111 of them (the other three are fragmented FAT files, whose chain FAT forgets) | every driver with a builder |
   | RAID 6 placement | as md's source describes it (from memory of that source) | the reference splitter in the test follows the same description, so it cannot catch a misreading of it |
 
+## Demo disks for looking at recovery
+
+`tools/lab/make-demo.ps1` (elevated PowerShell) makes two virtual disks whose files look like something, for trying the Recover screen by hand:
+`demo-computer.vhd` (NTFS, 192 MB: landscape pictures with a caption, letters, PDFs, a Word file; about half deleted, then a large newer file written
+over part of the freed space, and a folder whose deleted names only its index still remembers) and `demo-camera.vhd` (exFAT, 128 MB: a DCIM folder of
+photos, 40% deleted, nothing written afterwards). On the computer disk the deleted files come out as: 10 recoverable (byte-identical), 1 partly
+overwritten, 3 overwritten, 2 gone (their record was reused), 46 names only. Choose the `.vhd` with "+ Image or RAID set…". Details that matter if the
+script is changed: the data must be flushed before the delete (`Write-VolumeCache`); the newer data must be ONE file (many small ones reuse the records of
+the deleted files, which then vanish); and NTFS delete notifications (TRIM) are switched off for the run and put back after, because a virtual disk
+zeroes what Windows reports as freed.
+
 ## The recover screen
 
 `app/ui/recover.js` (the screen), `recoveryview.js` (its logic: modes, group tags, select all, windowing, health, destination, strip cells; no DOM, tested with node),
