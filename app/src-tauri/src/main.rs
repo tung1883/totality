@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appshell;
+mod webguard;
 
 use totality_service::{IndexStatus, ListedEntry, SearchHit, Location, PathRef, SResult, Service, ServiceError, SyncPair, TransferReq};
 use serde_json::{json, Value};
@@ -899,6 +900,7 @@ fn main() {
             relaunch_admin,
             appshell::hide_quick_window,
             appshell::main_ready,
+            webguard::page_alive,
             appshell::toggle_fill,
             appshell::show_in_main,
             appshell::act_in_main,

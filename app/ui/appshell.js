@@ -555,3 +555,8 @@ function noteRecent(q) {
     saveSearchSettings({ recent: list });
   }, 1500);
 }
+
+/* ---------- the page check ---------- */
+/* each time a window is shown the app asks its page whether it still works (webguard.rs); no answer and the page is loaded
+   again. Last in this file, so a page that answers has everything above in place. */
+T.event.listen('page:ping', e => { call('page_alive', { n: e.payload }).catch(() => { }); });

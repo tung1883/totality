@@ -7,6 +7,7 @@
 
 pub mod assoc;
 pub mod autostart;
+pub mod frozen;
 pub mod launcher;
 pub mod hotkey_capture;
 pub mod sound;
@@ -698,8 +699,13 @@ unsafe extern "system" fn subclass_proc(
 /// Call `cb` whenever a disk or volume arrives or is removed (window message, no polling).
 /// `hwnd` is the main window handle; `cb` may fire several times per event, so debounce it.
 pub fn watch_device_changes(hwnd: isize, cb: impl Fn() + Send + Sync + 'static) -> Result<()> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{RegisterDeviceNotificationW, DEV_BROADCAST_DEVICEINTERFACE_W, DEVICE_NOTIFY_WINDOW_HANDLE};
     DEVICE_CB.set(Box::new(cb)).map_err(|_| Error::apfs("device watcher already installed"))?;
+    watch_device_changes_on(hwnd)
+}
+
+/// The same callback for a main window that was made anew. Call it on the thread the window belongs to.
+pub fn watch_device_changes_on(hwnd: isize) -> Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{RegisterDeviceNotificationW, DEV_BROADCAST_DEVICEINTERFACE_W, DEVICE_NOTIFY_WINDOW_HANDLE};
     let h = hwnd as HANDLE;
     if unsafe { windows_sys::Win32::UI::Shell::SetWindowSubclass(h, Some(subclass_proc), 1, 0) } == 0 {
         return Err(Error::apfs("could not watch for USB changes"));
