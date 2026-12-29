@@ -288,10 +288,31 @@ test('a column title: ascending, descending, back to the scan order; another col
   assert.equal(RV.sortArrow(null, 'name'), '');
 });
 
-test('the progress of the volume check: moving while unknown, then n of m', () => {
-  assert.deepEqual(RV.volumeProgress(null), { text: 'Checking volumes…', pct: null });
-  assert.deepEqual(RV.volumeProgress({ stage: 'Looking for volumes', done: 0, total: 0 }), { text: 'Looking for volumes…', pct: null });
-  assert.deepEqual(RV.volumeProgress({ stage: 'Checking volumes', done: 1, total: 4 }), { text: 'Checking volumes: 1 of 4', pct: 25 });
-  assert.deepEqual(RV.volumeProgress({ stage: 'Checking volumes', done: 4, total: 4 }), { text: 'Checking volumes: 4 of 4', pct: 100 });
-  assert.equal(RV.volumeProgress({ stage: 'Checking volumes', done: 9, total: 4 }).pct, 100, 'never past the end');
+test('the share of a health check counts finished volumes and the files of the one in hand, and nothing for a file list being read', () => {
+  assert.equal(RV.checkShare(0, 4, null), 0);
+  assert.equal(RV.checkShare(1, 4, { stage: 'list' }), 0.25, 'reading the list: only the finished volume counts');
+  assert.equal(RV.checkShare(1, 4, { stage: 'file', n: 1, total: 16 }), 0.25, 'file 1 is about to be looked at');
+  assert.equal(RV.checkShare(1, 4, { stage: 'file', n: 9, total: 16 }), (1 + 8 / 16) / 4);
+  assert.equal(RV.checkShare(4, 4, null), 1);
+  assert.equal(RV.checkShare(3, 4, { stage: 'file', n: 99, total: 16 }) <= 1, true, 'never past the end');
+  assert.equal(RV.checkShare(0, 0, null), 0, 'no volumes, no division by zero');
+  assert.equal(RV.checkShare(2, 4, { stage: 'file', n: 3, total: 0 }), 0.5, 'a sample of no files adds nothing');
+});
+
+test('what the volume in hand is doing, in words', () => {
+  assert.deepEqual(RV.checkNow({ stage: 'list' }, 'Photos (F:)'), { long: 'Reading the file list of Photos (F:)…', short: 'Reading the file list…', pct: null });
+  assert.deepEqual(RV.checkNow(null, 'X'), { long: 'Reading the file list of X…', short: 'Reading the file list…', pct: null });
+  const f = RV.checkNow({ stage: 'file', n: 7, total: 16 }, 'Photos (F:)');
+  assert.equal(f.long, 'Looking at file 7 of 16 in Photos (F:) · 38 %');
+  assert.equal(f.short, 'File 7 of 16 · 38 %');
+  assert.equal(f.pct, 38);
+  assert.equal(RV.checkNow({ stage: 'file', n: 1, total: 16 }, 'X').pct, 0);
+});
+
+test('a volume that was checked and has no files, or could not be copied from, says so; one not yet checked says that', () => {
+  assert.equal(RV.healthLine({ opened: true, sampled: 0 }).text, 'Not checked');
+  assert.equal(RV.healthLine({ opened: true, sampled: 0, checked: true }).text, 'No files to check');
+  const t = RV.healthLine({ opened: true, sampled: 0, checked: true, skipped: 'tempOnSource' });
+  assert.equal(t.text, 'Not checked');
+  assert.match(t.full, /temp folder is on the disk/);
 });

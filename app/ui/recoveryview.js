@@ -87,7 +87,8 @@
     if (!v || !v.opened) return { kind: 'none', text: 'Does not open', full: 'No file system could be read here' };
     const s = v.sampled || 0, ok = v.verified || 0, bad = v.badFiles || 0, un = Math.max(0, s - ok - bad);
     const files = n => `${n} file${n === 1 ? '' : 's'}`;
-    if (!s) return { kind: 'none', text: 'Not checked', full: 'No files could be looked at' };
+    if (v.skipped === 'tempOnSource') return { kind: 'none', text: 'Not checked', full: 'This PC’s temp folder is on the disk being read, and nothing is copied there' };
+    if (!s) return v.checked ? { kind: 'none', text: 'No files to check', full: 'No files that can be looked at were found' } : { kind: 'none', text: 'Not checked', full: 'The check has not been run for this volume' };
     if (bad) return { kind: 'bad', text: `${bad} of ${s} files damaged`, full: `Damage found in ${bad} of the ${s} files that were looked at` };
     if (!ok) return { kind: 'none', text: `${files(un)} can’t be checked`, full: `None of the ${s} files that were looked at has a format with a check` };
     if (!un) return { kind: 'ok', text: `${files(ok)} fine`, full: `No damage found in the ${s} files that were looked at` };
@@ -110,12 +111,21 @@
     return m ? { name: `${niceName(m.label) || 'Local disk'} (${m.letter})`, meta: kind } : { name: kind, meta: 'No drive letter' };
   }
 
-  /* The line and bar under a source while its volumes are being checked: {text, pct}; pct is null while the number of volumes is not known yet
-     (the bar then just moves). `p` is the last {stage, done, total} the service sent, or nothing yet. */
-  function volumeProgress(p) {
-    if (!p) return { text: 'Checking volumes…', pct: null };
-    if (!p.total) return { text: `${p.stage}…`, pct: null };
-    return { text: `${p.stage}: ${Math.min(p.done, p.total)} of ${p.total}`, pct: Math.round(100 * Math.min(p.done, p.total) / p.total) };
+  /* ---- the health check of a disk's volumes, one after the other ---- */
+  /* Share of the whole check that is done, 0..1: the volumes finished plus the share of the one being looked at. While its file list is read
+     (the length of that is not known) the current volume counts for nothing, so the figure never claims more than it knows. `cur` is the last
+     {stage: 'list' | 'file', n, total} the service sent for the volume in hand, or null. */
+  function checkShare(done, count, cur) {
+    if (!count) return 0;
+    const within = cur && cur.stage === 'file' && cur.total ? (cur.n - 1) / cur.total : 0;
+    return Math.min(1, (done + within) / count);
+  }
+  const pct = x => Math.round(100 * x);
+  /* What the volume in hand is doing, in words: for the line under the bar, and a shorter one for the volume's own row. */
+  function checkNow(cur, name) {
+    if (!cur || cur.stage !== 'file') return { long: `Reading the file list of ${name}…`, short: 'Reading the file list…', pct: null };
+    const p = cur.total ? pct((cur.n - 1) / cur.total) : 0;
+    return { long: `Looking at file ${cur.n} of ${cur.total} in ${name} · ${p} %`, short: `File ${cur.n} of ${cur.total} · ${p} %`, pct: p };
   }
 
   function fmtSize(n) {
@@ -241,7 +251,7 @@
   }
   const sortArrow = (cur, key) => (cur && cur.key === key ? (cur.desc ? '▼' : '▲') : '');
 
-  const api = { niceName, splitName, diskMeta, healthLine, visibleVolumes, volumeName, volumeProgress, CATEGORIES, parseExts, dayStart, buildFilter, activeCount, nextSort, sortArrow, stripCell, stripTitle, stripRange, MODES, modeIndex, GROUPS, groupOf, tags, groupFilter, toggleGroup, selectState, toggleAll, windowRows, pagesNeeded, fmtSize, destLine, sectorsText, probeRows };
+  const api = { niceName, splitName, diskMeta, healthLine, visibleVolumes, volumeName, checkShare, checkNow, CATEGORIES, parseExts, dayStart, buildFilter, activeCount, nextSort, sortArrow, stripCell, stripTitle, stripRange, MODES, modeIndex, GROUPS, groupOf, tags, groupFilter, toggleGroup, selectState, toggleAll, windowRows, pagesNeeded, fmtSize, destLine, sectorsText, probeRows };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RV = api;
 })(typeof window !== 'undefined' ? window : globalThis);

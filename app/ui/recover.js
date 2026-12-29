@@ -8,7 +8,7 @@ const rcToast = s => toast(cap(s));
 const rcFail = e => { console.error(e); toast(cap(errText(e))); };
 const RC = {
   id: null, busy: false, starting: false, early: [],
-  srcs: [], disks: null, sel: null, vols: {}, volReq: {}, volProg: {}, verReq: null, raidReq: null,
+  srcs: [], disks: null, sel: null, vols: {}, volReq: {}, healthKey: {}, healthStarting: false, healthEarly: [], healthTimer: null, verReq: null, raidReq: null,
   mode: 0, types: '', dest: localStorage.getItem('rcDest') || '', destCheck: null,
   groupsOn: new Set(RV.GROUPS.map(g => g.word)), counts: null, total: 0,
   pages: new Map(), asked: new Set(), gen: 0, pageSize: 200, rowH: 30, allN: [],
@@ -52,6 +52,77 @@ function rcNameSpan(name) {
 }
 const rcNameHtml = (name, extra) => `<div class="rc1">${rcNameSpan(name)}${extra || ''}</div>`;
 const rcRefreshSvg = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1"/><path d="M13.5 2.5v3h-3"/></svg>';
+/* ---- the health check of a disk's volumes ---- */
+const rcHealthOf = v => v && v.health;
+/* The line of one volume: its result, what it is doing now, "Waiting", or "Not checked". */
+function rcVolState(s, v, cand, shown) {
+  const h = rcHealthOf(v), res = h && h.results[cand.offset];
+  const line = hl => ({ bar: hl.kind === 'ok' ? '' : hl.kind, html: `<span class="rchs ${hl.kind}" title="${esc(hl.full)}">${esc(hl.text)}</span>` });
+  if (res) return line(RV.healthLine({ ...cand, ...res, checked: true }));
+  if (!cand.opened) return { bar: null, html: `<span class="rchs none">${esc(RV.healthLine(cand).text)}</span>` };
+  if (h && h.running) {
+    const cur = h.cur && h.places[h.cur.index] && h.places[h.cur.index].cand.offset === cand.offset ? h.cur : null;
+    if (cur) return { bar: null, html: `<span class="rchs work state"><i class="rcspin"></i>${esc(RV.checkNow(cur, '').short)}</span>` };
+    return { bar: null, html: '<span class="rchs none">Waiting</span>' };
+  }
+  return { bar: null, html: `<span class="rchs none">${esc(RV.healthLine(cand).text)}</span>` };
+}
+/* Under the disk: the button that starts the check, the progress while it runs, or how it ended. */
+function rcHealthPanel(s, v, shown) {
+  const h = rcHealthOf(v);
+  if (!v.list.some(x => x.opened)) return '';
+  if (h && h.running) {
+    const count = h.places.length, cur = h.cur;
+    const name = cur && h.places[cur.index] ? RV.volumeName(s.disk, h.places[cur.index].cand, shown).name : '';
+    const now = RV.checkNow(cur, name), p = Math.round(100 * RV.checkShare(h.done, count, cur));
+    return `<div class="rcjob"><div class="top"><span>Checking health · volume ${Math.min(h.done + 1, count)} of ${count} · <b>${p} %</b></span><button class="rclink" id="rcSkip">${h.stopping ? 'Stopping…' : 'Skip'}</button></div>
+      <div class="rcbar ${now.pct == null ? 'ind' : ''}">${now.pct == null ? '<i></i>' : `<i style="width:${p}%"></i>`}</div>
+      <div class="rcmeta">${esc(now.long)}</div><div class="rcmeta" style="font-size:11px">Reads up to 16 files per volume. Nothing is written to the disk. ${Math.round((Date.now() - h.t0) / 1000)} s</div></div>`;
+  }
+  if (h && h.finished) return `<div class="rcmeta" style="margin:6px 8px 2px">${h.stopped ? 'Check stopped.' : `Checked in ${h.secs} s.`} <button class="rclink" id="rcCheck">Check again</button></div>`;
+  return '<div style="margin:6px 8px 2px"><button class="btn" id="rcCheck">Check health</button></div>';
+}
+async function rcCheckHealth(key) {
+  const s = RC.srcs.find(x => x.key === key), v = RC.vols[key];
+  if (!s || !v || !v.list || (v.health && v.health.running)) return;
+  const places = v.list.map((cand, i) => ({ cand, i })).filter(x => x.cand.opened);
+  if (!places.length) return;
+  v.health = { running: true, places, cur: null, results: {}, done: 0, t0: Date.now(), id: null, stopping: false, finished: false, stopped: false, secs: 0 };
+  RC.healthStarting = true; RC.healthEarly = [];
+  rcRenderSources(); rcHealthTick();
+  try {
+    const id = await call('recover_health_start', { source: s.source, volumes: places.map(x => [x.cand.offset, x.cand.len]) });
+    v.health.id = id; RC.healthKey[id] = key;
+  } catch (e) { v.health = null; RC.healthStarting = false; rcRenderSources(); return rcFail(e); }
+  RC.healthStarting = false;
+  const early = RC.healthEarly; RC.healthEarly = [];
+  for (const ev of early) rcHealthEvent(ev.name, ev.payload); // answers that came before the number of the check
+}
+function rcSkipHealth(key) {
+  const h = rcHealthOf(RC.vols[key]);
+  if (!h || !h.running || h.stopping || h.id == null) return;
+  h.stopping = true; call('recover_cancel', { id: h.id }).catch(() => { });
+  rcRenderSources();
+}
+function rcHealthEvent(name, p) {
+  const key = RC.healthKey[p.id], v = key && RC.vols[key], h = rcHealthOf(v);
+  if (!h) return;
+  if (name === 'recover:health') {
+    const place = h.places[p.index];
+    if (!place) return;
+    if (p.stage === 'done') { h.results[place.cand.offset] = p.result; h.done++; h.cur = null; }
+    else h.cur = { index: p.index, stage: p.stage, n: p.n, total: p.total };
+  } else {
+    h.running = false; h.finished = true; h.stopped = !!p.cancelled; h.cur = null; h.secs = Math.round((Date.now() - h.t0) / 1000);
+  }
+  rcRenderSources(); rcHealthTick();
+}
+/* While a check runs the pane is redrawn every second, so the seconds it shows go on. */
+function rcHealthTick() {
+  const running = Object.values(RC.vols).some(v => v && v.health && v.health.running);
+  if (running && !RC.healthTimer) RC.healthTimer = setInterval(rcRenderSources, 1000);
+  else if (!running && RC.healthTimer) { clearInterval(RC.healthTimer); RC.healthTimer = null; }
+}
 function rcRenderSources() {
   const rows = (title, kind) => {
     const list = RC.srcs.filter(s => s.kind === kind);
@@ -62,17 +133,18 @@ function rcRenderSources() {
       let h = `<div class="rcsrc ${on ? 'on' : ''}" data-k="${esc(s.key)}">${rcNameHtml(s.label, s.system ? '<span class="rcsys" title="Windows runs from this disk">System</span>' : '')}<div class="rcmeta">${esc(s.sub)}</div></div>`;
       if (on && s.kind !== 'raid') {
         const v = RC.vols[s.key];
-        let inner;
-        if (!v || v.loading) { const pr = RV.volumeProgress(v && v.prog); inner = `<div class="rcvol"><span class="rcmeta">${esc(pr.text)}</span><div class="rcbar ${pr.pct == null ? 'ind' : ''}"><i style="width:${pr.pct == null ? 35 : pr.pct}%"></i></div></div>`; }
+        let top = '', inner;
+        if (!v || v.loading) inner = '<div class="rcvol"><span class="rcmeta">Looking at the partitions…</span><div class="rcbar ind"><i></i></div></div>';
         else if (v.error) inner = `<div class="rcvol"><span class="rcmeta">${esc(cap(v.error))}</span></div>`;
         else {
-          const vis = RV.visibleVolumes(v.list), first = v.list.findIndex(y => y.opened);
+          const vis = RV.visibleVolumes(v.list);
+          top = rcHealthPanel(s, v, vis.length);
           inner = vis.map(({ cand, index }) => {
-            const n = RV.volumeName(s.disk, cand, vis.length), hl = RV.healthLine(cand), read = v.chosen === index || (v.chosen == null && index === first);
-            return `<div class="rcvol ${read ? 'read' : ''}" data-v="${index}"><div class="rc1"><i class="rcrd"></i>${rcNameSpan(n.name)}</div><div class="rcmeta">${esc(n.meta)}</div>${cand.opened ? `<div class="rcbar ${hl.kind === 'ok' ? '' : hl.kind}"><i style="width:100%"></i></div>` : ''}<span class="rchs ${hl.kind}" title="${esc(hl.full)}">${esc(hl.text)}</span></div>`;
+            const n = RV.volumeName(s.disk, cand, vis.length), st = rcVolState(s, v, cand, vis.length);
+            return `<div class="rcvol ${v.chosen === index ? 'read' : ''}" data-v="${index}"><div class="rc1"><i class="rcrd"></i>${rcNameSpan(n.name)}</div><div class="rcmeta">${esc(n.meta)}</div>${st.bar == null ? '' : `<div class="rcbar ${st.bar}"><i style="width:100%"></i></div>`}${st.html}</div>`;
           }).join('');
         }
-        h += `<div class="rcvols">${inner}</div>`;
+        h += top + `<div class="rcvols">${inner}</div>`;
       }
       return h;
     }).join('');
@@ -85,16 +157,19 @@ function rcSelect(key) {
   const s = rcSrc();
   if (s && s.kind !== 'raid' && !RC.vols[key]) {
     RC.vols[key] = { loading: true, list: [], chosen: null };
-    call('recover_volumes_start', { source: s.source, deep: false }).then(id => { RC.volReq[id] = key; if (RC.volProg[id] && RC.vols[key] && RC.vols[key].loading) { RC.vols[key].prog = RC.volProg[id]; rcRenderSources(); } }).catch(e => { RC.vols[key] = { error: String(e && e.message || e), list: [] }; rcRenderSources(); });
+    call('recover_volumes_start', { source: s.source, deep: false }).then(id => { RC.volReq[id] = key; }).catch(e => { RC.vols[key] = { error: String(e && e.message || e), list: [] }; rcRenderSources(); });
   }
   rcRenderSources();
 }
 $('#rcSrcList').addEventListener('click', e => {
   const v = e.target.closest('[data-v]'), k = e.target.closest('[data-k]');
   if (e.target.closest('#rcRefresh')) rcLoadDisks();
-  else if (v && RC.vols[RC.sel]) { RC.vols[RC.sel].chosen = +v.dataset.v; rcRenderSources(); }
+  else if (e.target.closest('#rcCheck')) rcCheckHealth(RC.sel);
+  else if (e.target.closest('#rcSkip')) rcSkipHealth(RC.sel);
+  else if (v && RC.vols[RC.sel]) { const i = +v.dataset.v; if (RC.vols[RC.sel].list[i] && RC.vols[RC.sel].list[i].opened) { RC.vols[RC.sel].chosen = i; rcRenderSources(); } }
   else if (k) rcSelect(k.dataset.k);
 });
+
 
 /* ---- popups: one open at a time ---- */
 function rcClosePops(except) {
@@ -503,18 +578,20 @@ $('#ovRecover').addEventListener('mousedown', e => { if (e.target === $('#ovReco
     await rcReload(); rcCheckDest();
     call('recover_map_start', { id: RC.id, cells: 120 }).catch(() => { });
   })(e));
-  await T.event.listen('recover:vprogress', e => {
-    const id = e.payload.id, key = RC.volReq[id];
-    RC.volProg[id] = e.payload; // kept: the first steps can come before the answer that names this check
-    if (key && RC.vols[key] && RC.vols[key].loading) { RC.vols[key].prog = e.payload; rcRenderSources(); }
-  });
   await T.event.listen('recover:volumes', e => {
     const key = RC.volReq[e.payload.id];
     if (!key) return;
     delete RC.volReq[e.payload.id];
-    RC.vols[key] = e.payload.ok ? { list: e.payload.volumes, chosen: null } : { error: e.payload.error, list: [] };
+    if (!e.payload.ok) { RC.vols[key] = { error: e.payload.error, list: [] }; rcRenderSources(); return; }
+    const list = e.payload.volumes;
+    let best = -1; // what is read unless another is picked: the largest that opens
+    list.forEach((x, i) => { if (x.opened && (best < 0 || x.len > list[best].len)) best = i; });
+    RC.vols[key] = { list, chosen: best >= 0 ? best : null };
     rcRenderSources();
   });
+  const forHealth = name => e => { if (RC.healthStarting) RC.healthEarly.push({ name, payload: e.payload }); else rcHealthEvent(name, e.payload); };
+  await T.event.listen('recover:health', forHealth('recover:health'));
+  await T.event.listen('recover:healthdone', forHealth('recover:healthdone'));
   const forImg = fn => e => { if (rcImg.starting) rcImg.early.push([fn, e]); else fn(e); };
   await T.event.listen('recover:image', e => forImg(ev => { if (ev.payload.id === rcImg.id) { $('#rcImgBar').style.width = ev.payload.pct + '%'; $('#rcImgInfo').textContent = `${ev.payload.stage} … ${ev.payload.pct} %`; } })(e));
   await T.event.listen('recover:imaged', e => forImg(ev => {

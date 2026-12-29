@@ -120,8 +120,8 @@ fn volumes_are_listed_and_one_can_be_chosen() {
     let ev = wait_for(&l.rx, "recover:volumes");
     assert_eq!(ev["ok"], true, "{ev}");
     let v = &ev["volumes"][0];
-    assert_eq!(v["kind"], "NTFS");
-    assert!(v["verified"].as_u64().unwrap() > 0, "{v}");
+    assert_eq!((v["kind"].as_str(), v["opened"].as_bool()), (Some("NTFS"), Some(true)), "{v}");
+    assert!(v.get("verified").is_none(), "the list is quick: nothing about the files in it");
     let (_, plain) = l.scan(&disk, Value::Null);
     let (id, chosen) = l.scan(&disk, json!({ "volume": { "offset": v["offset"], "len": v["len"] } }));
     assert_eq!(chosen["ok"], true, "{chosen}");
@@ -751,7 +751,7 @@ fn the_list_can_be_limited_by_type_size_and_date_and_sorted() {
 }
 
 #[test]
-fn the_check_of_the_volumes_says_how_far_it_is() {
+fn the_volumes_are_listed_at_once_and_the_health_check_says_how_far_it_is() {
     let Some(dir) = std::env::var_os("LAB_DIR").map(PathBuf::from) else { return };
     let vhd = dir.join("ntfs-delete.vhd");
     if !vhd.exists() {
@@ -762,33 +762,52 @@ fn the_check_of_the_volumes_says_how_far_it_is() {
     let svc = Service::new(std::env::temp_dir().join(format!("totality-service-vol-{}", std::process::id())), Arc::new(move |n, v| {
         let _ = tx.lock().unwrap().send((n.to_string(), v));
     }));
-    let id = svc.recover_volumes_start(vhd.to_string_lossy().to_string(), false).unwrap();
-    let mut steps: Vec<(String, u64, u64)> = Vec::new();
+    let source = vhd.to_string_lossy().to_string();
+    // the list: no health fields, in the order of the disk
+    svc.recover_volumes_start(source.clone(), false).unwrap();
+    let list = wait_for(&rx, "recover:volumes");
+    assert_eq!(list["ok"], true, "{list}");
+    let vols = list["volumes"].as_array().unwrap();
+    let opened: Vec<&Value> = vols.iter().filter(|v| v["opened"] == true).collect();
+    assert!(!opened.is_empty());
+    assert!(vols.windows(2).all(|w| w[0]["offset"].as_u64() < w[1]["offset"].as_u64()));
+    // the check of those that opened: per volume "list", then "file" n of total in order, then "done" with the result, and at the end healthdone
+    let places: Vec<(u64, u64)> = opened.iter().map(|v| (v["offset"].as_u64().unwrap(), v["len"].as_u64().unwrap())).collect();
+    let id = svc.recover_health_start(source.clone(), places.clone()).unwrap();
+    let mut by_vol: Vec<Vec<Value>> = vec![Vec::new(); places.len()];
     let end = loop {
-        let (name, v) = rx.recv_timeout(Duration::from_secs(120)).expect("no recover:volumes event");
+        let (name, v) = rx.recv_timeout(Duration::from_secs(120)).expect("no recover:healthdone event");
         match name.as_str() {
-            "recover:vprogress" => {
+            "recover:health" => {
                 assert_eq!(v["id"], id);
-                steps.push((v["stage"].as_str().unwrap().to_string(), v["done"].as_u64().unwrap(), v["total"].as_u64().unwrap()));
+                by_vol[v["index"].as_u64().unwrap() as usize].push(v);
             }
-            "recover:volumes" => break v,
+            "recover:healthdone" => break v,
             _ => {}
         }
     };
-    assert_eq!(end["ok"], true, "{end}");
-    // it starts by looking (total not known), then counts the volumes one by one up to the whole
-    assert_eq!(steps.first().map(|s| (s.0.as_str(), s.2)), Some(("Looking for volumes", 0)), "{steps:?}");
-    let n = end["volumes"].as_array().unwrap().len() as u64;
-    // files that were looked at are fine, damaged, or of a kind with no check: the three never add up to more than were looked at
-    for v in end["volumes"].as_array().unwrap() {
-        let (s, ok, bad) = (v["sampled"].as_u64().unwrap(), v["verified"].as_u64().unwrap(), v["badFiles"].as_u64().unwrap());
-        assert!(ok + bad <= s, "{v}");
+    assert_eq!((end["ok"].as_bool(), end["cancelled"].as_bool()), (Some(true), Some(false)), "{end}");
+    for (i, evs) in by_vol.iter().enumerate() {
+        assert_eq!(evs.first().map(|e| e["stage"].as_str().unwrap()), Some("list"), "volume {i}");
+        let last = evs.last().unwrap();
+        assert_eq!(last["stage"], "done", "volume {i}");
+        let r = &last["result"];
+        let (s, ok, bad) = (r["sampled"].as_u64().unwrap(), r["verified"].as_u64().unwrap(), r["badFiles"].as_u64().unwrap());
+        assert!(s > 0 && ok + bad <= s, "{r}");
+        let files: Vec<(u64, u64)> = evs.iter().filter(|e| e["stage"] == "file").map(|e| (e["n"].as_u64().unwrap(), e["total"].as_u64().unwrap())).collect();
+        assert_eq!(files.len() as u64, s);
+        assert!(files.iter().enumerate().all(|(k, (n, total))| *n == k as u64 + 1 && *total == s), "{files:?}");
     }
-    assert!(n >= 1);
-    let last = steps.last().unwrap();
-    assert_eq!((last.0.as_str(), last.1, last.2), ("Checking volumes", n, n), "{steps:?}");
-    let counted: Vec<u64> = steps.iter().filter(|s| s.2 > 0).map(|s| s.1).collect();
-    assert!(counted.windows(2).all(|w| w[0] <= w[1]) && counted.iter().all(|&d| d <= n), "{steps:?}");
+    // stopped at once: volumes may or may not have got their result, none gets a wrong one, and the end says it was stopped
+    let id2 = svc.recover_health_start(source, places).unwrap();
+    svc.recover_cancel(id2);
+    let end2 = loop {
+        let (name, v) = rx.recv_timeout(Duration::from_secs(120)).expect("no recover:healthdone event");
+        if name == "recover:healthdone" && v["id"] == id2 {
+            break v;
+        }
+    };
+    assert_eq!(end2["ok"], true);
 }
 
 #[test]

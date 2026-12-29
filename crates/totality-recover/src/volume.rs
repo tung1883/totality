@@ -364,10 +364,34 @@ impl Quality {
 }
 
 pub fn quality<S: Source>(vol: &mut Volume<S>) -> Quality {
-    let Ok(scan) = vol.scan(false, &mut |_, _| true) else { return Quality { opened: true, ..Quality::default() } };
-    let mut q = Quality { opened: true, items: scan.items.len() as u32, damaged: scan.damaged_records.min(u32::MAX as u64) as u32, ..Quality::default() };
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("totality-quality-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    quality_in(vol, &dir, &mut |_| true).unwrap_or_default()
+}
+
+/// What a health check is doing at a moment, for [`quality_in`]'s `step`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckStep {
+    /// reading the list of files (how long that takes is not known)
+    ReadingList,
+    /// about to look at file `n` (from 1) of `total` in the sample
+    File { n: usize, total: usize },
+}
+
+/// [`quality`] for a volume, copying the sampled files into `dir` (which must not be on the disk being read) and saying what it is doing:
+/// `step` is called often, and when it returns false the check stops and this returns `None`.
+pub fn quality_in<S: Source>(vol: &mut Volume<S>, dir: &Path, step: &mut dyn FnMut(CheckStep) -> bool) -> Option<Quality> {
+    let mut go = true;
+    let Ok(scan) = vol.scan(false, &mut |_, _| {
+        go = step(CheckStep::ReadingList);
+        go
+    }) else {
+        return go.then(|| Quality { opened: true, ..Quality::default() });
+    };
+    if !go || !step(CheckStep::ReadingList) {
+        return None;
+    }
+    let mut q = Quality { opened: true, items: scan.items.len() as u32, damaged: scan.damaged_records.min(u32::MAX as u64) as u32, ..Quality::default() };
     // files of a size that is quick to read; bigger ones only when there are too few of those
     let pick = |max: u64| -> Vec<&Found> { scan.items.iter().filter(|f| !f.is_dir && f.size > 0 && f.size <= max && matches!(f.data, Data::Runs(_))).collect() };
     let mut files = pick(2 << 20);
@@ -375,8 +399,14 @@ pub fn quality<S: Source>(vol: &mut Volume<S>) -> Quality {
         files = pick(64 << 20);
     }
     // spread the sample over the list rather than taking the first ones, which lie close together
-    let step = (files.len() / 16).max(1);
-    for f in files.iter().step_by(step).take(16) {
+    let step_by = (files.len() / 16).max(1);
+    let sample: Vec<&&Found> = files.iter().step_by(step_by).take(16).collect();
+    let total = sample.len();
+    for (i, f) in sample.into_iter().enumerate() {
+        if !step(CheckStep::File { n: i + 1, total }) {
+            let _ = std::fs::remove_dir_all(dir);
+            return None;
+        }
         let dest = dir.join("probe");
         q.sampled += 1;
         match vol.recover(f, &dest) {
@@ -386,8 +416,59 @@ pub fn quality<S: Source>(vol: &mut Volume<S>) -> Quality {
         }
         let _ = std::fs::remove_file(&dest);
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    q
+    let _ = std::fs::remove_dir_all(dir);
+    Some(q)
+}
+
+/// A volume as the quick list shows it: where it is and what it is, before anything about its files is looked at.
+#[derive(Debug, Clone)]
+pub struct VolumeInfo {
+    pub offset: u64,
+    pub len: u64,
+    /// `unknown` when no file system opens there
+    pub kind: String,
+    pub opened: bool,
+}
+
+/// The volumes of a source, quickly: the partitions of its table, or, when it has none, the volumes found by their own structures (see
+/// `find_volumes`, which reads a sector every MiB: only done without a table). Each is opened (its first structures are read) but its files are not
+/// looked at. Disk order. `progress(done, total)` is called before each is opened.
+pub fn volumes_in(make: &dyn Fn() -> io::Result<Box<dyn Source>>, progress: &mut dyn FnMut(usize, usize)) -> io::Result<Vec<VolumeInfo>> {
+    let mut probe = make()?;
+    let mut spots: Vec<(u64, u64)> = gpt_partitions(&mut probe).iter().map(|p| (p.offset, p.len)).collect();
+    if spots.is_empty() {
+        spots = find_volumes(&mut probe, false).iter().map(|p| (p.offset, p.len)).collect();
+    }
+    spots.sort_unstable();
+    spots.dedup_by_key(|s| s.0);
+    if spots.is_empty() {
+        spots.push((0, probe.len()));
+    }
+    let n = spots.len();
+    let mut out = Vec::with_capacity(n);
+    for (i, (offset, len)) in spots.into_iter().enumerate() {
+        progress(i, n);
+        match Volume::open(|| make().map(|s| Box::new(Slice::new(s, offset, len)) as Box<dyn Source>)) {
+            Ok(v) => out.push(VolumeInfo { offset, len, kind: v.kind().to_string(), opened: true }),
+            Err(_) => out.push(VolumeInfo { offset, len, kind: "unknown".into(), opened: false }),
+        }
+    }
+    progress(n, n);
+    Ok(out)
+}
+
+/// [`volumes_in`] for a drive, disk or image by path.
+pub fn volumes(path: &str) -> io::Result<Vec<VolumeInfo>> {
+    volumes_in(&|| FileSource::open(path).map(|s| Box::new(s) as Box<dyn Source>), &mut |_, _| {})
+}
+
+/// The health check of the volume at `offset` of a source (see [`quality_in`]); `None` when `step` stopped it. A volume that does not open gives
+/// `Quality::default()` (not opened).
+pub fn check_in(make: &dyn Fn() -> io::Result<Box<dyn Source>>, offset: u64, len: u64, dir: &Path, step: &mut dyn FnMut(CheckStep) -> bool) -> Option<Quality> {
+    match Volume::open(|| make().map(|s| Box::new(Slice::new(s, offset, len)) as Box<dyn Source>)) {
+        Ok(mut v) => quality_in(&mut v, dir, step),
+        Err(_) => Some(Quality::default()),
+    }
 }
 
 /// A volume found on a disk, with how good it looks.

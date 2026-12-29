@@ -476,3 +476,54 @@ fn ntfs_streams_and_names_left_in_folder_indexes() {
     assert!(by_name > 80, "{by_name} deleted names found only through the folder's index (the disk leaves about 140)");
     assert!((by_record + by_name) * 100 >= (by_record + by_name + missing) * 80, "too few of the deleted names were found");
 }
+
+// ---- the quick volume list and the health check with steps ----
+
+#[test]
+fn volumes_are_listed_quickly_and_a_check_reports_its_steps_and_can_be_stopped() {
+    use totality_recover::source::Source;
+    use totality_recover::volume::{check_in, volumes, CheckStep};
+    let Some((vhd, _)) = lab("ntfs-delete") else {
+        eprintln!("skipped: no lab disk 'ntfs-delete' (set LAB_DIR)");
+        return;
+    };
+    let path = vhd.to_string_lossy().to_string();
+    let list = volumes(&path).unwrap();
+    assert!(!list.is_empty());
+    assert!(list.windows(2).all(|w| w[0].offset < w[1].offset), "in the order of the disk");
+    let v = list.iter().find(|v| v.opened).expect("a volume that opens");
+    assert_eq!(v.kind, "NTFS");
+    let make = || FileSource::open(&vhd).map(|s| Box::new(s) as Box<dyn Source>);
+    let dir = std::env::temp_dir().join(format!("totality-check-{}", std::process::id()));
+    // the steps: reading the list first, then files 1..total in order, total at most 16
+    let mut steps: Vec<CheckStep> = Vec::new();
+    let q = check_in(&make, v.offset, v.len, &dir, &mut |s| {
+        steps.push(s);
+        true
+    })
+    .expect("not stopped");
+    assert!(q.opened && q.sampled > 0, "{q:?}");
+    assert_eq!(steps.first(), Some(&CheckStep::ReadingList));
+    let files: Vec<(usize, usize)> = steps.iter().filter_map(|s| if let CheckStep::File { n, total } = s { Some((*n, *total)) } else { None }).collect();
+    assert_eq!(files.len() as u32, q.sampled);
+    assert!(files.iter().enumerate().all(|(i, (n, total))| *n == i + 1 && *total == files.len() && *total <= 16), "{files:?}");
+    // the same answer as the one-shot check
+    let mut vol = totality_recover::volume::open_at(&make, v.offset, v.len).unwrap();
+    let whole = totality_recover::volume::quality(&mut vol);
+    assert_eq!((q.sampled, q.verified, q.bad, q.items), (whole.sampled, whole.verified, whole.bad, whole.items));
+    // stopped while the list is read, and in the middle of the files: nothing comes back, and nothing is left in the folder
+    assert!(check_in(&make, v.offset, v.len, &dir, &mut |_| false).is_none());
+    let mut seen = 0;
+    assert!(check_in(&make, v.offset, v.len, &dir, &mut |s| {
+        if let CheckStep::File { n, .. } = s {
+            seen = n;
+        }
+        seen < 3
+    })
+    .is_none());
+    assert_eq!(seen, 3);
+    assert!(!dir.exists(), "the copies are removed when the check is stopped");
+    // a place where no volume is gives "not opened", not an error
+    let none = check_in(&make, 1 << 20, 64 << 10, &dir, &mut |_| true).expect("an answer");
+    assert!(!none.opened);
+}

@@ -831,18 +831,76 @@ impl Service {
         self.inner.recover.next.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Lists the volumes on a disk or image with how good each looks (`deep` searches every 4 KB for volumes, which reads the whole disk). The
-    /// answer is one `recover:volumes` event: `volumes` holds `offset`, `len`, `kind`, `opened`, `items`, `sampled`, `verified` and `badFiles` (sampled files with something wrong inside) of each, best first;
-    /// give `{offset, len}` of one as the `volume` option of a scan.
-    pub fn recover_volumes_start(&self, source: String, deep: bool) -> SResult<u64> {
+    /// The volumes of a drive, disk or image, quickly: one `recover:volumes` event `{id, ok, volumes: [{offset, len, kind, opened}]}` in the order of the
+    /// disk (`kind` is `unknown` and `opened` false for a volume no file system opens). Nothing about the files is looked at: that is
+    /// [`Self::recover_health_start`], which takes longer. `deep` is kept for old callers and has no effect.
+    pub fn recover_volumes_start(&self, source: String, _deep: bool) -> SResult<u64> {
         let id = self.recover_next_id();
         let svc = self.clone();
-        std::thread::spawn(move || match totality_recover::volume::candidates_with(&source, deep, &mut |stage, done, total| svc.emit("recover:vprogress", json!({ "id": id, "stage": stage, "done": done, "total": total }))) {
+        std::thread::spawn(move || match totality_recover::volume::volumes(&source) {
             Ok(list) => {
-                let volumes: Vec<Value> = list.iter().map(|c| json!({ "offset": c.offset, "len": c.len, "kind": c.kind, "opened": c.quality.opened, "items": c.quality.items, "sampled": c.quality.sampled, "verified": c.quality.verified, "badFiles": c.quality.bad })).collect();
+                let volumes: Vec<Value> = list.iter().map(|c| json!({ "offset": c.offset, "len": c.len, "kind": c.kind, "opened": c.opened })).collect();
                 svc.emit("recover:volumes", json!({ "id": id, "ok": true, "volumes": volumes }));
             }
             Err(e) => svc.emit("recover:volumes", json!({ "id": id, "ok": false, "error": friendly(&e) })),
+        });
+        Ok(id)
+    }
+
+    /// The health check of the volumes at these `(offset, len)` places of the source, one after the other: it reads each one's list of files and looks
+    /// inside up to 16 of them (copies go to this PC's temp folder, deleted at once; never onto the disk being read: when the temp folder is on it
+    /// the volumes are reported as not checked). Events `recover:health` `{id, index, stage: "list" | "file" | "done", n, total, result}`
+    /// (`index` counts the places given; `result` comes with `done`: `{opened, items, sampled, verified, badFiles, skipped}`), and at the end
+    /// `recover:healthdone` `{id, ok, cancelled}`. `recover_cancel(id)` stops it: volumes already done keep their result.
+    pub fn recover_health_start(&self, source: String, volumes: Vec<(u64, u64)>) -> SResult<u64> {
+        use totality_recover::volume::{check_in, CheckStep};
+        let id = self.recover_next_id();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let entry = Entry { source: source.clone(), partition: None, options: ScanOptions::default(), scan: None, spans: None, cancel: cancel.clone() };
+        self.inner.recover.scans.lock().unwrap().insert(id, Arc::new(Mutex::new(entry)));
+        let svc = self.clone();
+        std::thread::spawn(move || {
+            let make = || FileSource::open(&source).map(|s| Box::new(s) as Box<dyn Source>);
+            let base = std::env::temp_dir().join(format!("totality-health-{}-{id}", std::process::id()));
+            let on_source = totality_recover::safety::same_disk(&source, &base).is_some();
+            let mut stopped = false;
+            for (index, (offset, len)) in volumes.iter().copied().enumerate() {
+                if cancel.load(Ordering::SeqCst) {
+                    stopped = true;
+                    break;
+                }
+                if on_source {
+                    svc.emit("recover:health", json!({ "id": id, "index": index, "stage": "done", "result": { "opened": true, "items": 0, "sampled": 0, "verified": 0, "badFiles": 0, "skipped": "tempOnSource" } }));
+                    continue;
+                }
+                svc.emit("recover:health", json!({ "id": id, "index": index, "stage": "list" }));
+                let mut said_list = true;
+                let q = check_in(&make, offset, len, &base.join(index.to_string()), &mut |s| {
+                    if cancel.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    match s {
+                        CheckStep::ReadingList => {
+                            if !said_list {
+                                said_list = true;
+                                svc.emit("recover:health", json!({ "id": id, "index": index, "stage": "list" }));
+                            }
+                        }
+                        CheckStep::File { n, total } => svc.emit("recover:health", json!({ "id": id, "index": index, "stage": "file", "n": n, "total": total })),
+                    }
+                    true
+                });
+                match q {
+                    Some(q) => svc.emit("recover:health", json!({ "id": id, "index": index, "stage": "done", "result": { "opened": q.opened, "items": q.items, "sampled": q.sampled, "verified": q.verified, "badFiles": q.bad, "skipped": null } })),
+                    None => {
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&base);
+            svc.emit("recover:healthdone", json!({ "id": id, "ok": true, "cancelled": stopped }));
+            svc.inner.recover.scans.lock().unwrap().remove(&id);
         });
         Ok(id)
     }
