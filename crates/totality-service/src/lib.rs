@@ -766,7 +766,7 @@ impl Service {
 
     /// Append a line to `debug.log` in the data folder (index lifecycle, why rescans start, live-update load).
     /// Restarted when it grows past 1 MB.
-    fn dlog(&self, msg: &str) {
+    pub fn dlog(&self, msg: &str) {
         use std::io::Write;
         let path = self.inner.dir.join("debug.log");
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {

@@ -121,6 +121,7 @@ pub fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        crate::webguard::check(app, "main");
     }
 }
 
@@ -162,6 +163,7 @@ pub fn show_quick(app: &AppHandle, query: Option<String>) {
         totality_win::force_foreground(h.0 as isize); // Windows often refuses plain focus requests from the background
     }
     let _ = app.emit_to(QUICK, "quick:shown", json!({ "query": query }));
+    crate::webguard::check(app, QUICK);
 }
 
 pub fn hide_quick(app: &AppHandle) {
@@ -220,11 +222,9 @@ fn register(app: &AppHandle, accel: &str) -> Result<(), String> {
 }
 
 // -- setup -------------------------------------------------------------------------------------------------
-pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
-    let handle = app.handle().clone();
-
-    // the quick window exists from the start (hidden), so the hotkey only has to show it
-    let quick = WebviewWindowBuilder::new(app, QUICK, WebviewUrl::App("index.html?mode=quick".into()))
+/// Make the quick search window, hidden.
+fn build_quick<M: Manager<tauri::Wry>>(m: &M) -> tauri::Result<tauri::WebviewWindow> {
+    let quick = WebviewWindowBuilder::new(m, QUICK, WebviewUrl::App("index.html?mode=quick".into()))
         .title("Totality search")
         .inner_size(620.0, 480.0)
         .resizable(false)
@@ -236,48 +236,133 @@ pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
         .shadow(false)
         .build()?;
     trim_if_still_hidden(&quick);
-    #[cfg(windows)]
-    for w in [Some(quick.clone()), handle.get_webview_window("main")].into_iter().flatten() {
-        if let Ok(h) = w.hwnd() {
-            totality_win::disable_system_menu(h.0 as isize);
-        }
-    }
-    {
-        let h = handle.clone();
-        quick.on_window_event(move |ev| match ev {
-            // it goes away when you click elsewhere (a short grace period keeps the focus change of showing it from counting)
-            WindowEvent::Focused(false) => {
-                if shell(&h).shown_at.lock().unwrap().elapsed() > Duration::from_millis(400) {
-                    hide_quick(&h);
-                }
-            }
-            WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
+    no_system_menu(&quick);
+    crate::webguard::attach(&quick);
+    let h = m.app_handle().clone();
+    quick.on_window_event(move |ev| match ev {
+        // it goes away when you click elsewhere (a short grace period keeps the focus change of showing it from counting)
+        WindowEvent::Focused(false) => {
+            if shell(&h).shown_at.lock().unwrap().elapsed() > Duration::from_millis(400) {
                 hide_quick(&h);
             }
-            _ => {}
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            hide_quick(&h);
+        }
+        _ => {}
+    });
+    Ok(quick)
+}
+
+/// What the main window needs besides its settings in tauri.conf.json.
+fn prepare_main(main: &tauri::WebviewWindow) {
+    no_system_menu(main);
+    crate::webguard::attach(main);
+    let h = main.app_handle().clone();
+    main.on_window_event(move |ev| {
+        // not the active window (another program in front, or minimized): the web view keeps only what it needs
+        if let WindowEvent::Focused(focused) = ev {
+            if let Some(w) = h.get_webview_window("main") {
+                memory_level(&w, !*focused);
+            }
+        }
+        if let WindowEvent::CloseRequested { api, .. } = ev {
+            let sh = shell(&h);
+            if !sh.quitting.load(Ordering::SeqCst) && sh.close_to_tray() {
+                api.prevent_close();
+                if let Some(w) = h.get_webview_window("main") {
+                    hide_main(&w);
+                }
+            }
+        }
+    });
+}
+
+/// Runs on the window's own thread, as Windows wants it (at startup that is the calling thread).
+fn no_system_menu(w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let w2 = w.clone();
+        let _ = w.run_on_main_thread(move || {
+            if let Ok(h) = w2.hwnd() {
+                totality_win::disable_system_menu(h.0 as isize);
+            }
         });
     }
+    #[cfg(not(windows))]
+    let _ = w;
+}
 
-    if let Some(main) = app.get_webview_window("main") {
-        let h = handle.clone();
-        main.on_window_event(move |ev| {
-            // not the active window (another program in front, or minimized): the web view keeps only what it needs
-            if let WindowEvent::Focused(focused) = ev {
-                if let Some(w) = h.get_webview_window("main") {
-                    memory_level(&w, !*focused);
-                }
-            }
-            if let WindowEvent::CloseRequested { api, .. } = ev {
-                let sh = shell(&h);
-                if !sh.quitting.load(Ordering::SeqCst) && sh.close_to_tray() {
-                    api.prevent_close();
-                    if let Some(w) = h.get_webview_window("main") {
-                        hide_main(&w);
-                    }
-                }
+/// Replace both windows by new ones, shown if the old ones were (webguard: WebView2's browser process is gone, and its
+/// web views with it). One at a time, because Tauri quits when the last window closes. Not on the main thread.
+pub fn rebuild_windows(app: &AppHandle) -> Result<(), String> {
+    let visible = |w: &tauri::WebviewWindow| w.is_visible().unwrap_or(false);
+    let old_quick = app.get_webview_window(QUICK);
+    let quick_shown = old_quick.as_ref().is_some_and(visible);
+    close_for_good(app, QUICK)?;
+    build_quick(app).map_err(|e| e.to_string())?;
+
+    let old = app.get_webview_window("main");
+    let main_shown = old.as_ref().is_some_and(visible);
+    let place = old.as_ref().and_then(|w| Some((w.outer_position().ok()?, w.inner_size().ok()?)));
+    drop(old);
+    close_for_good(app, "main")?;
+    let conf = app.config().app.windows.iter().find(|c| c.label == "main").cloned().ok_or("no main window in the configuration")?;
+    let main = WebviewWindowBuilder::from_config(app, &conf).and_then(|b| b.build()).map_err(|e| e.to_string())?;
+    prepare_main(&main);
+    #[cfg(windows)]
+    {
+        let w = main.clone();
+        let _ = main.run_on_main_thread(move || {
+            if let Ok(h) = w.hwnd() {
+                let _ = totality_win::watch_device_changes_on(h.0 as isize);
             }
         });
+    }
+    if let Some((pos, size)) = place {
+        let _ = main.set_size(size);
+        let _ = main.set_position(pos);
+    }
+    if main_shown {
+        show_main(app);
+    } else {
+        trim_if_still_hidden(&main);
+    }
+    if quick_shown {
+        show_quick(app, None);
+    }
+    Ok(())
+}
+
+/// Close a window whatever its close handler says, and wait until its name is free again.
+fn close_for_good(app: &AppHandle, label: &str) -> Result<(), String> {
+    let Some(w) = app.get_webview_window(label) else { return Ok(()) };
+    w.destroy().map_err(|e| e.to_string())?;
+    for _ in 0..100 {
+        if app.get_webview_window(label).is_none() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!("the old {label} window does not close"))
+}
+
+pub fn log(app: &AppHandle, msg: &str) {
+    shell(app).svc.dlog(msg);
+}
+
+pub fn quitting(app: &AppHandle) -> bool {
+    shell(app).quitting.load(Ordering::SeqCst)
+}
+
+pub fn setup(app: &mut tauri::App, launch: &Launch) -> tauri::Result<()> {
+    let handle = app.handle().clone();
+
+    // the quick window exists from the start (hidden), so the hotkey only has to show it
+    build_quick(app)?;
+    if let Some(main) = app.get_webview_window("main") {
+        prepare_main(&main);
     }
 
     // tray icon
